@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CheckCheck,
   UserCheck,
+  UserPlus,
   Clock,
   CalendarOff,
   Download,
@@ -20,6 +21,11 @@ import {
   KeyRound,
   LogOut,
   ShieldCheck,
+  Search,
+  Sparkles,
+  Link2,
+  AlertTriangle,
+  Check,
   X,
   FileText,
   Printer,
@@ -29,6 +35,7 @@ import {
 import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { db, safeSetDoc } from '../utils/firebase';
 import {
+  AppUser,
   AttendanceStatus,
   Language,
   LeaveType,
@@ -50,19 +57,37 @@ import {
 } from '../utils/permissions';
 import { StaffAttendanceDetailView } from './StaffAttendanceDetailView';
 import { StaffMonthlyPrintPreviewModal } from './StaffMonthlyPrintPreviewModal';
-import { findMatchedStaffForUser, syncStaffPinEverywhere } from '../utils/staffSync';
+import {
+  broadcastStaffLinks,
+  deduplicateStaffAccounts,
+  enrichStaffAccountsWithLoginUsers,
+  findDuplicateStaffGroups,
+  findMatchedStaffForUser,
+  mergeDuplicateStaffAccountsInCloud,
+  readCachedStaffLinks,
+  resolveStaffForLoginUser,
+  syncStaffOrSubAdminUserToDirectory,
+  syncStaffPinEverywhere
+} from '../utils/staffSync';
 import { isActualStaffAccount } from '../utils/ownerDueSync';
+import { getStoredUsers, saveStoredUser } from '../utils/userStorage';
 
 interface StaffAttendanceModalProps {
   isOpen: boolean;
   staffAccounts: StaffAccount[];
   attendanceRecords: StaffAttendanceRecord[];
+  loginUsers?: AppUser[];
+  staffLinks?: Record<string, string>;
   lang: Language;
   user: UserSession | null;
   onClose: () => void;
   onSaveAttendance: (record: StaffAttendanceRecord) => Promise<void>;
   onSaveBulkAttendance: (records: StaffAttendanceRecord[]) => Promise<void>;
   onDeleteAttendance: (id: string) => Promise<void>;
+  onSaveStaffAccounts?: (updated: StaffAccount[]) => void;
+  onAttendanceRecordsUpdated?: (updated: StaffAttendanceRecord[]) => void;
+  onStaffLinksChange?: (nextLinks: Record<string, string>) => void;
+  onLoginUsersChange?: (nextUsers: AppUser[]) => void;
   onSubViewChange?: (isSubView: boolean) => void;
   onLogAction?: (action: string, actionBn: string, details: string) => void;
 }
@@ -164,13 +189,20 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   isOpen,
   staffAccounts,
   attendanceRecords,
+  loginUsers: propLoginUsers,
+  staffLinks: propStaffLinks,
   lang,
   user,
   onClose,
   onSaveAttendance,
   onSaveBulkAttendance,
   onDeleteAttendance,
-  onSubViewChange
+  onSaveStaffAccounts,
+  onAttendanceRecordsUpdated,
+  onStaffLinksChange,
+  onLoginUsersChange,
+  onSubViewChange,
+  onLogAction
 }) => {
   const isBn = lang === 'bn';
   const todayIso = getLocalTodayIso();
@@ -184,6 +216,9 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     text: string;
   } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [dailySearchQuery, setDailySearchQuery] = useState('');
+  const [dailyStatusFilter, setDailyStatusFilter] = useState<'all' | AttendanceStatus | 'unmarked'>('all');
+  const [leaveFilterStaffId, setLeaveFilterStaffId] = useState<string>('all');
 
   // Shared Staff Session (works across Support Tickets & Staff Attendance)
   const [staffSession, setStaffSession] = useState<StaffSupportSession | null>(() => {
@@ -212,6 +247,16 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [isSavingPins, setIsSavingPins] = useState(false);
   const [pinControlFeedback, setPinControlFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Admin Login-System Staff Selector & Duplicate Resolver modal states
+  const [isAccountManagerOpen, setIsAccountManagerOpen] = useState(false);
+  const [accountMgrSearch, setAccountMgrSearch] = useState('');
+  const [accountMgrFilter, setAccountMgrFilter] = useState<'all' | 'staff' | 'non_staff'>('all');
+  const [linkSelectionByUserId, setLinkSelectionByUserId] = useState<Record<string, string>>({});
+  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
+  const [accountMgrFeedback, setAccountMgrFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [primarySelectionByGroup, setPrimarySelectionByGroup] = useState<Record<string, string>>({});
+  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
+
   // Staff Self PIN Change modal states
   const [isChangeOwnPinOpen, setIsChangeOwnPinOpen] = useState(false);
   const [ownCurrentPin, setOwnCurrentPin] = useState('');
@@ -228,6 +273,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     printPreviewStaffId,
     isStaffLoginOpen,
     isPinControlOpen,
+    isAccountManagerOpen,
     isChangeOwnPinOpen
   });
   subViewRef.current = {
@@ -236,6 +282,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     printPreviewStaffId,
     isStaffLoginOpen,
     isPinControlOpen,
+    isAccountManagerOpen,
     isChangeOwnPinOpen
   };
 
@@ -261,6 +308,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         Boolean(printPreviewStaffId) ||
         isStaffLoginOpen ||
         isPinControlOpen ||
+        isAccountManagerOpen ||
         isChangeOwnPinOpen);
     onSubViewChange?.(isSub);
     return () => {
@@ -273,6 +321,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     printPreviewStaffId,
     isStaffLoginOpen,
     isPinControlOpen,
+    isAccountManagerOpen,
     isChangeOwnPinOpen,
     onSubViewChange
   ]);
@@ -284,6 +333,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       setPrintPreviewStaffId(null);
       setIsStaffLoginOpen(false);
       setIsPinControlOpen(false);
+      setIsAccountManagerOpen(false);
       setIsChangeOwnPinOpen(false);
       setConfirmDeleteDailyStaffId(null);
       setDailyFeedback(null);
@@ -301,6 +351,8 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       subViewHistoryDepthRef.current = Math.max(0, subViewHistoryDepthRef.current - 1);
       if (s.isChangeOwnPinOpen) {
         setIsChangeOwnPinOpen(false);
+      } else if (s.isAccountManagerOpen) {
+        setIsAccountManagerOpen(false);
       } else if (s.isPinControlOpen) {
         setIsPinControlOpen(false);
       } else if (s.printPreviewStaffId) {
@@ -395,18 +447,42 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     return () => window.removeEventListener('non-staff-users-updated', handleNonStaffUpdated);
   }, []);
 
-  const activeStaff = useMemo(
-    () => {
-      void nonStaffVersion;
-      return staffAccounts.filter(isActualStaffAccount);
-    },
-    [staffAccounts, nonStaffVersion]
+  const effectiveLoginUsers = useMemo(
+    () => (Array.isArray(propLoginUsers) && propLoginUsers.length > 0 ? propLoginUsers : getStoredUsers()),
+    [propLoginUsers, nonStaffVersion]
+  );
+
+  const effectiveStaffLinks = useMemo(
+    () => propStaffLinks || readCachedStaffLinks(),
+    [propStaffLinks, nonStaffVersion]
+  );
+
+  const enrichedStaffAccounts = useMemo(
+    () => enrichStaffAccountsWithLoginUsers(staffAccounts, effectiveLoginUsers, effectiveStaffLinks),
+    [staffAccounts, effectiveLoginUsers, effectiveStaffLinks]
+  );
+
+  const staffByIdMap = useMemo(() => {
+    const map = new Map<string, StaffAccount>();
+    enrichedStaffAccounts.forEach((s) => map.set(String(s.id), s));
+    return map;
+  }, [enrichedStaffAccounts]);
+
+  const activeStaff = useMemo(() => {
+    void nonStaffVersion;
+    const onlyStaff = enrichedStaffAccounts.filter(isActualStaffAccount);
+    return deduplicateStaffAccounts(onlyStaff, effectiveStaffLinks);
+  }, [enrichedStaffAccounts, effectiveStaffLinks, nonStaffVersion]);
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateStaffGroups(staffAccounts, effectiveStaffLinks),
+    [staffAccounts, effectiveStaffLinks]
   );
 
   // Resolve main-page logged-in staff match (strictly for 'staff' / legacy non-subadmin accounts, never sub-admin)
   const matchedMainStaff = useMemo<StaffAccount | null>(
-    () => (isAdmin || isSubAdmin ? null : findMatchedStaffForUser(user, activeStaff)),
-    [isAdmin, isSubAdmin, user, activeStaff]
+    () => (isAdmin || isSubAdmin ? null : findMatchedStaffForUser(user, activeStaff, effectiveStaffLinks)),
+    [isAdmin, isSubAdmin, user, activeStaff, effectiveStaffLinks]
   );
 
   // Resolve the currently logged-in staff member (for 5-min self-only attendance)
@@ -418,40 +494,26 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
 
     // 2. Temporary Dedicated Staff Login session (if a non-staff account switched temporarily)
     if (staffSession) {
-      const sessionPhone = normalizePhoneNumber(staffSession.phone);
-      const sessionName = (staffSession.name || '').trim().toLowerCase();
-      const bySession =
-        activeStaff.find((s) => s.id === staffSession.staffId) ||
-        (sessionPhone.length >= 6
-          ? activeStaff.find((s) => normalizePhoneNumber(s.phone) === sessionPhone)
-          : undefined) ||
-        (sessionName
-          ? activeStaff.find((s) => (s.name || '').trim().toLowerCase() === sessionName)
-          : undefined);
+      const bySession = resolveStaffForLoginUser(
+        { id: staffSession.staffId, phone: staffSession.phone, name: staffSession.name },
+        activeStaff,
+        effectiveStaffLinks
+      );
       if (bySession) return bySession;
     }
 
     // 3. Fallback: Match logged-in staff user account to Staff Directory (never regular 'user' or 'sub-admin')
     if (user && user.role === 'staff') {
-      const uPhone = normalizePhoneNumber(user.phone);
-      const uName = (user.name || '').trim().toLowerCase();
-      const uRawPhone = (user.phone || '').trim().toLowerCase();
-      const byUser =
-        (user.id ? activeStaff.find((s) => s.id === user.id) : undefined) ||
-        (uPhone.length >= 6
-          ? activeStaff.find((s) => normalizePhoneNumber(s.phone) === uPhone)
-          : undefined) ||
-        (uRawPhone
-          ? activeStaff.find((s) => (s.userCode || '').trim().toLowerCase() === uRawPhone)
-          : undefined) ||
-        (uName
-          ? activeStaff.find((s) => (s.name || '').trim().toLowerCase() === uName)
-          : undefined);
+      const byUser = resolveStaffForLoginUser(
+        { id: user.id, phone: user.phone, name: user.name },
+        activeStaff,
+        effectiveStaffLinks
+      );
       if (byUser) return byUser;
     }
 
     return null;
-  }, [isAdmin, isSubAdmin, matchedMainStaff, staffSession, user, activeStaff]);
+  }, [isAdmin, isSubAdmin, matchedMainStaff, staffSession, user, activeStaff, effectiveStaffLinks]);
 
   // Keep leaveStaffId locked to matchedOwnStaff only for non-admin, non-sub-admin accounts
   useEffect(() => {
@@ -483,17 +545,17 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const selectedDetailStaff = useMemo(
     () =>
       selectedDetailStaffId
-        ? staffAccounts.find((s) => s.id === selectedDetailStaffId) || null
+        ? enrichedStaffAccounts.find((s) => s.id === selectedDetailStaffId) || null
         : null,
-    [staffAccounts, selectedDetailStaffId]
+    [enrichedStaffAccounts, selectedDetailStaffId]
   );
 
   const printPreviewStaff = useMemo(
     () =>
       printPreviewStaffId
-        ? staffAccounts.find((s) => s.id === printPreviewStaffId) || null
+        ? enrichedStaffAccounts.find((s) => s.id === printPreviewStaffId) || null
         : null,
-    [staffAccounts, printPreviewStaffId]
+    [enrichedStaffAccounts, printPreviewStaffId]
   );
 
   const getRecordForStaffOnDate = (staffId: string, dateStr: string): StaffAttendanceRecord | undefined => {
@@ -632,12 +694,35 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     return { totalPresent, totalLeaves, totalAbsent, totalPayable, avgRate };
   }, [monthlyStats]);
 
+  const filteredDailyStaff = useMemo(() => {
+    const q = dailySearchQuery.trim().toLowerCase();
+    return orderedDailyStaff.filter((staff) => {
+      if (q) {
+        const hay = `${staff.name || ''} ${staff.phone || ''} ${staff.role || ''} ${staff.userCode || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (dailyStatusFilter !== 'all') {
+        const rec = dailyMap.get(staff.id);
+        if (dailyStatusFilter === 'unmarked') {
+          if (rec) return false;
+        } else if (!rec || rec.status !== dailyStatusFilter) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [orderedDailyStaff, dailySearchQuery, dailyStatusFilter, dailyMap]);
+
   // Leave records for selected month
   const monthlyLeaveRecords = useMemo(() => {
     return attendanceRecords
-      .filter((r) => r.status === 'leave' && r.month === selectedMonthKey)
+      .filter((r) => {
+        if (r.status !== 'leave' || r.month !== selectedMonthKey) return false;
+        if (leaveFilterStaffId !== 'all' && r.staffId !== leaveFilterStaffId) return false;
+        return true;
+      })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [attendanceRecords, selectedMonthKey]);
+  }, [attendanceRecords, selectedMonthKey, leaveFilterStaffId]);
 
   if (!isOpen) return null;
 
@@ -745,16 +830,11 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
           );
 
         if (matchedStaffUser) {
-          const linkedStaff =
-            activeStaff.find((s) => String(s.id) === String(matchedStaffUser.id)) ||
-            activeStaff.find(
-              (s) => normalizePhoneNumber(s.phone) === normalizePhoneNumber(matchedStaffUser.phone)
-            ) ||
-            activeStaff.find(
-              (s) =>
-                (s.name || '').trim().toLowerCase() ===
-                String(matchedStaffUser.name || '').trim().toLowerCase()
-            );
+          const linkedStaff = resolveStaffForLoginUser(
+            { id: matchedStaffUser.id, phone: matchedStaffUser.phone, name: matchedStaffUser.name },
+            activeStaff,
+            effectiveStaffLinks
+          );
 
           if (linkedStaff) {
             const session: StaffSupportSession = {
@@ -788,6 +868,140 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       );
     } finally {
       setIsVerifyingStaff(false);
+    }
+  };
+
+  const openAccountManagerModal = () => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    setAccountMgrSearch('');
+    setAccountMgrFeedback(null);
+    const initialSelections: Record<string, string> = {};
+    effectiveLoginUsers.forEach((u) => {
+      const matched = resolveStaffForLoginUser(u, activeStaff, effectiveStaffLinks);
+      if (matched) initialSelections[u.id] = matched.id;
+    });
+    setLinkSelectionByUserId(initialSelections);
+    const initialGroupPrimary: Record<string, string> = {};
+    duplicateGroups.forEach((g) => {
+      initialGroupPrimary[g.key] = g.recommendedPrimaryId;
+    });
+    setPrimarySelectionByGroup(initialGroupPrimary);
+    pushSubViewHistory();
+    setIsAccountManagerOpen(true);
+  };
+
+  const handleToggleLoginUserAsStaff = async (targetUser: AppUser, makeStaff: boolean) => {
+    if (!isAdmin) return;
+    setBusyAccountId(targetUser.id);
+    setAccountMgrFeedback(null);
+    sounds.playTap();
+    try {
+      const nowIso = new Date().toISOString();
+      const preferredStaffId = linkSelectionByUserId[targetUser.id] || effectiveStaffLinks[targetUser.id] || '';
+      const updatedUser: AppUser = {
+        ...targetUser,
+        role: makeStaff ? 'staff' : 'user',
+        updatedAt: nowIso
+      };
+
+      await safeSetDoc(doc(db, 'users', targetUser.id), updatedUser, { merge: true });
+      saveStoredUser(updatedUser);
+
+      const nextLoginUsers = effectiveLoginUsers.map((u) =>
+        u.id === targetUser.id ? updatedUser : u
+      );
+      onLoginUsersChange?.(nextLoginUsers);
+
+      const syncRes = await syncStaffOrSubAdminUserToDirectory(updatedUser, {
+        preferredStaffId: preferredStaffId || undefined,
+        prevPhone: targetUser.phone,
+        keepAttendanceHistoryOnDisable: !makeStaff
+      });
+
+      if (syncRes?.updatedStaffList) {
+        onSaveStaffAccounts?.(syncRes.updatedStaffList);
+      }
+
+      if (makeStaff && syncRes?.linkedStaffId && targetUser.pin) {
+        await syncStaffPinEverywhere({
+          staffId: syncRes.linkedStaffId,
+          phone: updatedUser.phone,
+          newPin: targetUser.pin
+        }).catch(() => {});
+      }
+
+      const nextLinks = { ...effectiveStaffLinks };
+      if (makeStaff && syncRes?.linkedStaffId) {
+        nextLinks[targetUser.id] = syncRes.linkedStaffId;
+      } else if (!makeStaff) {
+        delete nextLinks[targetUser.id];
+      }
+      broadcastStaffLinks(nextLinks);
+      onStaffLinksChange?.(nextLinks);
+
+      sounds.playSuccess();
+      setAccountMgrFeedback({
+        type: 'success',
+        text: makeStaff
+          ? isBn
+            ? `${targetUser.name}-কে সফলভাবে স্টাফ হাজিরা তালিকায় যুক্ত ও লিংক করা হয়েছে (ডাবল ছাড়াই)।`
+            : `${targetUser.name} enabled in Staff Attendance without duplicates.`
+          : isBn
+            ? `${targetUser.name}-কে হাজিরা তালিকা থেকে সরানো হয়েছে।`
+            : `${targetUser.name} removed from active Staff Attendance.`
+      });
+      onLogAction?.(
+        makeStaff ? 'Enabled Staff Attendance Account' : 'Disabled Staff Attendance Account',
+        makeStaff ? 'লগইন একাউন্ট থেকে স্টাফ সিলেক্ট' : 'স্টাফ হাজিরা তালিকা থেকে অপসারণ',
+        `${targetUser.name} (${targetUser.phone})`
+      );
+    } catch {
+      setAccountMgrFeedback({
+        type: 'error',
+        text: isBn ? 'আপডেট করা যায়নি। পুনরায় চেষ্টা করুন।' : 'Update failed. Please retry.'
+      });
+    } finally {
+      setBusyAccountId(null);
+    }
+  };
+
+  const handleMergeDuplicateGroup = async (groupKey: string, groupAccounts: StaffAccount[]) => {
+    if (!isAdmin || groupAccounts.length < 2) return;
+    const primaryId = primarySelectionByGroup[groupKey] || groupAccounts[0].id;
+    const duplicateIds = groupAccounts.map((a) => a.id).filter((id) => id !== primaryId);
+    setMergingGroupKey(groupKey);
+    setAccountMgrFeedback(null);
+    sounds.playTap();
+    try {
+      const res = await mergeDuplicateStaffAccountsInCloud({
+        primaryStaffId: primaryId,
+        duplicateIds,
+        allStaff: staffAccounts,
+        attendanceRecords
+      });
+      onSaveStaffAccounts?.(res.updatedStaffList);
+      onAttendanceRecordsUpdated?.(res.updatedAttendanceRecords);
+      onStaffLinksChange?.(res.updatedLinks);
+      sounds.playSuccess();
+      setAccountMgrFeedback({
+        type: 'success',
+        text: isBn
+          ? `ডাবল স্টাফ কার্ড সফলভাবে একত্রিত (Merge) হয়েছে — সব হাজিরা ও লেনদেন অক্ষুণ্ণ রয়েছে।`
+          : `Duplicate staff records merged cleanly with all attendance & ledger history preserved.`
+      });
+      onLogAction?.(
+        'Merged Duplicate Staff',
+        'ডাবল স্টাফ অ্যাকাউন্ট একত্রিত',
+        `Primary: ${primaryId}, Merged: ${duplicateIds.join(', ')}`
+      );
+    } catch {
+      setAccountMgrFeedback({
+        type: 'error',
+        text: isBn ? 'মার্জ করা সম্ভব হয়নি। আবার চেষ্টা করুন।' : 'Failed to merge duplicate accounts.'
+      });
+    } finally {
+      setMergingGroupKey(null);
     }
   };
 
@@ -1422,16 +1636,34 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
           </div>
         </div>
 
-        {/* Header Controls: Admin PIN Control OR Sub-Admin Badge OR Staff Self PIN Change / Staff Login */}
+        {/* Header Controls: Admin Staff Selector + PIN Control OR Sub-Admin Badge OR Staff Self PIN Change / Staff Login */}
         {isAdmin ? (
-          <button
-            type="button"
-            onClick={openPinControlModal}
-            className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs active:scale-95 transition-all shrink-0 cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>{isBn ? 'অ্যাডমিন পিন কন্ট্রোল' : 'Admin PIN Control'}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={openAccountManagerModal}
+              className="relative h-9 px-2.5 sm:px-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs active:scale-95 transition-all shrink-0 cursor-pointer"
+              title={isBn ? 'লগইন সিস্টেম থেকে স্টাফ সিলেক্ট ও ডাবল সমাধান' : 'Select staff from login accounts & resolve duplicates'}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isBn ? 'স্টাফ সিলেক্ট' : 'Staff Select'}</span>
+              <span className="sm:hidden">{isBn ? 'সিলেক্ট' : 'Select'}</span>
+              {duplicateGroups.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[10px] font-black leading-none">
+                  {formatNum(duplicateGroups.length)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={openPinControlModal}
+              className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs active:scale-95 transition-all shrink-0 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isBn ? 'অ্যাডমিন পিন কন্ট্রোল' : 'Admin PIN Control'}</span>
+              <span className="sm:hidden">{isBn ? 'পিন' : 'PIN'}</span>
+            </button>
+          </div>
         ) : isSubAdmin ? (
           <div className="h-9 px-2.5 sm:px-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0">
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -1790,22 +2022,89 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
               </button>
             )}
 
+            {/* Daily Search & Status Filter Strip */}
+            {activeStaff.length > 0 && (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={dailySearchQuery}
+                    onChange={(e) => setDailySearchQuery(e.target.value)}
+                    placeholder={isBn ? 'নাম, মোবাইল বা পদবী দিয়ে স্টাফ খুঁজুন...' : 'Search staff by name, phone or role...'}
+                    className="w-full h-10 pl-9 pr-8 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                  {dailySearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setDailySearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                  {(
+                    [
+                      { id: 'all', bn: `সব (${formatNum(dailySummary.total)})`, en: `All (${dailySummary.total})` },
+                      { id: 'present', bn: `উপস্থিত (${formatNum(dailySummary.present)})`, en: `Present (${dailySummary.present})` },
+                      { id: 'late', bn: `লেট (${formatNum(dailySummary.late)})`, en: `Late (${dailySummary.late})` },
+                      { id: 'leave', bn: `ছুটি (${formatNum(dailySummary.leave)})`, en: `Leave (${dailySummary.leave})` },
+                      { id: 'absent', bn: `অনুপস্থিত (${formatNum(dailySummary.absent)})`, en: `Absent (${dailySummary.absent})` },
+                      { id: 'unmarked', bn: `বাকি (${formatNum(dailySummary.unmarked)})`, en: `Unmarked (${dailySummary.unmarked})` }
+                    ] as const
+                  ).map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        setDailyStatusFilter(chip.id);
+                      }}
+                      className={`px-2.5 h-7 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-all cursor-pointer shrink-0 ${
+                        dailyStatusFilter === chip.id
+                          ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {isBn ? chip.bn : chip.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Staff List */}
             {activeStaff.length === 0 ? (
-              <div className="py-12 px-6 rounded-3xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center">
-                <Users className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+              <div className="py-12 px-6 rounded-3xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+                <Users className="w-10 h-10 text-slate-400 mx-auto" />
                 <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
                   {isBn ? 'কোনো স্টাফ অ্যাকাউন্ট পাওয়া যায়নি' : 'No staff accounts found'}
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {isBn
-                    ? 'প্রথমে "স্টাফ হিসাব" থেকে স্টাফ যোগ করুন।'
-                    : 'Add staff members first in Staff Management.'}
+                    ? 'অ্যাডমিন লগইন সিস্টেম থেকে স্টাফ সিলেক্ট করুন অথবা স্টাফ হিসাব থেকে যোগ করুন।'
+                    : 'Select staff from login accounts or add in Staff Management.'}
                 </p>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={openAccountManagerModal}
+                    className="mt-2 h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'লগইন একাউন্ট থেকে সিলেক্ট করুন' : 'Select from Login Accounts'}</span>
+                  </button>
+                )}
+              </div>
+            ) : filteredDailyStaff.length === 0 ? (
+              <div className="py-8 px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {isBn ? 'ফিল্টার অনুযায়ী কোনো স্টাফ পাওয়া যায়নি।' : 'No matching staff found for this filter.'}
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-                {orderedDailyStaff.map((staff) => {
+                {filteredDailyStaff.map((staff) => {
                   const rec = dailyMap.get(staff.id);
                   const isEditingNote = editingNoteStaffId === staff.id;
                   const canEditThisStaff = canModifyStaffOnDate(staff.id, selectedDate);
@@ -2393,6 +2692,24 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                         </option>
                       ))}
                     </select>
+                    {leaveStaffId && staffByIdMap.get(leaveStaffId) && (() => {
+                      const picked = staffByIdMap.get(leaveStaffId)!;
+                      return (
+                        <div className="mt-2 p-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50 flex items-center gap-2">
+                          {picked.avatarUrl ? (
+                            <img src={picked.avatarUrl} alt={picked.name} className="w-7 h-7 rounded-full object-cover border border-indigo-300 shrink-0" />
+                          ) : (
+                            <div className="w-7 h-7 rounded-full bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-200 flex items-center justify-center text-xs font-extrabold shrink-0">
+                              {(picked.name || 'S').slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{picked.name}</p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{picked.phone || picked.role}</p>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div>
@@ -2487,13 +2804,25 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
 
             {/* Leave Records for Selected Month */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between px-1">
+              <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
                 <h4 className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
                   {isBn
                     ? `${MONTHS_BN[selectedMonthIdx]} ${toBengaliNumber(selectedYear)}-এর ছুটির তালিকা (${toBengaliNumber(monthlyLeaveRecords.length)})`
                     : `Leaves in ${MONTHS_EN[selectedMonthIdx]} ${selectedYear} (${monthlyLeaveRecords.length})`}
                 </h4>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={leaveFilterStaffId}
+                    onChange={(e) => setLeaveFilterStaffId(e.target.value)}
+                    className="h-7 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200"
+                  >
+                    <option value="all">{isBn ? 'সকল স্টাফ' : 'All Staff'}</option>
+                    {activeStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     onClick={handlePrevMonth}
@@ -2518,29 +2847,43 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
               ) : (
                 monthlyLeaveRecords.map((rec) => {
                   const isConfirming = confirmDeleteLeaveId === rec.id;
+                  const leaveStaff = staffByIdMap.get(String(rec.staffId));
                   return (
                     <div
                       key={rec.id}
                       className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <h5 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                            {rec.staffName}
-                          </h5>
-                          <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                            <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
-                              {rec.date}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                                rec.leaveType === 'unpaid'
-                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                  : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              }`}
-                            >
-                              {getLeaveTypeLabel(rec.leaveType)}
-                            </span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {leaveStaff?.avatarUrl ? (
+                            <img
+                              src={leaveStaff.avatarUrl}
+                              alt={leaveStaff.name || rec.staffName}
+                              className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center font-extrabold text-xs shrink-0">
+                              {((leaveStaff?.name || rec.staffName || 'S')).slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <h5 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                              {leaveStaff?.name || rec.staffName}
+                            </h5>
+                            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                              <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400">
+                                {rec.date}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                  rec.leaveType === 'unpaid'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                }`}
+                              >
+                                {getLeaveTypeLabel(rec.leaveType)}
+                              </span>
+                            </div>
                           </div>
                         </div>
 
@@ -2868,11 +3211,20 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                         key={s.id}
                         className="p-2.5 rounded-xl bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2.5"
                       >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{s.name}</p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                            {s.phone || s.userCode || s.role}
-                          </p>
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          {s.avatarUrl ? (
+                            <img src={s.avatarUrl} alt={s.name} className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0" />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 flex items-center justify-center text-xs font-extrabold shrink-0">
+                              {(s.name || 'S').slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{s.name}</p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                              {s.phone || s.userCode || s.role}
+                            </p>
+                          </div>
                         </div>
                         <input
                           type={showPinControlChars ? 'text' : 'password'}
@@ -3030,6 +3382,329 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                   : (isBn ? 'নতুন পিন সংরক্ষণ করুন' : 'Save New PIN')}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* ADMIN LOGIN-SYSTEM STAFF SELECTOR & DUPLICATE MERGE MODAL    */}
+      {/* ============================================================ */}
+      {isAdmin && isAccountManagerOpen && (
+        <div className="fixed inset-0 z-[73] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+          <div className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                  <UserPlus className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    {isBn ? 'লগইন সিস্টেম থেকে স্টাফ সিলেক্ট ও ডাবল সমাধান' : 'Login-System Staff Selector & Dedup'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {isBn
+                      ? 'লগইন একাউন্ট থেকে স্টাফ সিলেক্ট/লিংক করুন (ডাবল হবে না, ছবি ও তথ্য সব জায়গায় সিংক হবে)'
+                      : 'Select/link login accounts to staff without duplicates & sync profiles'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => closeSubViewViaBack(() => setIsAccountManagerOpen(false))}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {accountMgrFeedback && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-bold ${
+                    accountMgrFeedback.type === 'error'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {accountMgrFeedback.text}
+                </div>
+              )}
+
+              {/* Section 1: Detected Duplicate Staff Accounts */}
+              {duplicateGroups.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800/70 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div>
+                      <h4 className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
+                        {isBn
+                          ? `ডাবল স্টাফ অ্যাকাউন্ট সনাক্ত হয়েছে (${formatNum(duplicateGroups.length)} টি)`
+                          : `Duplicate Staff Accounts Detected (${duplicateGroups.length})`}
+                      </h4>
+                      <p className="text-[10px] text-amber-800/90 dark:text-amber-300/90">
+                        {isBn
+                          ? 'মূল কার্ডটি বাছাই করে "মার্জ করুন" চাপলে সব হাজিরা, লেনদেন, ছবি ও লিংক একটিতে একত্রিত হবে।'
+                          : 'Pick the primary card and click Merge to combine all attendance, ledger & profile info cleanly.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {duplicateGroups.map((grp) => {
+                    const selectedPrimary = primarySelectionByGroup[grp.key] || grp.recommendedPrimaryId;
+                    const isMerging = mergingGroupKey === grp.key;
+                    return (
+                      <div
+                        key={grp.key}
+                        className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                            {grp.label}{' '}
+                            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                              ({formatNum(grp.accounts.length)} টি কার্ড)
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isMerging}
+                            onClick={() => handleMergeDuplicateGroup(grp.key, grp.accounts)}
+                            className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>{isMerging ? (isBn ? 'মার্জ হচ্ছে...' : 'Merging...') : (isBn ? 'একত্রিত (Merge) করুন' : 'Merge Duplicates')}</span>
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {grp.accounts.map((acc) => {
+                            const txCount = Array.isArray(acc.transactions) ? acc.transactions.length : 0;
+                            const attCount = attendanceRecords.filter((r) => r.staffId === acc.id).length;
+                            const isChosen = selectedPrimary === acc.id;
+                            return (
+                              <label
+                                key={acc.id}
+                                className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer text-xs ${
+                                  isChosen
+                                    ? 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-400 dark:border-teal-700'
+                                    : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="radio"
+                                    name={`dup_primary_${grp.key}`}
+                                    checked={isChosen}
+                                    onChange={() =>
+                                      setPrimarySelectionByGroup((prev) => ({ ...prev, [grp.key]: acc.id }))
+                                    }
+                                    className="accent-teal-600 shrink-0"
+                                  />
+                                  {acc.avatarUrl ? (
+                                    <img src={acc.avatarUrl} alt={acc.name} className="w-7 h-7 rounded-full object-cover shrink-0" />
+                                  ) : (
+                                    <div className="w-7 h-7 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold shrink-0">
+                                      {(acc.name || 'S').slice(0, 1).toUpperCase()}
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 dark:text-white truncate">{acc.name}</p>
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                                      {acc.phone || 'নম্বর নেই'} • হাজিরা: {formatNum(attCount)} • লেনদেন: {formatNum(txCount)}
+                                    </p>
+                                  </div>
+                                </div>
+                                {isChosen && (
+                                  <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] font-bold shrink-0">
+                                    {isBn ? 'মূল কার্ড' : 'Primary'}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Section 2: Select from Login System (`users`) */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                    {isBn
+                      ? `লগইন সিস্টেমের অ্যাকাউন্টসমূহ (${formatNum(effectiveLoginUsers.filter((u) => u.role !== 'admin').length)} জন)`
+                      : `Login Accounts (${effectiveLoginUsers.filter((u) => u.role !== 'admin').length})`}
+                  </h4>
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                    {(
+                      [
+                        { id: 'all', bn: 'সব', en: 'All' },
+                        { id: 'staff', bn: 'স্টাফ', en: 'Staff' },
+                        { id: 'non_staff', bn: 'অন্যান্য', en: 'Others' }
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          sounds.playTap();
+                          setAccountMgrFilter(f.id);
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
+                          accountMgrFilter === f.id
+                            ? 'bg-teal-600 text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {isBn ? f.bn : f.en}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={accountMgrSearch}
+                    onChange={(e) => setAccountMgrSearch(e.target.value)}
+                    placeholder={isBn ? 'লগইন ইউজারের নাম বা মোবাইল নাম্বার দিয়ে খুঁজুন...' : 'Search login user by name or phone...'}
+                    className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+
+                <div className="space-y-2.5 max-h-[48vh] overflow-y-auto pr-1">
+                  {effectiveLoginUsers
+                    .filter((u) => u && u.role !== 'admin')
+                    .filter((u) => {
+                      if (accountMgrFilter === 'staff' && u.role !== 'staff') return false;
+                      if (accountMgrFilter === 'non_staff' && u.role === 'staff') return false;
+                      const q = accountMgrSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (u.name || '').toLowerCase().includes(q) || (u.phone || '').toLowerCase().includes(q);
+                    })
+                    .map((u) => {
+                      const matchedStaff = resolveStaffForLoginUser(u, activeStaff, effectiveStaffLinks);
+                      const isActiveStaff = u.role === 'staff' && Boolean(matchedStaff);
+                      const selectedLinkId = linkSelectionByUserId[u.id] ?? matchedStaff?.id ?? '';
+                      const isBusy = busyAccountId === u.id;
+                      const displayAvatar = u.avatarUrl || matchedStaff?.avatarUrl || '';
+
+                      return (
+                        <div
+                          key={u.id}
+                          className={`p-3 rounded-2xl border space-y-2.5 transition-all ${
+                            isActiveStaff
+                              ? 'bg-teal-50/40 dark:bg-teal-950/20 border-teal-300/80 dark:border-teal-800/70'
+                              : 'bg-white dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {displayAvatar ? (
+                                <img
+                                  src={displayAvatar}
+                                  alt={u.name}
+                                  className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center font-extrabold text-sm shrink-0">
+                                  {(u.name || 'U').slice(0, 1).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                    {u.name}
+                                  </p>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                      u.role === 'staff'
+                                        ? 'bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-300'
+                                        : u.role === 'sub-admin'
+                                          ? 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300'
+                                          : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {u.role === 'staff'
+                                      ? (isBn ? 'স্টাফ' : 'Staff')
+                                      : u.role === 'sub-admin'
+                                        ? (isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin')
+                                        : (isBn ? 'সদস্য' : 'User')}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                                  {u.phone || 'নম্বর নেই'}
+                                </p>
+                              </div>
+                            </div>
+
+                            {isActiveStaff ? (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {selectedLinkId && matchedStaff && selectedLinkId !== matchedStaff.id && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleToggleLoginUserAsStaff(u, true)}
+                                    className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    {isBn ? 'লিংক সেভ' : 'Save Link'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleToggleLoginUserAsStaff(u, false)}
+                                  className="h-8 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold hover:bg-rose-100 cursor-pointer"
+                                >
+                                  {isBusy ? '...' : (isBn ? 'হাজিরা থেকে সরান' : 'Remove')}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleLoginUserAsStaff(u, true)}
+                                className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{isBusy ? '...' : (isBn ? 'স্টাফ সিলেক্ট' : 'Select Staff')}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Optional Link Selector so existing Staff Card never duplicates */}
+                          <div className="flex items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-700/60">
+                            <Link2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <select
+                              value={selectedLinkId}
+                              onChange={(e) =>
+                                setLinkSelectionByUserId((prev) => ({
+                                  ...prev,
+                                  [u.id]: e.target.value
+                                }))
+                              }
+                              className="flex-1 h-8 px-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                            >
+                              <option value="">
+                                {isBn
+                                  ? 'স্বয়ংক্রিয় ম্যাচ / নতুন প্রোফাইল (ডাবল ছাড়া)'
+                                  : 'Auto-match / create unified card'}
+                              </option>
+                              {activeStaff.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.name} {st.phone ? `(${st.phone})` : ''} • {st.role}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

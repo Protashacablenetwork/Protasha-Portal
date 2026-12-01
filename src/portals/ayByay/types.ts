@@ -50,6 +50,7 @@ export interface Staff {
   joinDate: string; // YYYY-MM-DD
   baseSalary: number;
   status: 'active' | 'inactive';
+  avatarUrl?: string;
   notes?: string;
   recordedBy?: string;
   createdAt?: string;

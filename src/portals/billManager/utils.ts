@@ -69,17 +69,127 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function toCsvSheetUrl(rawUrl: string): string {
   if (!rawUrl) return rawUrl;
-  if (rawUrl.includes('docs.google.com/spreadsheets/') && rawUrl.includes('format=xlsx')) {
-    return rawUrl.replace(/format=xlsx/gi, 'format=csv');
+  if (rawUrl.includes('docs.google.com/spreadsheets/')) {
+    if (rawUrl.includes('format=xlsx')) {
+      return rawUrl.replace(/format=xlsx/gi, 'format=csv');
+    }
+    const idMatch = rawUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+    if (idMatch && (rawUrl.includes('/edit') || !rawUrl.includes('format='))) {
+      const gidMatch = rawUrl.match(/[?&#]gid=(\d+)/);
+      const gidParam = gidMatch ? `&gid=${gidMatch[1]}` : '';
+      return `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=csv${gidParam}`;
+    }
   }
   return rawUrl;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 7500): Promise<Response> {
+export function toGvizCsvUrl(rawUrl: string, outFormat: 'csv' | 'json' = 'csv'): string | null {
+  if (!rawUrl || !rawUrl.includes('docs.google.com/spreadsheets/')) return null;
+  const idMatch = rawUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  if (!idMatch) return null;
+  const gidMatch = rawUrl.match(/[?&#]gid=(\d+)/);
+  const gidParam = gidMatch ? `&gid=${gidMatch[1]}` : '';
+  return `https://docs.google.com/spreadsheets/d/${idMatch[1]}/gviz/tq?tqx=out:${outFormat}${gidParam}`;
+}
+
+function escapeCsvCell(val: unknown): string {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (s.includes('"') || s.includes(',') || s.includes('\n') || s.includes('\r')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function fetchGvizJsonpCsvBuffer(rawUrl: string, timeoutMs = 8000): Promise<ArrayBuffer | null> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return Promise.resolve(null);
+  const idMatch = rawUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  if (!idMatch) return Promise.resolve(null);
+  const gidMatch = rawUrl.match(/[?&#]gid=(\d+)/);
+  const gidParam = gidMatch ? `&gid=${gidMatch[1]}` : '';
+
+  return new Promise((resolve) => {
+    const cbName = `__pcnGvizCb_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+    const script = document.createElement('script');
+    let settled = false;
+
+    const cleanup = () => {
+      try {
+        delete (window as any)[cbName];
+      } catch {
+        (window as any)[cbName] = undefined;
+      }
+      try {
+        if (script.parentNode) script.parentNode.removeChild(script);
+      } catch {}
+    };
+
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(null);
+    }, timeoutMs);
+
+    (window as any)[cbName] = (payload: any) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      try {
+        const table = payload?.table;
+        if (!table || !Array.isArray(table.rows)) {
+          resolve(null);
+          return;
+        }
+        const csvLines: string[] = [];
+        const cols: any[] = Array.isArray(table.cols) ? table.cols : [];
+        if (cols.length > 0) {
+          csvLines.push(cols.map((c) => escapeCsvCell(c?.label ?? '')).join(','));
+        }
+        for (const r of table.rows) {
+          const cells: any[] = Array.isArray(r?.c) ? r.c : [];
+          csvLines.push(
+            cells
+              .map((cell) => {
+                if (!cell) return '';
+                const val = cell.f !== undefined && cell.f !== null ? cell.f : cell.v;
+                return escapeCsvCell(val ?? '');
+              })
+              .join(',')
+          );
+        }
+        const csvText = csvLines.join('\n');
+        const encoded = new TextEncoder().encode(csvText);
+        resolve(encoded.buffer);
+      } catch {
+        resolve(null);
+      }
+    };
+
+    script.src = `https://docs.google.com/spreadsheets/d/${idMatch[1]}/gviz/tq?tqx=${encodeURIComponent(
+      `out:json;responseHandler:${cbName}`
+    )}${gidParam}&_t=${Date.now()}`;
+    script.async = true;
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(null);
+    };
+    (document.head || document.documentElement).appendChild(script);
+  });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 7500,
+  init?: RequestInit
+): Promise<Response> {
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    return await fetch(url, { signal: ctrl ? ctrl.signal : undefined });
+    return await fetch(url, { ...(init || {}), signal: ctrl ? ctrl.signal : undefined });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -103,43 +213,82 @@ export async function fetchWithCorsFallback(
     if (res.ok) {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('text/html')) {
-        return await res.arrayBuffer();
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0) return buf;
       }
     }
   } catch (e) {
-    console.warn('[BillManager] Local proxy failed, trying public CORS proxies...', e);
+    console.warn('[BillManager] Local proxy unavailable, using static hosting fallbacks...', e);
   }
 
-  // Strategy 2: corsproxy.io (for static hosting e.g. InfinityFree)
+  // Strategy 2: Direct Google export fetch (preserves 100% exact rows + CORS allowed on Google Sheets)
+  try {
+    const res = await fetchWithTimeout(urlWithBuster, timeoutMs, { credentials: 'omit' });
+    if (res.ok) {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('text/html')) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0) return buf;
+      }
+    }
+  } catch {}
+
+  // Strategy 3: Direct Google gviz CSV endpoint (zero-redirect CORS fallback on static hosting)
+  const gvizUrl = toGvizCsvUrl(rawUrl, 'csv');
+  if (gvizUrl) {
+    try {
+      const res = await fetchWithTimeout(`${gvizUrl}&${cacheBuster}`, timeoutMs, {
+        credentials: 'omit'
+      });
+      if (res.ok) {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('text/html')) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0) return buf;
+        }
+      }
+    } catch (e) {
+      console.warn('[BillManager] Direct gviz CORS fetch failed', e);
+    }
+  }
+
+  // Strategy 4: Zero-CORS JSONP fallback via <script> tag (works in all browsers even when CORS/redirect fetch is blocked)
+  if (rawUrl.includes('docs.google.com/spreadsheets/')) {
+    try {
+      const jsonpBuf = await fetchGvizJsonpCsvBuffer(rawUrl, timeoutMs);
+      if (jsonpBuf && jsonpBuf.byteLength > 0) return jsonpBuf;
+    } catch {}
+  }
+
+  // Strategy 5: Public proxy fallbacks for non-Google or restricted environments
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(urlWithBuster)}`,
+      Math.min(timeoutMs, 4500),
+      { credentials: 'omit' }
+    );
+    if (res.ok) {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('text/html') && !ct.includes('application/json')) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0) return buf;
+      }
+    }
+  } catch {}
+
   try {
     const corsUrl = `https://corsproxy.io/?${encodeURIComponent(urlWithBuster)}`;
-    const res = await fetchWithTimeout(corsUrl, timeoutMs);
+    const res = await fetchWithTimeout(corsUrl, Math.min(timeoutMs, 4500), {
+      credentials: 'omit'
+    });
     if (res.ok) {
       const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (!ct.includes('text/html')) return await res.arrayBuffer();
+      if (!ct.includes('text/html')) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0) return buf;
+      }
     }
-  } catch (e) {
-    console.warn('[BillManager] corsproxy.io failed', e);
-  }
-
-  // Strategy 3: allorigins
-  try {
-    const res = await fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(urlWithBuster)}`, timeoutMs);
-    if (res.ok) {
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (!ct.includes('text/html')) return await res.arrayBuffer();
-    }
-  } catch (e) {
-    console.warn('[BillManager] allorigins failed', e);
-  }
-
-  // Strategy 4: Direct fetch fallback
-  try {
-    const res = await fetchWithTimeout(urlWithBuster, timeoutMs);
-    if (res.ok) return await res.arrayBuffer();
-  } catch (e) {
-    console.error('[BillManager] Direct fetch blocked by CORS', e);
-  }
+  } catch {}
 
   return null;
 }
@@ -209,6 +358,17 @@ export function parseCsvMatrix(csvText: string): string[][] {
   return rows;
 }
 
+function hasValidSheetHeaderMarkers(text: string): boolean {
+  return (
+    text.includes('ক্রমিক') ||
+    text.includes('গ্রাহকের নাম') ||
+    text.includes('পে-বিল') ||
+    text.includes('বকেয়া') ||
+    text.includes('সর্বমোট') ||
+    text.includes('সর্বমোট')
+  );
+}
+
 /**
  * Fetches & parses a Google Sheet quickly:
  * 1) Prefers lightweight CSV (~50% smaller download, ~2ms pure-JS parse, zero xlsx bundle cost)
@@ -226,7 +386,8 @@ export async function fetchSheetRecordsFast(
   }
 
   const csvUrl = toCsvSheetUrl(rawUrl);
-  const isCsvPreferred = csvUrl !== rawUrl || rawUrl.includes('format=csv') || rawUrl.includes('tqx=out:csv');
+  const isCsvPreferred =
+    csvUrl !== rawUrl || rawUrl.includes('format=csv') || rawUrl.includes('tqx=out:csv');
 
   if (isCsvPreferred) {
     const csvBuffer = await fetchWithCorsFallback(csvUrl, { forceFresh: options?.forceFresh });
@@ -243,7 +404,7 @@ export async function fetchSheetRecordsFast(
       if (text && !trimmedHead.startsWith('<!doctype') && !trimmedHead.startsWith('<html')) {
         const rows = parseCsvMatrix(text);
         const recs = parseRowsToRecords(rows, netType);
-        if (recs.length > 0) {
+        if (recs.length > 0 || (rows.length >= 2 && hasValidSheetHeaderMarkers(text))) {
           setCachedSheetRecords(rawUrl, netType, recs);
           return recs;
         }
@@ -374,10 +535,17 @@ export function parseRowsToRecords(rows: any[][], netType: BillServiceType | str
     const row = rows[r];
     if (!row || !Array.isArray(row)) continue;
     const rowStr = row.map((c) => String(c || '').trim()).join(' ');
-    if (
+    const isFullHeader =
       rowStr.includes('ক্রমিক') &&
-      (rowStr.includes('নাম') || rowStr.includes('ইউজার') || rowStr.includes('আইডি'))
-    ) {
+      (rowStr.includes('নাম') || rowStr.includes('ইউজার') || rowStr.includes('আইডি'));
+    const isMergedGvizHeader =
+      (rowStr.includes('ইউজার') && rowStr.includes('গ্রাহকের নাম')) ||
+      (rowStr.includes('গ্রাহকের নাম') &&
+        (rowStr.includes('পে-বিল') ||
+          rowStr.includes('পে বিল') ||
+          rowStr.includes('বকেয়া') ||
+          rowStr.includes('ঠিকানা')));
+    if (isFullHeader || isMergedGvizHeader) {
       headerRowIdx = r;
       row.forEach((cell, cIdx) => {
         const txt = String(cell || '').trim();
@@ -436,19 +604,30 @@ export function parseRowsToRecords(rows: any[][], netType: BillServiceType | str
   }
 
   const isDis = netType === 'ডিস বিল';
-  if (colName === -1) {
-    colId = isDis ? -1 : 1;
-    colName = isDis ? 1 : 2;
-    colPay = isDis ? 2 : 3;
-    colDue = isDis ? 3 : 4;
-    colTotal = isDis ? 4 : 5;
-    colDate = isDis ? 5 : 6;
-    colMob = isDis ? 6 : 7;
-    colAddr = isDis ? 7 : 8;
-    colStatus = netType === 'নেট সংযোগ' || netType === 'বকেয়া বিল' ? 9 : -1;
-  }
+  if (!isDis && colId === -1) colId = 1;
+  if (colName === -1) colName = isDis ? 1 : 2;
+  if (colPay === -1) colPay = isDis ? 2 : 3;
+  if (colDue === -1) colDue = isDis ? 3 : 4;
+  if (colTotal === -1) colTotal = isDis ? 4 : 5;
+  if (colDate === -1) colDate = isDis ? 5 : 6;
+  if (colMob === -1) colMob = isDis ? 6 : 7;
+  if (colAddr === -1) colAddr = isDis ? 7 : 8;
+  if (colStatus === -1 && (netType === 'নেট সংযোগ' || netType === 'বকেয়া বিল')) colStatus = 9;
 
-  const startRow = headerRowIdx !== -1 ? headerRowIdx + 1 : 5;
+  let startRow = headerRowIdx !== -1 ? headerRowIdx + 1 : -1;
+  if (startRow === -1) {
+    for (let r = 0; r < Math.min(10, rows.length); r++) {
+      const row = rows[r];
+      if (!row || !Array.isArray(row)) continue;
+      const serial = toEnglishDigits(row[0] ?? '').trim();
+      const candName = String(row[colName] ?? '').trim();
+      if (/^[1-9]\d{0,4}$/.test(serial) && candName && !candName.includes('গ্রাহকের নাম')) {
+        startRow = r;
+        break;
+      }
+    }
+    if (startRow === -1) startRow = 5;
+  }
   const records: BillRecord[] = [];
   const seen = new Set<string>();
 

@@ -28,7 +28,7 @@ import { sounds } from '../utils/audio';
 import { compressImage } from '../utils/imageCompressor';
 import { saveStoredUser, findStoredUserByPhone } from '../utils/userStorage';
 import { normalizePhoneNumber } from '../utils/permissions';
-import { readCachedStaffAccounts } from '../utils/staffSync';
+import { loadStaffLinksFromCloud, readCachedStaffAccounts, readCachedStaffLinks, resolveStaffForLoginUser } from '../utils/staffSync';
 import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import {
@@ -361,10 +361,45 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       if (userData) {
         let pinMatchesUser = String(userData.pin || '') === cleanPin;
+        const staffLinks = await loadStaffLinksFromCloud().catch(() => readCachedStaffLinks());
+        const linkedStaffId = staffLinks[userId];
+
+        // Load staff directory for staff/sub-admin profile & PIN hydration
+        let cachedStaffList: StaffAccount[] = readCachedStaffAccounts();
+        if (userData.role === 'staff' && (cachedStaffList.length === 0 || !userData.avatarUrl || !pinMatchesUser)) {
+          try {
+            const staffSnap = await getDocs(collection(staffDb, 'staff'));
+            const cloudStaff: StaffAccount[] = [];
+            staffSnap.forEach((docSnap) => {
+              const sData = docSnap.data() as StaffAccount;
+              if (sData && (sData.id || docSnap.id) && sData.name) {
+                cloudStaff.push({
+                  ...sData,
+                  id: String(sData.id || docSnap.id),
+                  isActive: sData.isActive !== false
+                });
+              }
+            });
+            if (cloudStaff.length > 0) cachedStaffList = cloudStaff;
+          } catch {}
+        }
+
+        const matchedLinkedStaff =
+          userData.role === 'staff'
+            ? resolveStaffForLoginUser(
+                { id: userId, phone: userData.phone, name: userData.name },
+                cachedStaffList,
+                staffLinks
+              )
+            : null;
+
         // If user has role 'staff', also accept the per-staff PIN from settings/staff_support_auth
         if (!pinMatchesUser && userData.role === 'staff') {
           const staffCfg = await getStaffAuthConfig();
-          const staffSpecificPin = staffCfg?.staffPins?.[userId];
+          const staffSpecificPin =
+            staffCfg?.staffPins?.[userId] ||
+            (linkedStaffId ? staffCfg?.staffPins?.[linkedStaffId] : undefined) ||
+            (matchedLinkedStaff ? staffCfg?.staffPins?.[matchedLinkedStaff.id] : undefined);
           if (staffSpecificPin && String(staffSpecificPin).trim() === cleanPin) {
             pinMatchesUser = true;
           }
@@ -394,13 +429,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
             return;
           }
 
+          const resolvedAvatar = userData.avatarUrl || matchedLinkedStaff?.avatarUrl || '';
+          const resolvedName = userData.name || matchedLinkedStaff?.name || 'স্টাফ';
+
           if (resolvedRole === 'staff' || isStaffAcc) {
             try {
               const staffSessionObj: StaffSupportSession = {
-                staffId: resolvedId,
-                name: userData.name,
+                staffId: matchedLinkedStaff?.id || linkedStaffId || resolvedId,
+                name: resolvedName,
                 phone: userData.phone,
-                roleTitle: 'স্টাফ',
+                roleTitle: matchedLinkedStaff?.role || 'স্টাফ',
                 loggedInAt: new Date().toISOString()
               };
               sessionStorage.setItem('protyasha_support_staff_session', JSON.stringify(staffSessionObj));
@@ -412,19 +450,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
             email: `${userData.phone}@protyasha.com`,
             role: resolvedRole,
             permissions: resolvedRole === 'sub-admin' ? userData.permissions : undefined,
-            name: userData.name,
+            name: resolvedName,
             phone: userData.phone,
             gmail: userData.gmail || undefined,
             boundMethods: userData.boundMethods || undefined,
-            avatarUrl: userData.avatarUrl,
+            avatarUrl: resolvedAvatar,
             virtualCardNumber: userData.virtualCardNumber || ('9856 ' + String(userData.phone || '').slice(-4).padStart(4, '0') + ' 2932 9162'),
             accountType: 'general',
             profitPreference: false
           };
           safeStorage.setItem('protyasha_last_phone', userData.phone || rawId);
           safeStorage.setItem('protyasha_user_phone', userData.phone || rawId);
-          if (userData.avatarUrl) {
-            safeStorage.setItem('protyasha_last_avatar', userData.avatarUrl);
+          if (resolvedAvatar) {
+            safeStorage.setItem('protyasha_last_avatar', resolvedAvatar);
           }
           await maybeEnrollFingerprint(userSession);
           setIsLoading(false);
@@ -457,9 +495,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const inputNormPhone = normalizePhoneNumber(rawId);
       const isNonStaffUserRecord =
         userData && (userData.role === 'sub-admin' || userData.role === 'admin');
+      const cachedStaffLinks = readCachedStaffLinks();
       const matchedStaff = isNonStaffUserRecord
         ? undefined
-        : staffList.find((s) => {
+        : resolveStaffForLoginUser(
+            userData
+              ? { id: userId, phone: userData.phone || rawId, name: userData.name }
+              : { id: cleanId, phone: rawId },
+            staffList.filter(isActualStaffAccount),
+            cachedStaffLinks
+          ) ||
+          staffList.find((s) => {
             if (!isActualStaffAccount(s)) return false;
             const sNormPhone = normalizePhoneNumber(s.phone);
             if (inputNormPhone.length >= 6 && sNormPhone === inputNormPhone) return true;

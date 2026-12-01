@@ -183,6 +183,8 @@ export interface OwnerDividendBreakdown {
   sharePercentage: number;
   isHalf: boolean;
   grossShare: number;
+  signedShareAmount: number;
+  proportionalLossShare: number;
   matchedAccounts: StaffAccount[];
   totalDue: number;
   totalCollected: number;
@@ -196,6 +198,11 @@ export interface OwnerDividendBreakdown {
 
 export interface OwnersDividendLedgerResult {
   totalShareUnits: number;
+  netProfit: number;
+  cashReserveRequested: number;
+  effectiveCashReserve: number;
+  distributableProfit: number;
+  isLoss: boolean;
   byOwnerId: Record<string, OwnerDividendBreakdown>;
   totalGrossDividend: number;
   totalCompanyDueAllOwners: number;
@@ -207,11 +214,19 @@ export interface OwnersDividendLedgerResult {
 export function computeOwnersDividendLedger(
   owners: QuickHisabOwner[],
   staffAccounts: StaffAccount[],
-  netProfit: number
+  netProfit: number,
+  cashReserve = 0
 ): OwnersDividendLedgerResult {
   const safeOwners = Array.isArray(owners) ? owners : [];
   const totalShareUnits =
     safeOwners.reduce((sum, o) => sum + (Number(o.shareUnits) || 0), 0) || 12.5;
+
+  const isLoss = netProfit < 0;
+  const cashReserveRequested = Math.max(0, Number(cashReserve) || 0);
+  const effectiveCashReserve =
+    netProfit > 0 ? Math.min(netProfit, cashReserveRequested) : 0;
+  const distributableProfit =
+    netProfit > 0 ? Math.max(0, netProfit - effectiveCashReserve) : 0;
 
   const ownerRoleAccounts = (staffAccounts || []).filter(isOwnerRoleAccount);
 
@@ -239,7 +254,14 @@ export function computeOwnersDividendLedger(
     const shareUnits = Number(owner.shareUnits) || 0;
     const isHalf = Boolean(owner.isHalf || shareUnits === 0.5);
     const sharePercentage = totalShareUnits > 0 ? (shareUnits / totalShareUnits) * 100 : 0;
-    const grossShare = netProfit > 0 ? (netProfit * shareUnits) / totalShareUnits : 0;
+    const grossShare =
+      distributableProfit > 0 ? (distributableProfit * shareUnits) / totalShareUnits : 0;
+    const signedShareAmount = isLoss
+      ? (netProfit * shareUnits) / totalShareUnits
+      : grossShare;
+    const proportionalLossShare = isLoss
+      ? Math.abs((netProfit * shareUnits) / totalShareUnits)
+      : 0;
 
     const matchedAccounts = ownerRoleAccounts.filter((acc) => doesOwnerMatchAccount(owner, acc));
 
@@ -303,6 +325,8 @@ export function computeOwnersDividendLedger(
       sharePercentage,
       isHalf,
       grossShare,
+      signedShareAmount,
+      proportionalLossShare,
       matchedAccounts,
       totalDue,
       totalCollected,
@@ -317,6 +341,11 @@ export function computeOwnersDividendLedger(
 
   return {
     totalShareUnits,
+    netProfit,
+    cashReserveRequested,
+    effectiveCashReserve,
+    distributableProfit,
+    isLoss,
     byOwnerId,
     totalGrossDividend,
     totalCompanyDueAllOwners,

@@ -1,13 +1,16 @@
-import { AppUser, StaffAccount, StaffSupportSession, UserSession } from '../types';
+import { AppUser, StaffAccount, StaffAttendanceRecord, StaffSupportSession, StaffTransaction, UserSession } from '../types';
 import { loadFirebase, loadFirestore, reportCloudError, CloudOperationType } from './cloudBridge';
 import { safeStorage } from './safeStorage';
 import { normalizePhoneNumber } from './permissions';
+import { saveStoredUser, getStoredUsers } from './userStorage';
+import { savePersistentImage } from './imageStorage';
 import {
   NonStaffUserRef,
   isActualStaffAccount,
   isOwnerRoleAccount,
   isSubAdminOrAdminAccountMatch,
   isSubAdminOrAdminRoleText,
+  normalizePersonName,
   setNonStaffUserRefs
 } from './ownerDueSync';
 
@@ -73,24 +76,95 @@ export function sanitizeStaffForFirestore(
   return sanitized;
 }
 
+const DELETED_STAFF_IDS_KEY = 'protyasha_deleted_staff_ids';
+let cachedDeletedStaffIds: Set<string> | null = null;
+
+export function getDeletedStaffIds(): Set<string> {
+  if (cachedDeletedStaffIds !== null) return cachedDeletedStaffIds;
+  const set = new Set<string>();
+  try {
+    const raw = safeStorage.getItem(DELETED_STAFF_IDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((id) => {
+          const clean = String(id || '').trim();
+          if (clean) set.add(clean);
+        });
+      }
+    }
+  } catch {}
+  cachedDeletedStaffIds = set;
+  return set;
+}
+
+function saveDeletedStaffIdsSet(set: Set<string>): string[] {
+  const arr = Array.from(set).slice(-100);
+  const nextSet = new Set(arr);
+  cachedDeletedStaffIds = nextSet;
+  try {
+    safeStorage.setItem(DELETED_STAFF_IDS_KEY, JSON.stringify(arr));
+  } catch {}
+  return arr;
+}
+
+export function recordDeletedStaffIds(ids: string[]): string[] {
+  const set = new Set(getDeletedStaffIds());
+  (ids || []).forEach((id) => {
+    const clean = String(id || '').trim();
+    if (clean) set.add(clean);
+  });
+  return saveDeletedStaffIdsSet(set);
+}
+
+export function unmarkDeletedStaffId(id: string): string[] {
+  const clean = String(id || '').trim();
+  const set = new Set(getDeletedStaffIds());
+  if (clean && set.has(clean)) {
+    set.delete(clean);
+    return saveDeletedStaffIdsSet(set);
+  }
+  return Array.from(set);
+}
+
+export function mergeRemoteDeletedStaffIds(remoteIds: unknown): Set<string> {
+  if (!Array.isArray(remoteIds) || remoteIds.length === 0) {
+    return getDeletedStaffIds();
+  }
+  const cleanIds = remoteIds
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+  if (cleanIds.length > 0) {
+    recordDeletedStaffIds(cleanIds);
+  }
+  return getDeletedStaffIds();
+}
+
 export function readCachedStaffAccounts(): StaffAccount[] {
   try {
     const raw = safeStorage.getItem('protyasha_staff');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        const deleted = getDeletedStaffIds();
+        return parsed.filter((s) => s && s.id && !deleted.has(String(s.id)));
+      }
     }
   } catch {}
   return [];
 }
 
 export function broadcastStaffAccounts(list: StaffAccount[]) {
+  const deleted = getDeletedStaffIds();
+  const safeList = Array.isArray(list)
+    ? list.filter((s) => s && s.id && !deleted.has(String(s.id)))
+    : [];
   try {
-    safeStorage.setItem('protyasha_staff', JSON.stringify(list));
+    safeStorage.setItem('protyasha_staff', JSON.stringify(safeList));
   } catch {}
   try {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('staff-data-changed', { detail: list }));
+      window.dispatchEvent(new CustomEvent('staff-data-changed', { detail: safeList }));
     }
   } catch {}
 }
@@ -105,16 +179,22 @@ export async function upsertSingleStaffToCloud(
 ): Promise<{ staff: StaffAccount; updatedList: StaffAccount[] }> {
   const sanitized = sanitizeStaffForFirestore(staffInput);
   const nowIso = new Date().toISOString();
+  const nextDeletedIds = unmarkDeletedStaffId(sanitized.id);
 
   const [{ db, staffDb, safeSetDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
 
   await safeSetDoc(doc(staffDb, 'staff', sanitized.id), sanitized).catch((err) => {
     void reportCloudError(err, CloudOperationType.WRITE, `staff/${sanitized.id}`);
   });
-  await safeSetDoc(doc(db, 'settings', 'staff_meta'), {
-    initialized: true,
-    updatedAt: nowIso
-  }).catch(() => {});
+  await safeSetDoc(
+    doc(db, 'settings', 'staff_meta'),
+    {
+      initialized: true,
+      updatedAt: nowIso,
+      deletedIds: nextDeletedIds
+    },
+    { merge: true }
+  ).catch(() => {});
 
   const baseList = Array.isArray(currentList) ? currentList : readCachedStaffAccounts();
   const existsIdx = baseList.findIndex((s) => String(s.id) === String(sanitized.id));
@@ -133,16 +213,22 @@ export async function deleteSingleStaffFromCloud(
 ): Promise<StaffAccount[]> {
   const cleanId = String(staffId);
   const nowIso = new Date().toISOString();
+  const nextDeletedIds = recordDeletedStaffIds([cleanId]);
 
   const [{ db, staffDb, safeDeleteDoc, safeSetDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
 
   await safeDeleteDoc(doc(staffDb, 'staff', cleanId)).catch((err) => {
     void reportCloudError(err, CloudOperationType.DELETE, `staff/${cleanId}`);
   });
-  await safeSetDoc(doc(db, 'settings', 'staff_meta'), {
-    initialized: true,
-    updatedAt: nowIso
-  }).catch(() => {});
+  await safeSetDoc(
+    doc(db, 'settings', 'staff_meta'),
+    {
+      initialized: true,
+      updatedAt: nowIso,
+      deletedIds: nextDeletedIds
+    },
+    { merge: true }
+  ).catch(() => {});
 
   const baseList = Array.isArray(currentList) ? currentList : readCachedStaffAccounts();
   const updatedList = baseList.filter((s) => String(s.id) !== cleanId);
@@ -150,14 +236,577 @@ export async function deleteSingleStaffFromCloud(
   return updatedList;
 }
 
+const STAFF_LINKS_STORAGE_KEY = 'protyasha_staff_links';
+
+export function readCachedStaffLinks(): Record<string, string> {
+  try {
+    const raw = safeStorage.getItem(STAFF_LINKS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleaned: Record<string, string> = {};
+        Object.entries(parsed).forEach(([k, v]) => {
+          const cleanK = String(k || '').trim();
+          const cleanV = String(v || '').trim();
+          if (cleanK && cleanV) cleaned[cleanK] = cleanV;
+        });
+        return cleaned;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function broadcastStaffLinks(links: Record<string, string>): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  Object.entries(links || {}).forEach(([k, v]) => {
+    const cleanK = String(k || '').trim();
+    const cleanV = String(v || '').trim();
+    if (cleanK && cleanV) cleaned[cleanK] = cleanV;
+  });
+  try {
+    safeStorage.setItem(STAFF_LINKS_STORAGE_KEY, JSON.stringify(cleaned));
+  } catch {}
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('staff-links-updated', { detail: cleaned }));
+    }
+  } catch {}
+  return cleaned;
+}
+
+export async function loadStaffLinksFromCloud(): Promise<Record<string, string>> {
+  try {
+    const [{ db }, { doc, getDoc }] = await Promise.all([loadFirebase(), loadFirestore()]);
+    const snap = await getDoc(doc(db, 'settings', 'staff_attendance_links'));
+    if (snap.exists()) {
+      const data = snap.data() as { links?: Record<string, string> };
+      if (data?.links && typeof data.links === 'object') {
+        return broadcastStaffLinks(data.links);
+      }
+    }
+  } catch {}
+  return readCachedStaffLinks();
+}
+
+export async function saveStaffLinksToCloud(links: Record<string, string>): Promise<Record<string, string>> {
+  const cleaned = broadcastStaffLinks(links);
+  try {
+    const [{ db, safeSetDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
+    await safeSetDoc(doc(db, 'settings', 'staff_attendance_links'), {
+      links: cleaned,
+      updatedAt: new Date().toISOString()
+    }).catch((err) => {
+      void reportCloudError(err, CloudOperationType.WRITE, 'settings/staff_attendance_links');
+    });
+  } catch {}
+  return cleaned;
+}
+
+export async function setSingleStaffLinkInCloud(
+  userId: string,
+  staffId: string | null
+): Promise<Record<string, string>> {
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid) return readCachedStaffLinks();
+  let current = readCachedStaffLinks();
+  try {
+    const [{ db }, { doc, getDoc }] = await Promise.all([loadFirebase(), loadFirestore()]);
+    const snap = await getDoc(doc(db, 'settings', 'staff_attendance_links'));
+    if (snap.exists()) {
+      const data = snap.data() as { links?: Record<string, string> };
+      if (data?.links && typeof data.links === 'object') {
+        current = { ...data.links, ...current };
+      }
+    }
+  } catch {}
+
+  const next = { ...current };
+  if (staffId && String(staffId).trim()) {
+    next[cleanUid] = String(staffId).trim();
+  } else {
+    delete next[cleanUid];
+  }
+  return saveStaffLinksToCloud(next);
+}
+
+const getStaffRichnessScore = (acc: StaffAccount, linkedStaffIds?: Set<string>): number => {
+  let score = 0;
+  if (linkedStaffIds?.has(String(acc.id))) score += 1000;
+  score += Math.min(500, Array.isArray(acc.transactions) ? acc.transactions.length * 20 : 0);
+  if ((Number(acc.totalDue) || 0) > 0 || (Number(acc.totalCollected) || 0) > 0) score += 100;
+  if ((Number(acc.baseSalary) || 0) > 0) score += 50;
+  if (acc.avatarUrl && acc.avatarUrl.length > 10) score += 30;
+  if (normalizePhoneNumber(acc.phone).length >= 6) score += 20;
+  if (acc.userCode) score += 10;
+  if (String(acc.id).startsWith('staff-')) score += 5;
+  return score;
+};
+
 /**
- * Automatically mirrors ONLY `staff` accounts created/updated in User Management
- * into the unified Firestore `staff` directory. Never adds `sub-admin`, `admin`, or `user`
- * accounts to the staff directory, and cleans up any previously auto-synced entry when
- * a user is created/updated as `sub-admin` or changed away from `staff`.
+ * Resolves a matching StaffAccount for any login user (checks explicit link map first,
+ * then ID, normalized phone, userCode, and normalized name).
  */
-export async function syncStaffOrSubAdminUserToDirectory(appUser: AppUser): Promise<void> {
-  if (!appUser) return;
+export function resolveStaffForLoginUser(
+  userLike: { id?: string; phone?: string; name?: string } | null | undefined,
+  staffAccounts: StaffAccount[],
+  linksOverride?: Record<string, string>
+): StaffAccount | null {
+  if (!userLike) return null;
+  const safeList = (staffAccounts || []).filter((s) => s && s.id);
+  if (safeList.length === 0) return null;
+
+  const links = linksOverride || readCachedStaffLinks();
+  const uId = String(userLike.id || '').trim();
+  const linkedStaffId = uId ? links[uId] : undefined;
+
+  if (linkedStaffId) {
+    const explicit = safeList.find((s) => String(s.id) === String(linkedStaffId));
+    if (explicit) return explicit;
+  }
+
+  const byId = uId ? safeList.find((s) => String(s.id) === uId) : undefined;
+  if (byId) return byId;
+
+  const uPhoneNorm = normalizePhoneNumber(userLike.phone);
+  if (uPhoneNorm.length >= 6) {
+    const byPhone = safeList.find((s) => normalizePhoneNumber(s.phone) === uPhoneNorm);
+    if (byPhone) return byPhone;
+  }
+
+  const uRawPhone = String(userLike.phone || '').trim().toLowerCase();
+  if (uRawPhone) {
+    const byCode = safeList.find(
+      (s) =>
+        String(s.userCode || '').trim().toLowerCase() === uRawPhone ||
+        String(s.phone || '').trim().toLowerCase() === uRawPhone
+    );
+    if (byCode) return byCode;
+  }
+
+  const uNameNorm = normalizePersonName(userLike.name, true);
+  if (uNameNorm.length >= 2) {
+    const byName = safeList.find((s) => {
+      const sNameNorm = normalizePersonName(s.name, true);
+      if (sNameNorm !== uNameNorm) return false;
+      const sPhoneNorm = normalizePhoneNumber(s.phone);
+      return !uPhoneNorm || !sPhoneNorm || sPhoneNorm === uPhoneNorm;
+    });
+    if (byName) return byName;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the linked login AppUser for a given StaffAccount.
+ */
+export function resolveLoginUserForStaff(
+  staff: Pick<StaffAccount, 'id' | 'name' | 'phone' | 'userCode'> | null | undefined,
+  loginUsers: AppUser[],
+  linksOverride?: Record<string, string>
+): AppUser | null {
+  if (!staff || !Array.isArray(loginUsers) || loginUsers.length === 0) return null;
+  const links = linksOverride || readCachedStaffLinks();
+  const sId = String(staff.id || '').trim();
+
+  // 1. Explicit reverse link (prefer active staff role)
+  const linkedUserIds = Object.entries(links)
+    .filter(([, mappedStaffId]) => String(mappedStaffId) === sId)
+    .map(([uid]) => uid);
+  if (linkedUserIds.length > 0) {
+    const linkedMatches = loginUsers.filter((u) => linkedUserIds.includes(String(u.id)));
+    const preferred =
+      linkedMatches.find((u) => u.role === 'staff') ||
+      linkedMatches[0];
+    if (preferred) return preferred;
+  }
+
+  // 2. Direct ID match
+  const byId = loginUsers.find((u) => String(u.id) === sId);
+  if (byId) return byId;
+
+  // 3. Phone match (prioritize 'staff' role)
+  const sPhoneNorm = normalizePhoneNumber(staff.phone);
+  if (sPhoneNorm.length >= 6) {
+    const phoneMatches = loginUsers.filter((u) => normalizePhoneNumber(u.phone) === sPhoneNorm);
+    if (phoneMatches.length > 0) {
+      return phoneMatches.find((u) => u.role === 'staff') || phoneMatches[0];
+    }
+  }
+
+  // 4. Name match when phones don't conflict
+  const sNameNorm = normalizePersonName(staff.name, true);
+  if (sNameNorm.length >= 2) {
+    const nameMatches = loginUsers.filter((u) => {
+      if (normalizePersonName(u.name, true) !== sNameNorm) return false;
+      const uPhoneNorm = normalizePhoneNumber(u.phone);
+      return !sPhoneNorm || !uPhoneNorm || sPhoneNorm === uPhoneNorm;
+    });
+    if (nameMatches.length > 0) {
+      return nameMatches.find((u) => u.role === 'staff') || nameMatches[0];
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Collapses duplicate StaffAccount cards at render/selector time without losing avatars,
+ * phone numbers, or salary metadata.
+ */
+export function deduplicateStaffAccounts(
+  staffList: StaffAccount[],
+  linksOverride?: Record<string, string>
+): StaffAccount[] {
+  const safe = (staffList || []).filter((s) => s && s.id);
+  if (safe.length <= 1) return safe;
+
+  const links = linksOverride || readCachedStaffLinks();
+  const linkedStaffIds = new Set(Object.values(links));
+  const reverseUserByStaffId = new Map<string, string>();
+  Object.entries(links).forEach(([uid, sid]) => {
+    if (!reverseUserByStaffId.has(sid)) reverseUserByStaffId.set(sid, uid);
+  });
+
+  // Sort richest first so survivors keep the canonical transactions & linked IDs
+  const sorted = [...safe].sort(
+    (a, b) => getStaffRichnessScore(b, linkedStaffIds) - getStaffRichnessScore(a, linkedStaffIds)
+  );
+
+  const result: StaffAccount[] = [];
+  for (const item of sorted) {
+    const itemPhone = normalizePhoneNumber(item.phone);
+    const itemName = normalizePersonName(item.name, true);
+    const itemLinkedUser = reverseUserByStaffId.get(String(item.id));
+
+    const matchIdx = result.findIndex((existing) => {
+      if (String(existing.id) === String(item.id)) return true;
+      const exLinkedUser = reverseUserByStaffId.get(String(existing.id));
+      if (itemLinkedUser && exLinkedUser && itemLinkedUser === exLinkedUser) return true;
+      const exPhone = normalizePhoneNumber(existing.phone);
+      if (itemPhone.length >= 6 && exPhone.length >= 6 && itemPhone === exPhone) return true;
+      if (itemName.length >= 2 && normalizePersonName(existing.name, true) === itemName) {
+        if (!itemPhone || !exPhone || itemPhone === exPhone) return true;
+      }
+      return false;
+    });
+
+    if (matchIdx === -1) {
+      result.push({ ...item });
+    } else {
+      const survivor = result[matchIdx];
+      result[matchIdx] = {
+        ...survivor,
+        avatarUrl: survivor.avatarUrl || item.avatarUrl || '',
+        phone: survivor.phone || item.phone || '',
+        userCode: survivor.userCode || item.userCode || '',
+        baseSalary: (Number(survivor.baseSalary) || 0) > 0 ? survivor.baseSalary : item.baseSalary
+      };
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Enriches staff accounts with latest synced name, phone, and avatar from linked `users` accounts.
+ */
+export function enrichStaffAccountsWithLoginUsers(
+  staffList: StaffAccount[],
+  loginUsers: AppUser[],
+  linksOverride?: Record<string, string>
+): StaffAccount[] {
+  const links = linksOverride || readCachedStaffLinks();
+  return (staffList || []).map((acc) => {
+    const linkedUser = resolveLoginUserForStaff(acc, loginUsers, links);
+    if (!linkedUser) return acc;
+
+    const userUpdatedMs = linkedUser.updatedAt ? new Date(linkedUser.updatedAt).getTime() : 0;
+    const staffUpdatedMs = acc.updatedAt ? new Date(acc.updatedAt).getTime() : 0;
+    const userIsNewer = userUpdatedMs > staffUpdatedMs;
+
+    const resolvedAvatar = userIsNewer
+      ? (linkedUser.avatarUrl ?? acc.avatarUrl ?? '')
+      : (acc.avatarUrl || linkedUser.avatarUrl || '');
+    const resolvedName = userIsNewer && linkedUser.name ? linkedUser.name : acc.name || linkedUser.name;
+    const resolvedPhone = userIsNewer && linkedUser.phone ? linkedUser.phone : acc.phone || linkedUser.phone || '';
+
+    return {
+      ...acc,
+      name: resolvedName,
+      phone: resolvedPhone,
+      avatarUrl: resolvedAvatar
+    };
+  });
+}
+
+export interface DuplicateStaffGroup {
+  key: string;
+  label: string;
+  reason: 'phone' | 'name' | 'link';
+  accounts: StaffAccount[];
+  recommendedPrimaryId: string;
+}
+
+export function findDuplicateStaffGroups(
+  staffList: StaffAccount[],
+  linksOverride?: Record<string, string>
+): DuplicateStaffGroup[] {
+  const active = (staffList || []).filter(isActualStaffAccount);
+  if (active.length <= 1) return [];
+
+  const links = linksOverride || readCachedStaffLinks();
+  const linkedStaffIds = new Set(Object.values(links));
+  const usedIds = new Set<string>();
+  const groups: DuplicateStaffGroup[] = [];
+
+  for (let i = 0; i < active.length; i++) {
+    const seed = active[i];
+    if (usedIds.has(String(seed.id))) continue;
+
+    const seedPhone = normalizePhoneNumber(seed.phone);
+    const seedName = normalizePersonName(seed.name, true);
+    let reason: 'phone' | 'name' | 'link' = 'name';
+
+    const cluster = [seed];
+    for (let j = i + 1; j < active.length; j++) {
+      const cand = active[j];
+      if (usedIds.has(String(cand.id))) continue;
+      const candPhone = normalizePhoneNumber(cand.phone);
+      const candName = normalizePersonName(cand.name, true);
+
+      const phoneSame = seedPhone.length >= 6 && candPhone.length >= 6 && seedPhone === candPhone;
+      const nameSame =
+        seedName.length >= 2 &&
+        candName === seedName &&
+        (!seedPhone || !candPhone || seedPhone === candPhone);
+
+      if (phoneSame) {
+        reason = 'phone';
+        cluster.push(cand);
+      } else if (nameSame) {
+        cluster.push(cand);
+      }
+    }
+
+    if (cluster.length >= 2) {
+      cluster.forEach((c) => usedIds.add(String(c.id)));
+      const sorted = [...cluster].sort(
+        (a, b) => getStaffRichnessScore(b, linkedStaffIds) - getStaffRichnessScore(a, linkedStaffIds)
+      );
+      groups.push({
+        key: `dup_${sorted[0].id}`,
+        label: sorted[0].name,
+        reason,
+        accounts: sorted,
+        recommendedPrimaryId: sorted[0].id
+      });
+    }
+  }
+
+  return groups;
+}
+
+const sanitizeAttendanceForRules = (
+  rec: StaffAttendanceRecord
+): StaffAttendanceRecord => {
+  const nowIso = new Date().toISOString();
+  const validLeaveTypes = ['casual', 'sick', 'emergency', 'unpaid', 'none'];
+  const validStatuses = ['present', 'absent', 'late', 'leave', 'half_day'];
+  const sanitized: StaffAttendanceRecord = {
+    id: String(rec.id).slice(0, 128),
+    staffId: String(rec.staffId).slice(0, 128),
+    staffName: String(rec.staffName || 'স্টাফ').slice(0, 150),
+    staffRole: String(rec.staffRole || 'স্টাফ').slice(0, 150),
+    date: String(rec.date || '').slice(0, 16),
+    month: String(rec.month || '').slice(0, 16),
+    status: validStatuses.includes(rec.status) ? rec.status : 'present',
+    checkInTime: String(rec.checkInTime || '').slice(0, 32),
+    leaveType: rec.leaveType && validLeaveTypes.includes(rec.leaveType) ? rec.leaveType : 'none',
+    note: String(rec.note || '').slice(0, 1000),
+    recordedBy: rec.recordedBy ? String(rec.recordedBy).slice(0, 128) : '',
+    createdAt: String(rec.createdAt || nowIso).slice(0, 64),
+    updatedAt: nowIso
+  };
+  return sanitized;
+};
+
+/**
+ * Merges duplicate StaffAccount entries into a single primary StaffAccount,
+ * preserving all transactions, dues, attendance records, PINs, and login links.
+ */
+export async function mergeDuplicateStaffAccountsInCloud(params: {
+  primaryStaffId: string;
+  duplicateIds: string[];
+  allStaff: StaffAccount[];
+  attendanceRecords?: StaffAttendanceRecord[];
+}): Promise<{
+  updatedStaffList: StaffAccount[];
+  updatedAttendanceRecords: StaffAttendanceRecord[];
+  updatedLinks: Record<string, string>;
+}> {
+  const { primaryStaffId, duplicateIds, allStaff, attendanceRecords = [] } = params;
+  const dupSet = new Set(duplicateIds.filter((id) => id && String(id) !== String(primaryStaffId)));
+  const primary = allStaff.find((s) => String(s.id) === String(primaryStaffId));
+  if (!primary || dupSet.size === 0) {
+    return {
+      updatedStaffList: allStaff,
+      updatedAttendanceRecords: attendanceRecords,
+      updatedLinks: readCachedStaffLinks()
+    };
+  }
+
+  const duplicates = allStaff.filter((s) => dupSet.has(String(s.id)));
+  const txMap = new Map<string, StaffTransaction>();
+  [...(primary.transactions || []), ...duplicates.flatMap((d) => d.transactions || [])].forEach((tx) => {
+    if (tx && tx.id) {
+      txMap.set(String(tx.id), { ...tx, staffId: primary.id });
+    }
+  });
+  const mergedTxs = Array.from(txMap.values()).sort(
+    (a, b) => (Number(b.created) || 0) - (Number(a.created) || 0)
+  );
+  const totalDue = mergedTxs
+    .filter((t) => t.type === 'due')
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+  const totalCollected = mergedTxs
+    .filter((t) => t.type === 'collection')
+    .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+
+  const pickFirstNonEmpty = (vals: Array<string | undefined>): string =>
+    vals.map((v) => String(v || '').trim()).find(Boolean) || '';
+
+  const mergedPrimary: StaffAccount = {
+    ...primary,
+    name: primary.name || pickFirstNonEmpty(duplicates.map((d) => d.name)),
+    phone: primary.phone || pickFirstNonEmpty(duplicates.map((d) => d.phone)),
+    avatarUrl: primary.avatarUrl || pickFirstNonEmpty(duplicates.map((d) => d.avatarUrl)),
+    userCode: primary.userCode || pickFirstNonEmpty(duplicates.map((d) => d.userCode)),
+    address: primary.address || pickFirstNonEmpty(duplicates.map((d) => d.address)),
+    reference: primary.reference || pickFirstNonEmpty(duplicates.map((d) => d.reference)),
+    notes: primary.notes || pickFirstNonEmpty(duplicates.map((d) => d.notes)),
+    baseSalary:
+      (Number(primary.baseSalary) || 0) > 0
+        ? primary.baseSalary
+        : duplicates.map((d) => Number(d.baseSalary) || 0).find((n) => n > 0) || 0,
+    totalDue: mergedTxs.length > 0 ? totalDue : Number(primary.totalDue) || 0,
+    totalCollected: mergedTxs.length > 0 ? totalCollected : Number(primary.totalCollected) || 0,
+    remainingDue:
+      mergedTxs.length > 0
+        ? totalDue - totalCollected
+        : (Number(primary.totalDue) || 0) - (Number(primary.totalCollected) || 0),
+    isActive: true,
+    transactions: mergedTxs,
+    updatedAt: new Date().toISOString()
+  };
+
+  let workingList = (await upsertSingleStaffToCloud(mergedPrimary, allStaff)).updatedList;
+
+  // Reassign links pointing to any duplicate -> primaryStaffId
+  const links = { ...readCachedStaffLinks() };
+  let linksChanged = false;
+  Object.entries(links).forEach(([uid, sid]) => {
+    if (dupSet.has(String(sid)) || dupSet.has(String(uid))) {
+      links[uid] = primary.id;
+      linksChanged = true;
+    }
+  });
+  for (const d of duplicates) {
+    if (String(d.id).startsWith('usr_') && !links[d.id]) {
+      links[d.id] = primary.id;
+      linksChanged = true;
+    }
+  }
+  const updatedLinks = linksChanged ? await saveStaffLinksToCloud(links) : links;
+
+  // Reassign attendance records from duplicate staffIds to primaryStaffId
+  const [{ db, safeSetDoc }, { doc, getDoc, collection, getDocs }] = await Promise.all([
+    loadFirebase(),
+    loadFirestore()
+  ]);
+
+  const updatedAttendanceRecords = [...attendanceRecords];
+  const touchedIds = new Set<string>();
+  for (let i = 0; i < updatedAttendanceRecords.length; i++) {
+    const rec = updatedAttendanceRecords[i];
+    if (dupSet.has(String(rec.staffId))) {
+      const nextRec = sanitizeAttendanceForRules({
+        ...rec,
+        staffId: primary.id,
+        staffName: mergedPrimary.name,
+        staffRole: mergedPrimary.role || rec.staffRole || 'স্টাফ'
+      });
+      updatedAttendanceRecords[i] = nextRec;
+      touchedIds.add(nextRec.id);
+      await safeSetDoc(doc(db, 'staff_attendance', nextRec.id), nextRec).catch(() => {});
+    }
+  }
+
+  // Also scan Firestore attendance docs in case any weren't passed in
+  try {
+    const attSnap = await getDocs(collection(db, 'staff_attendance'));
+    for (const docSnap of attSnap.docs) {
+      if (touchedIds.has(docSnap.id)) continue;
+      const rec = docSnap.data() as StaffAttendanceRecord;
+      if (rec && dupSet.has(String(rec.staffId))) {
+        const nextRec = sanitizeAttendanceForRules({
+          ...rec,
+          id: docSnap.id,
+          staffId: primary.id,
+          staffName: mergedPrimary.name,
+          staffRole: mergedPrimary.role || rec.staffRole || 'স্টাফ'
+        });
+        await safeSetDoc(doc(db, 'staff_attendance', docSnap.id), nextRec).catch(() => {});
+        const idx = updatedAttendanceRecords.findIndex((r) => r.id === docSnap.id);
+        if (idx !== -1) updatedAttendanceRecords[idx] = nextRec;
+        else updatedAttendanceRecords.push(nextRec);
+      }
+    }
+  } catch {}
+
+  // Preserve PIN if primary didn't have one
+  try {
+    const authRef = doc(db, 'settings', 'staff_support_auth');
+    const authSnap = await getDoc(authRef);
+    if (authSnap.exists()) {
+      const authData = authSnap.data() as { globalPin?: string; staffPins?: Record<string, string> };
+      const pins = { ...(authData.staffPins || {}) };
+      if (!pins[primary.id]) {
+        const inherited = duplicates.map((d) => pins[d.id]).find(Boolean);
+        if (inherited) {
+          pins[primary.id] = inherited;
+          await safeSetDoc(authRef, {
+            globalPin: String(authData.globalPin || '1234'),
+            staffPins: pins,
+            updatedAt: new Date().toISOString()
+          }).catch(() => {});
+        }
+      }
+    }
+  } catch {}
+
+  for (const dupId of dupSet) {
+    workingList = await deleteSingleStaffFromCloud(dupId, workingList);
+  }
+
+  return { updatedStaffList: workingList, updatedAttendanceRecords, updatedLinks };
+}
+
+/**
+ * Automatically mirrors ONLY `staff` accounts created/updated in User Management or Staff Selector
+ * into the unified Firestore `staff` directory. Links to an existing StaffAccount when specified
+ * or matched by phone/name so duplicate staff records are never created.
+ */
+export async function syncStaffOrSubAdminUserToDirectory(
+  appUser: AppUser,
+  options?: {
+    preferredStaffId?: string;
+    prevPhone?: string;
+    keepAttendanceHistoryOnDisable?: boolean;
+  }
+): Promise<{ linkedStaffId?: string; updatedStaffList?: StaffAccount[] }> {
+  if (!appUser) return {};
 
   let existingStaffList = readCachedStaffAccounts();
   try {
@@ -175,15 +824,30 @@ export async function syncStaffOrSubAdminUserToDirectory(appUser: AppUser): Prom
     }
   } catch {}
 
+  const currentLinks = readCachedStaffLinks();
+  const preferredId = String(options?.preferredStaffId || currentLinks[String(appUser.id)] || '').trim();
   const userPhoneNorm = normalizePhoneNumber(appUser.phone);
-  const existingMatch = existingStaffList.find((s) => {
-    if (String(s.id) === String(appUser.id)) return true;
-    const sPhoneNorm = normalizePhoneNumber(s.phone);
-    return userPhoneNorm.length >= 6 && sPhoneNorm === userPhoneNorm;
-  });
+  const prevPhoneNorm = normalizePhoneNumber(options?.prevPhone);
+  const userNameNorm = normalizePersonName(appUser.name, true);
+
+  const existingMatch =
+    (preferredId ? existingStaffList.find((s) => String(s.id) === preferredId) : undefined) ||
+    existingStaffList.find((s) => String(s.id) === String(appUser.id)) ||
+    (userPhoneNorm.length >= 6
+      ? existingStaffList.find((s) => normalizePhoneNumber(s.phone) === userPhoneNorm)
+      : undefined) ||
+    (prevPhoneNorm.length >= 6
+      ? existingStaffList.find((s) => normalizePhoneNumber(s.phone) === prevPhoneNorm)
+      : undefined) ||
+    (userNameNorm.length >= 2
+      ? existingStaffList.find((s) => {
+          if (normalizePersonName(s.name, true) !== userNameNorm) return false;
+          const sPhoneNorm = normalizePhoneNumber(s.phone);
+          return !userPhoneNorm || !sPhoneNorm || sPhoneNorm === userPhoneNorm;
+        })
+      : undefined);
 
   // Never add Sub-Admins (or regular Users/Admins) to the Staff Directory.
-  // If an old auto-synced entry exists from before, delete it (if 0 dues/txns) or mark as non-staff.
   if (appUser.role !== 'staff') {
     if (existingMatch) {
       const roleLower = String(existingMatch.role || '').toLowerCase();
@@ -201,51 +865,64 @@ export async function syncStaffOrSubAdminUserToDirectory(appUser: AppUser): Prom
 
       if (
         !isOwnerOrCustomer &&
-        (appUser.role === 'sub-admin' || appUser.role === 'admin' || isSyncedSubAdminRole || isSameUserDoc)
+        (appUser.role === 'sub-admin' ||
+          appUser.role === 'admin' ||
+          isSyncedSubAdminRole ||
+          isSameUserDoc ||
+          options?.keepAttendanceHistoryOnDisable)
       ) {
         const hasDueLedger =
           (Number(existingMatch.totalDue) || 0) > 0 ||
           (Number(existingMatch.totalCollected) || 0) > 0 ||
           (Array.isArray(existingMatch.transactions) && existingMatch.transactions.length > 0);
 
-        if (!hasDueLedger) {
-          await deleteSingleStaffFromCloud(existingMatch.id, existingStaffList);
+        if (!hasDueLedger && !options?.keepAttendanceHistoryOnDisable) {
+          const updatedStaffList = await deleteSingleStaffFromCloud(existingMatch.id, existingStaffList);
+          return { updatedStaffList };
         } else {
-          await upsertSingleStaffToCloud(
+          const res = await upsertSingleStaffToCloud(
             {
               ...existingMatch,
+              isActive: options?.keepAttendanceHistoryOnDisable ? false : existingMatch.isActive,
               role:
                 appUser.role === 'sub-admin'
                   ? 'সাব-অ্যাডমিন'
                   : appUser.role === 'admin'
-                  ? 'অ্যাডমিন'
-                  : 'অন্যান্য',
+                    ? 'অ্যাডমিন'
+                    : options?.keepAttendanceHistoryOnDisable
+                      ? existingMatch.role || 'স্টাফ'
+                      : 'অন্যান্য',
               updatedAt: new Date().toISOString()
             },
             existingStaffList
           );
+          return { linkedStaffId: res.staff.id, updatedStaffList: res.updatedList };
         }
       }
     }
-    return;
+    return {};
   }
 
   if (existingMatch) {
     const shouldNormalizeRole = isSubAdminOrAdminRoleText(existingMatch);
-    await upsertSingleStaffToCloud(
+    const res = await upsertSingleStaffToCloud(
       {
         ...existingMatch,
         name: appUser.name || existingMatch.name,
         phone: appUser.phone || existingMatch.phone,
         role: shouldNormalizeRole ? 'স্টাফ' : existingMatch.role || 'স্টাফ',
-        avatarUrl: appUser.avatarUrl || existingMatch.avatarUrl || '',
+        avatarUrl: appUser.avatarUrl !== undefined && appUser.avatarUrl !== ''
+          ? appUser.avatarUrl
+          : existingMatch.avatarUrl || '',
         isActive: appUser.status !== 'suspended',
         updatedAt: new Date().toISOString()
       },
       existingStaffList
     );
+    await setSingleStaffLinkInCloud(appUser.id, res.staff.id);
+    return { linkedStaffId: res.staff.id, updatedStaffList: res.updatedList };
   } else {
-    await upsertSingleStaffToCloud(
+    const res = await upsertSingleStaffToCloud(
       {
         id: sanitizeStaffId(appUser.id),
         name: appUser.name,
@@ -263,6 +940,8 @@ export async function syncStaffOrSubAdminUserToDirectory(appUser: AppUser): Prom
       },
       existingStaffList
     );
+    await setSingleStaffLinkInCloud(appUser.id, res.staff.id);
+    return { linkedStaffId: res.staff.id, updatedStaffList: res.updatedList };
   }
 }
 
@@ -274,32 +953,274 @@ export const syncSubAdminUserToStaffDirectory = syncStaffOrSubAdminUserToDirecto
  */
 export function findMatchedStaffForUser(
   user: UserSession | null | undefined,
-  staffAccounts: StaffAccount[]
+  staffAccounts: StaffAccount[],
+  linksOverride?: Record<string, string>
 ): StaffAccount | null {
   if (!user || (user.role !== 'staff' && user.role !== 'sub-admin')) return null;
   const activeStaff = (staffAccounts || []).filter(isActualStaffAccount);
   if (activeStaff.length === 0) return null;
 
-  const uId = String(user.id || '').trim();
-  const uPhoneNorm = normalizePhoneNumber(user.phone);
-  const uRawPhone = String(user.phone || '').trim().toLowerCase();
-  const uName = String(user.name || '').trim().toLowerCase();
+  return resolveStaffForLoginUser(user, activeStaff, linksOverride);
+}
 
-  return (
-    (uId ? activeStaff.find((s) => String(s.id) === uId) : undefined) ||
-    (uPhoneNorm.length >= 6
-      ? activeStaff.find((s) => normalizePhoneNumber(s.phone) === uPhoneNorm)
-      : undefined) ||
-    (uRawPhone
-      ? activeStaff.find(
-          (s) =>
-            String(s.userCode || '').trim().toLowerCase() === uRawPhone ||
-            String(s.phone || '').trim().toLowerCase() === uRawPhone
-        )
-      : undefined) ||
-    (uName ? activeStaff.find((s) => String(s.name || '').trim().toLowerCase() === uName) : undefined) ||
-    null
-  );
+/**
+ * Synchronizes profile edits (name, phone, avatarUrl, optional PIN) bidirectionally across:
+ * - Firestore `users/{id}` + local `protyasha_app_users` + IndexedDB avatar cache
+ * - Firestore `staff/{id}` (in `staffDb`) + `protyasha_staff` + `staff-data-changed` event
+ * - Firestore `staff_attendance/{id}` (`staffName`)
+ * - Active `sessionStorage('protyasha_support_staff_session')`
+ */
+export async function syncAccountProfileEverywhere(params: {
+  userId?: string;
+  staffId?: string;
+  prevPhone?: string;
+  prevName?: string;
+  name: string;
+  phone?: string;
+  avatarUrl?: string;
+  explicitAvatar?: boolean;
+  pin?: string;
+  role?: 'admin' | 'sub-admin' | 'staff' | 'user';
+  attendanceRecords?: StaffAttendanceRecord[];
+  staffAccounts?: StaffAccount[];
+}): Promise<{
+  updatedStaffList: StaffAccount[];
+  updatedAttendanceRecords: StaffAttendanceRecord[];
+}> {
+  const nowIso = new Date().toISOString();
+  const links = readCachedStaffLinks();
+  const cleanName = String(params.name || '').trim();
+  const cleanPhone = String(params.phone || '').trim();
+  const phoneNorm = normalizePhoneNumber(cleanPhone);
+  const prevPhoneNorm = normalizePhoneNumber(params.prevPhone);
+  const prevNameNorm = normalizePersonName(params.prevName, true);
+  const newNameNorm = normalizePersonName(cleanName, true);
+
+  const [{ db, staffDb, safeSetDoc }, { doc, collection, getDocs }] = await Promise.all([
+    loadFirebase(),
+    loadFirestore()
+  ]);
+
+  // Identify matching userIds & staffIds via links + phone + id
+  const candidateUserIds = new Set<string>();
+  const candidateStaffIds = new Set<string>();
+  if (params.userId) {
+    candidateUserIds.add(String(params.userId).trim());
+    if (links[String(params.userId).trim()]) {
+      candidateStaffIds.add(String(links[String(params.userId).trim()]).trim());
+    }
+  }
+  if (params.staffId) {
+    candidateStaffIds.add(String(params.staffId).trim());
+    Object.entries(links).forEach(([uid, sid]) => {
+      if (String(sid) === String(params.staffId).trim()) {
+        candidateUserIds.add(uid);
+      }
+    });
+  }
+
+  // 1. Sync matching `users` docs in `db` + local user storage
+  try {
+    const usersSnap = await getDocs(collection(db, 'users'));
+    const userUpdates: Promise<void>[] = [];
+    usersSnap.forEach((docSnap) => {
+      const u = docSnap.data() as AppUser;
+      if (!u) return;
+      const uId = String(u.id || docSnap.id).trim();
+      const uPhoneNorm = normalizePhoneNumber(u.phone);
+      const uNameNorm = normalizePersonName(u.name, true);
+      const matchesId = candidateUserIds.has(uId) || candidateStaffIds.has(uId);
+      const matchesPhone =
+        (phoneNorm.length >= 6 && uPhoneNorm === phoneNorm) ||
+        (prevPhoneNorm.length >= 6 && uPhoneNorm === prevPhoneNorm);
+      const matchesNameWhenLinked =
+        u.role === 'staff' &&
+        ((prevNameNorm.length >= 2 && uNameNorm === prevNameNorm) ||
+          (newNameNorm.length >= 2 && uNameNorm === newNameNorm)) &&
+        (!uPhoneNorm || !phoneNorm || uPhoneNorm === phoneNorm || uPhoneNorm === prevPhoneNorm);
+
+      if (matchesId || matchesPhone || matchesNameWhenLinked) {
+        candidateUserIds.add(uId);
+        if (links[uId]) candidateStaffIds.add(links[uId]);
+        const nextAvatar = params.explicitAvatar
+          ? (params.avatarUrl || '')
+          : (params.avatarUrl || u.avatarUrl || '');
+        const nextUserDoc: AppUser = {
+          ...u,
+          id: uId,
+          name: cleanName || u.name,
+          phone: cleanPhone || u.phone || '',
+          avatarUrl: nextAvatar,
+          ...(params.pin && params.pin.trim().length >= 4 ? { pin: params.pin.trim() } : {}),
+          updatedAt: nowIso
+        };
+        saveStoredUser(nextUserDoc);
+        if (nextAvatar && nextAvatar.startsWith('data:image/')) {
+          savePersistentImage(`avatar_user_${uId}`, nextAvatar);
+        }
+        userUpdates.push(
+          safeSetDoc(doc(db, 'users', docSnap.id), nextUserDoc).catch((err) => {
+            void reportCloudError(err, CloudOperationType.WRITE, `users/${docSnap.id}`);
+          })
+        );
+      }
+    });
+    if (userUpdates.length > 0) {
+      await Promise.all(userUpdates);
+    }
+  } catch {
+    // Offline fallback on stored users
+    const localUsers = getStoredUsers();
+    localUsers.forEach((u) => {
+      const uId = String(u.id || '').trim();
+      const uPhoneNorm = normalizePhoneNumber(u.phone);
+      if (
+        candidateUserIds.has(uId) ||
+        (phoneNorm.length >= 6 && uPhoneNorm === phoneNorm) ||
+        (prevPhoneNorm.length >= 6 && uPhoneNorm === prevPhoneNorm)
+      ) {
+        saveStoredUser({
+          ...u,
+          name: cleanName || u.name,
+          phone: cleanPhone || u.phone,
+          avatarUrl: params.explicitAvatar ? (params.avatarUrl || '') : (params.avatarUrl || u.avatarUrl || ''),
+          updatedAt: nowIso
+        });
+      }
+    });
+  }
+
+  // 2. Sync matching `staff` docs in `staffDb`
+  let workingStaffList = Array.isArray(params.staffAccounts) && params.staffAccounts.length > 0
+    ? [...params.staffAccounts]
+    : readCachedStaffAccounts();
+
+  try {
+    const staffSnap = await getDocs(collection(staffDb, 'staff'));
+    const cloudRows: StaffAccount[] = [];
+    staffSnap.forEach((docSnap) => {
+      const data = docSnap.data() as StaffAccount;
+      if (data && (data.id || docSnap.id) && data.name) {
+        cloudRows.push({ ...data, id: String(data.id || docSnap.id) });
+      }
+    });
+    if (cloudRows.length > 0) workingStaffList = cloudRows;
+  } catch {}
+
+  const matchedStaffToUpdate = workingStaffList.filter((s) => {
+    const sId = String(s.id || '').trim();
+    if (candidateStaffIds.has(sId) || candidateUserIds.has(sId)) return true;
+    const sPhoneNorm = normalizePhoneNumber(s.phone);
+    if (
+      (phoneNorm.length >= 6 && sPhoneNorm === phoneNorm) ||
+      (prevPhoneNorm.length >= 6 && sPhoneNorm === prevPhoneNorm)
+    ) {
+      return !isOwnerRoleAccount(s) && !isSubAdminOrAdminRoleText(s);
+    }
+    return false;
+  });
+
+  for (const matched of matchedStaffToUpdate) {
+    candidateStaffIds.add(String(matched.id));
+    const nextStaff: StaffAccount = {
+      ...matched,
+      name: cleanName || matched.name,
+      phone: cleanPhone || matched.phone,
+      avatarUrl: params.explicitAvatar
+        ? (params.avatarUrl || '')
+        : (params.avatarUrl || matched.avatarUrl || ''),
+      updatedAt: nowIso
+    };
+    const res = await upsertSingleStaffToCloud(nextStaff, workingStaffList);
+    workingStaffList = res.updatedList;
+  }
+
+  // 3. Sync PIN to `settings/staff_support_auth` if a custom PIN was updated for a staff
+  if (params.pin && params.pin.trim().length >= 4 && params.role === 'staff') {
+    for (const sid of candidateStaffIds) {
+      await syncStaffPinEverywhere({ staffId: sid, phone: cleanPhone, newPin: params.pin.trim() }).catch(() => {});
+    }
+  }
+
+  // 4. Update `staff_attendance` records whose `staffId` matches
+  const updatedAttendanceRecords = Array.isArray(params.attendanceRecords)
+    ? [...params.attendanceRecords]
+    : [];
+  if (candidateStaffIds.size > 0 || candidateUserIds.size > 0) {
+    const allIds = new Set([...candidateStaffIds, ...candidateUserIds]);
+    const syncedAttIds = new Set<string>();
+
+    for (let i = 0; i < updatedAttendanceRecords.length; i++) {
+      const rec = updatedAttendanceRecords[i];
+      if (allIds.has(String(rec.staffId)) && cleanName && rec.staffName !== cleanName) {
+        const nextRec = sanitizeAttendanceForRules({ ...rec, staffName: cleanName });
+        updatedAttendanceRecords[i] = nextRec;
+        syncedAttIds.add(nextRec.id);
+        await safeSetDoc(doc(db, 'staff_attendance', nextRec.id), nextRec).catch(() => {});
+      }
+    }
+
+    try {
+      const attSnap = await getDocs(collection(db, 'staff_attendance'));
+      for (const docSnap of attSnap.docs) {
+        if (syncedAttIds.has(docSnap.id)) continue;
+        const rec = docSnap.data() as StaffAttendanceRecord;
+        if (rec && allIds.has(String(rec.staffId)) && cleanName && rec.staffName !== cleanName) {
+          const nextRec = sanitizeAttendanceForRules({ ...rec, id: docSnap.id, staffName: cleanName });
+          await safeSetDoc(doc(db, 'staff_attendance', docSnap.id), nextRec).catch(() => {});
+          const idx = updatedAttendanceRecords.findIndex((r) => r.id === docSnap.id);
+          if (idx !== -1) updatedAttendanceRecords[idx] = nextRec;
+          else updatedAttendanceRecords.push(nextRec);
+        }
+      }
+    } catch {}
+  }
+
+  // 5. Update `protyasha_support_staff_session` if active for this person
+  try {
+    const rawSess = sessionStorage.getItem('protyasha_support_staff_session');
+    if (rawSess) {
+      const parsed = JSON.parse(rawSess) as StaffSupportSession;
+      const sessId = String(parsed.staffId || '').trim();
+      const sessPhoneNorm = normalizePhoneNumber(parsed.phone);
+      if (
+        candidateStaffIds.has(sessId) ||
+        candidateUserIds.has(sessId) ||
+        (phoneNorm.length >= 6 && sessPhoneNorm === phoneNorm) ||
+        (prevPhoneNorm.length >= 6 && sessPhoneNorm === prevPhoneNorm)
+      ) {
+        sessionStorage.setItem(
+          'protyasha_support_staff_session',
+          JSON.stringify({
+            ...parsed,
+            name: cleanName || parsed.name,
+            phone: cleanPhone || parsed.phone
+          })
+        );
+      }
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('staff-profile-synced', {
+          detail: {
+            userId: params.userId,
+            staffIds: Array.from(candidateStaffIds),
+            name: cleanName,
+            phone: cleanPhone,
+            avatarUrl: params.avatarUrl,
+            explicitAvatar: Boolean(params.explicitAvatar),
+            updatedStaffList: workingStaffList,
+            updatedAttendanceRecords
+          }
+        })
+      );
+    }
+  } catch {}
+
+  return { updatedStaffList: workingStaffList, updatedAttendanceRecords };
 }
 
 /**
@@ -457,9 +1378,10 @@ export async function reconcileSubAdminsOutOfStaffDirectory(
   const refs = syncUsersCollectionToNonStaffRefs(usersList);
   if (!Array.isArray(staffList) || staffList.length === 0) return;
 
+  const deletedIds = getDeletedStaffIds();
   let workingList = [...staffList];
   for (const acc of staffList) {
-    if (!acc || !acc.id || isOwnerRoleAccount(acc)) continue;
+    if (!acc || !acc.id || deletedIds.has(String(acc.id)) || isOwnerRoleAccount(acc)) continue;
     const roleLower = String(acc.role || '').toLowerCase();
     const isCustomerOrMember =
       roleLower.includes('সদস্য') ||

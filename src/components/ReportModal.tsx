@@ -244,8 +244,10 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       if (dismissedMap[txId] !== undefined && dismissedMap[txId] === summary.totalPay) {
         return null;
       }
-      const nowYM = new Date().toISOString().slice(0, 7);
-      const txDate = activeMonthYM === nowYM ? new Date().toISOString().split('T')[0] : `${activeMonthYM}-01`;
+      const nowLocal = new Date();
+      const nowYM = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}`;
+      const nowYMD = `${nowYM}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+      const txDate = activeMonthYM === nowYM ? nowYMD : `${activeMonthYM}-01`;
       return {
         id: txId,
         type: 'income',

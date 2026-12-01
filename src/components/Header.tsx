@@ -38,14 +38,16 @@ export const Header: React.FC<HeaderProps> = ({
   const isStaff = user?.role === 'staff';
   const rawAvatar =
     user?.avatarUrl ||
-    adminAvatar ||
-    (typeof window !== 'undefined'
-      ? safeStorage.getItem('protyasha_admin_avatar') ||
-        safeStorage.getItem('protyasha_last_avatar') ||
-        safeStorage.getItem('protyasha_img_avatar_admin') ||
-        (user?.id ? safeStorage.getItem(`protyasha_img_avatar_user_${user.id}`) : '') ||
-        ''
-      : '');
+    (isAdmin
+      ? adminAvatar ||
+        (typeof window !== 'undefined'
+          ? safeStorage.getItem('protyasha_admin_avatar') ||
+            safeStorage.getItem('protyasha_img_avatar_admin') ||
+            ''
+          : '')
+      : typeof window !== 'undefined' && user?.id
+        ? safeStorage.getItem(`protyasha_img_avatar_user_${user.id}`) || ''
+        : '');
   const displayAvatar = rawAvatar ? String(rawAvatar).trim() : '';
 
   const [internalWeather, setInternalWeather] = useState<WeatherData | null>(null);

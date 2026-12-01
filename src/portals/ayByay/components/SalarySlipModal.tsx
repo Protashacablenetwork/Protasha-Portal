@@ -52,8 +52,8 @@ export const SalarySlipModal: React.FC<SalarySlipModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
+    <div className="aybyay-print-modal-root fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
+      <div className="aybyay-print-modal-root bg-white dark:bg-slate-900 rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
         {/* Modal Controls (Hidden in Print) */}
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 no-print">
           <div className="flex items-center gap-2">
@@ -89,7 +89,7 @@ export const SalarySlipModal: React.FC<SalarySlipModalProps> = ({
         </div>
 
         {/* Printable Voucher Paper */}
-        <div className="p-6 sm:p-8 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 print:p-0 print:bg-white print:text-slate-900 max-h-[75vh] overflow-y-auto">
+        <div id="aybyay-salary-slip" className="aybyay-printable-area p-6 sm:p-8 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 print:p-0 print:bg-white print:text-slate-900 max-h-[75vh] overflow-y-auto">
           {/* Company Header */}
           <div className="text-center pb-5 border-b-2 border-slate-800 dark:border-slate-700 print:border-slate-800">
             <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white print:text-slate-900 tracking-tight">

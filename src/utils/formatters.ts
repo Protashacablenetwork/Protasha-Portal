@@ -19,6 +19,14 @@ export function toEnglishNumber(val: string): string {
   return String(val ?? '').replace(/[০-৯]/g, d => EN_DIGITS[d] || d);
 }
 
+export function getLocalYearMonth(date: Date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getLocalDateString(date: Date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 export function formatCurrency(amount: number, lang: Language): string {
   const formatted = Math.abs(amount).toLocaleString(lang === 'bn' ? 'bn-BD' : 'en-US', {
     minimumFractionDigits: 0,

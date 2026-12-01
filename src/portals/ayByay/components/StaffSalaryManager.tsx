@@ -7,7 +7,7 @@ import { StaffAccount, StaffTransaction, QuickHisabOwner } from '../../../types'
 import { safeStorage } from '../../../utils/safeStorage';
 import { showToast } from '../../../utils/uiFeedback';
 import { isActualStaffAccount, isSubAdminOrAdminAccountMatch } from '../../../utils/ownerDueSync';
-import { OwnedRecordLike, TransactionModificationCheck, formatRemainingCountdown } from '../../../utils/permissions';
+import { OwnedRecordLike, TransactionModificationCheck, formatRemainingCountdown, normalizePhoneNumber } from '../../../utils/permissions';
 import {
   Users,
   Plus,
@@ -189,12 +189,13 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
     return 0;
   };
 
-  // Unify staffList with staffAccounts so no staff member is ever lost or missing
+  // Unify staffList with staffAccounts so synced name, phone, avatarUrl & status propagate everywhere
   const unifiedStaff = React.useMemo(() => {
     const list: Staff[] = [];
     const seenIds = new Set<string>();
     const seenPhones = new Set<string>();
-    const cleanPhone = (p: string) => (p || '').replace(/[^0-9]/g, '');
+    const cleanPhone = (p: string) => normalizePhoneNumber(p || '');
+    const cleanName = (n: string) => (n || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
     (staffList || []).forEach(s => {
       if (
@@ -213,15 +214,27 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
     (staffAccounts || []).forEach(acc => {
       if (!acc || !acc.id || !isActualStaffAccount(acc)) return;
       const p = cleanPhone(acc.phone);
-      if (seenIds.has(acc.id) || (p.length >= 10 && seenPhones.has(p))) {
-        const idx = list.findIndex(s => s.id === acc.id || (p.length >= 10 && cleanPhone(s.phone) === p));
+      const n = cleanName(acc.name);
+      const matchedIdx = list.findIndex(
+        s =>
+          s.id === acc.id ||
+          (p.length >= 10 && cleanPhone(s.phone) === p) ||
+          (!p && n && cleanName(s.name) === n)
+      );
+      if (matchedIdx !== -1 || seenIds.has(acc.id) || (p.length >= 10 && seenPhones.has(p))) {
+        const idx = matchedIdx !== -1
+          ? matchedIdx
+          : list.findIndex(s => s.id === acc.id || (p.length >= 10 && cleanPhone(s.phone) === p));
         if (idx !== -1) {
           list[idx] = {
             ...list[idx],
-            designation: list[idx].designation || acc.role || 'লাইন টেকনিশিয়ান',
-            baseSalary: list[idx].baseSalary || acc.baseSalary || 15000,
-            phone: list[idx].phone || acc.phone,
-            recordedBy: list[idx].recordedBy || acc.recordedBy
+            name: acc.name || list[idx].name,
+            designation: acc.role || list[idx].designation || 'লাইন টেকনিশিয়ান',
+            baseSalary: acc.baseSalary || list[idx].baseSalary || 15000,
+            phone: acc.phone || list[idx].phone,
+            avatarUrl: acc.avatarUrl !== undefined ? acc.avatarUrl : list[idx].avatarUrl,
+            status: acc.isActive !== false ? 'active' : 'inactive',
+            recordedBy: acc.recordedBy || list[idx].recordedBy
           };
         }
         return;
@@ -236,6 +249,7 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
         joinDate: acc.createdAt ? new Date(acc.createdAt).toISOString().split('T')[0] : '2026-01-01',
         baseSalary: acc.baseSalary || 15000,
         status: acc.isActive !== false ? 'active' : 'inactive',
+        avatarUrl: acc.avatarUrl,
         notes: '',
         recordedBy: acc.recordedBy,
         createdAt: acc.createdAt || new Date().toISOString()
@@ -784,24 +798,39 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
                         className="hover:bg-indigo-50/40 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                       >
                         <td className="px-4 py-3.5">
-                          <div className="font-bold text-slate-900 dark:text-slate-100 text-sm flex items-center gap-1.5">
-                            <span>{staff.name}</span>
-                            <span className="text-[10px] text-indigo-600 font-semibold">রশিদ →</span>
-                          </div>
-                          <div className="text-slate-500 flex items-center gap-2 mt-0.5">
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
-                              {staff.designation}
-                            </span>
-                            <span className="text-[10px]">{staff.phone}</span>
-                          </div>
-                          {companyDue > 0 && (
-                            <div className="mt-1">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold">
-                                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-                                <span>কোম্পানি পাওনা: ৳{companyDue.toLocaleString('bn-BD')} (বেতন থেকে কর্তনযোগ্য)</span>
-                              </span>
+                          <div className="flex items-center gap-3">
+                            {staff.avatarUrl ? (
+                              <img
+                                src={staff.avatarUrl}
+                                alt={staff.name}
+                                className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-extrabold text-sm shrink-0">
+                                {(staff.name || 'S').charAt(0)}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 dark:text-slate-100 text-sm flex items-center gap-1.5">
+                                <span className="truncate">{staff.name}</span>
+                                <span className="text-[10px] text-indigo-600 font-semibold shrink-0">রশিদ →</span>
+                              </div>
+                              <div className="text-slate-500 flex items-center gap-2 mt-0.5 flex-wrap">
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                                  {staff.designation}
+                                </span>
+                                <span className="text-[10px]">{staff.phone}</span>
+                              </div>
+                              {companyDue > 0 && (
+                                <div className="mt-1">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold">
+                                    <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span>কোম্পানি পাওনা: ৳{companyDue.toLocaleString('bn-BD')} (বেতন থেকে কর্তনযোগ্য)</span>
+                                  </span>
+                                </div>
+                              )}
                             </div>
-                          )}
+                          </div>
                         </td>
 
                         <td className="px-3 py-3.5 font-semibold text-slate-800">
@@ -971,18 +1000,31 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
                   className="p-4 rounded-2xl border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all bg-slate-50/50 flex flex-col justify-between gap-3 cursor-pointer group"
                 >
                   <div>
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-bold text-slate-900 text-base group-hover:text-indigo-600 transition-colors">{staff.name}</h4>
-                          <span className="text-[10px] text-indigo-500 font-bold opacity-0 group-hover:opacity-100 transition-opacity">বিস্তারিত তথ্য →</span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {staff.avatarUrl ? (
+                          <img
+                            src={staff.avatarUrl}
+                            alt={staff.name}
+                            className="w-11 h-11 rounded-2xl object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black text-base shrink-0">
+                            {(staff.name || 'S').charAt(0)}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-slate-900 text-base group-hover:text-indigo-600 transition-colors truncate">{staff.name}</h4>
+                            <span className="text-[10px] text-indigo-500 font-bold opacity-0 group-hover:opacity-100 transition-opacity shrink-0">বিস্তারিত তথ্য →</span>
+                          </div>
+                          <span className="inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold border border-indigo-200">
+                            {staff.designation}
+                          </span>
                         </div>
-                        <span className="inline-block mt-0.5 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold border border-indigo-200">
-                          {staff.designation}
-                        </span>
                       </div>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                           staff.status === 'active'
                             ? 'bg-emerald-100 text-emerald-800'
                             : 'bg-slate-200 text-slate-600'

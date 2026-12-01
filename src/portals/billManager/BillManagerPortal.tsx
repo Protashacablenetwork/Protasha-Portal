@@ -350,7 +350,14 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
         }
         safeStorage.setItem(cacheKey, JSON.stringify(recs));
         setAllRecords(recs);
-        setStatusNotice(null);
+        if (recs.length === 0) {
+          setStatusNotice({
+            tone: 'warning',
+            message: `ℹ️ ${netType} (${month}) শিট সংযুক্ত আছে, তবে এখনো কোনো গ্রাহকের এন্ট্রি যুক্ত করা হয়নি।`
+          });
+        } else {
+          setStatusNotice(null);
+        }
 
         try {
           window.dispatchEvent(
@@ -375,7 +382,11 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
         }
 
         if (notifySuccess && (!hasHydratedCache || forceFresh)) {
-          showToast(`✅ ${netType} (${month}) এর ${recs.length} টি তথ্য লোড হয়েছে`, 'success');
+          if (recs.length === 0) {
+            showToast(`ℹ️ ${netType} (${month}) শিট সংযুক্ত (০ টি এন্ট্রি)`, 'info');
+          } else {
+            showToast(`✅ ${netType} (${month}) এর ${recs.length} টি তথ্য লোড হয়েছে`, 'success');
+          }
         }
       } catch (err) {
         if (seqId !== activeLoadSeqRef.current) return;
@@ -420,7 +431,8 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
       'আগস্ট',
       'সেপ্টেম্বর',
       'অক্টোবর',
-      'নভেম্বর'
+      'নভেম্বর',
+      'ডিসেম্বর'
     ];
 
     const preloadTimer = window.setTimeout(async () => {

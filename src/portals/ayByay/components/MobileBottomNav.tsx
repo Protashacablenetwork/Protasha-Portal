@@ -60,7 +60,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeNav,
   onNavChange,
   onOpenReportModal,
-  selectedMonth = new Date().toISOString().substring(0, 7),
+  selectedMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
   onMonthChange,
   onOpenNewMonthModal,
   availableMonths = [],

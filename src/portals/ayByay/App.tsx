@@ -56,7 +56,8 @@ import {
   deleteSingleStaffFromCloud,
   broadcastStaffAccounts,
   syncUsersCollectionToNonStaffRefs,
-  reconcileSubAdminsOutOfStaffDirectory
+  reconcileSubAdminsOutOfStaffDirectory,
+  getDeletedStaffIds
 } from '../../utils/staffSync';
 import {
   OwnedRecordLike,
@@ -67,6 +68,7 @@ import {
 import { db, staffDb, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../../utils/firebase';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { safeStorage } from '../../utils/safeStorage';
+import { archiveToRecycleBin } from '../../utils/recycleBin';
 
 interface AyByayPortalProps {
   onExit?: () => void;
@@ -113,12 +115,17 @@ export function AyByayPortal({
 
   // Internal staff accounts for company dues deduction
   const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>(() => {
-    if (propStaffAccounts && propStaffAccounts.length > 0) return propStaffAccounts;
+    const deleted = getDeletedStaffIds();
+    if (propStaffAccounts && propStaffAccounts.length > 0) {
+      return propStaffAccounts.filter((s) => s && s.id && !deleted.has(String(s.id)));
+    }
     try {
       const saved = safeStorage.getItem('protyasha_staff');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((s) => s && s.id && !deleted.has(String(s.id)));
+        }
       }
     } catch {}
     return [];
@@ -126,7 +133,8 @@ export function AyByayPortal({
 
   useEffect(() => {
     if (Array.isArray(propStaffAccounts)) {
-      setStaffAccounts(propStaffAccounts);
+      const deleted = getDeletedStaffIds();
+      setStaffAccounts(propStaffAccounts.filter((s) => s && s.id && !deleted.has(String(s.id))));
     }
   }, [propStaffAccounts]);
 
@@ -183,12 +191,18 @@ export function AyByayPortal({
 
   useEffect(() => {
     const handleStaffChange = (e: any) => {
+      const deleted = getDeletedStaffIds();
       if (e.detail && Array.isArray(e.detail)) {
-        setStaffAccounts(e.detail);
+        setStaffAccounts(e.detail.filter((s: StaffAccount) => s && s.id && !deleted.has(String(s.id))));
       } else {
         try {
           const saved = safeStorage.getItem('protyasha_staff');
-          if (saved) setStaffAccounts(JSON.parse(saved));
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              setStaffAccounts(parsed.filter((s: StaffAccount) => s && s.id && !deleted.has(String(s.id))));
+            }
+          }
         } catch {}
       }
     };
@@ -197,8 +211,8 @@ export function AyByayPortal({
   }, []);
 
   const [nonStaffVersion, setNonStaffVersion] = useState(0);
-  const ayStaffAccountsRef = useRef<StaffAccount[]>(staffAccounts);
-  ayStaffAccountsRef.current = staffAccounts;
+  const ayCloudStaffSyncedRef = useRef(false);
+  const ayLatestCloudStaffRef = useRef<StaffAccount[]>([]);
   const ayUsersRef = useRef<Array<{ id?: string; phone?: string; role?: string }>>([]);
 
   useEffect(() => {
@@ -223,8 +237,8 @@ export function AyByayPortal({
           ayUsersRef.current = usersList;
           syncUsersCollectionToNonStaffRefs(usersList);
           setNonStaffVersion((v) => v + 1);
-          if (ayStaffAccountsRef.current.length > 0) {
-            void reconcileSubAdminsOutOfStaffDirectory(usersList, ayStaffAccountsRef.current);
+          if (ayCloudStaffSyncedRef.current && ayLatestCloudStaffRef.current.length > 0) {
+            void reconcileSubAdminsOutOfStaffDirectory(usersList, ayLatestCloudStaffRef.current);
           }
         },
         () => {}
@@ -241,13 +255,15 @@ export function AyByayPortal({
     try {
       const q = collection(staffDb, 'staff');
       const unsubscribe = onSnapshot(q, (snapshot) => {
+        const deleted = getDeletedStaffIds();
         const cloudStaff: StaffAccount[] = [];
         snapshot.forEach(docSnap => {
           const data = docSnap.data() as StaffAccount;
-          if (data && (data.id || docSnap.id) && data.name) {
+          const sid = String(data?.id || docSnap.id);
+          if (data && sid && data.name && !deleted.has(sid)) {
             cloudStaff.push({
               ...data,
-              id: String(data.id || docSnap.id),
+              id: sid,
               phone: data.phone || '',
               role: data.role || 'লাইন টেকনিশিয়ান',
               isActive: data.isActive !== false,
@@ -255,6 +271,8 @@ export function AyByayPortal({
             });
           }
         });
+        ayCloudStaffSyncedRef.current = true;
+        ayLatestCloudStaffRef.current = cloudStaff;
         setStaffAccounts(cloudStaff);
         safeStorage.setItem('protyasha_staff', JSON.stringify(cloudStaff));
         if (ayUsersRef.current.length > 0) {
@@ -329,6 +347,21 @@ export function AyByayPortal({
     } catch (e) {
       console.warn('Transactions listener error:', e);
     }
+  }, []);
+
+  // Listen for Recycle Bin restoration events from main Admin Panel
+  useEffect(() => {
+    const handleRestoredEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || detail.action !== 'restored') return;
+      if (detail.type === 'transactions' && Array.isArray(detail.data)) {
+        setTransactions(detail.data);
+      } else if (detail.type === 'salaries' && Array.isArray(detail.data)) {
+        setSalaries(detail.data);
+      }
+    };
+    window.addEventListener('aybyay-data-changed', handleRestoredEvent);
+    return () => window.removeEventListener('aybyay-data-changed', handleRestoredEvent);
   }, []);
 
   // Real-time synchronization for Inventory Items
@@ -484,8 +517,8 @@ export function AyByayPortal({
       syncMessage: 'অনলাইন ক্লাউড ডেটাবেস সক্রিয় (১২ মাসের ডেটা ও হিস্টরি চিরতরে সুরক্ষিত)',
       companyName: localSaved?.companyName || 'স্মার্ট ব্যবস্থাপনা',
       currencySymbol: '৳',
-      activeMonth: localSaved?.activeMonth || new Date().toISOString().substring(0, 7),
-      managedMonths: localSaved?.managedMonths || [new Date().toISOString().substring(0, 7)]
+      activeMonth: localSaved?.activeMonth || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
+      managedMonths: localSaved?.managedMonths || [`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`]
     };
   });
 
@@ -540,10 +573,14 @@ export function AyByayPortal({
   const [managedMonths, setManagedMonths] = useState<string[]>(() => {
     try {
       const saved = safeStorage.getItem('isp_managed_months');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
     } catch {}
     const now = new Date();
-    return [`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`];
+    const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return [cur];
   });
 
   const [isNewMonthModalOpen, setIsNewMonthModalOpen] = useState(false);
@@ -784,6 +821,9 @@ export function AyByayPortal({
       }
       return;
     }
+    if (newNav === 'transactions') {
+      setActiveTypeFilter('all');
+    }
     if (newNav !== activeNav) {
       pushHistoryStep(`nav-${newNav}`, newNav);
       setActiveNav(newNav);
@@ -927,8 +967,21 @@ export function AyByayPortal({
       }
     }
     try {
+      if (existing) {
+        await archiveToRecycleBin({
+          entityType: 'inventory_item',
+          originalId: existing.id,
+          title: existing.name,
+          subtitle: `${existing.category} • স্টক: ${existing.currentStock} ${existing.unit}`,
+          amount: (Number(existing.unitCost) || 0) * (Number(existing.currentStock) || 0),
+          deletedByUser: currentUser || null,
+          recordedBy: existing.recordedBy,
+          created: existing.createdAt ? Date.parse(existing.createdAt) : Date.now(),
+          payload: existing as unknown as Record<string, any>
+        });
+      }
       await safeDeleteDoc(doc(staffDb, 'ay_byay_inventory', id));
-      setSyncToast({ message: 'মালামাল সফলভাবে মুছে ফেলা হয়েছে', type: 'success' });
+      setSyncToast({ message: 'মালামাল রিসাইকেল বিনে পাঠানো হয়েছে', type: 'success' });
     } catch (err) {
       console.error('Inventory delete failed', err);
     }
@@ -953,6 +1006,18 @@ export function AyByayPortal({
         });
         return;
       }
+
+      await archiveToRecycleBin({
+        entityType: 'inventory_log',
+        originalId: log.id,
+        title: log.itemName || 'স্টক মুভমেন্ট লগ',
+        subtitle: `${log.type} • পরিমাণ: ${log.quantity} • ${log.recipientOrSource || ''}`,
+        amount: Number(log.totalCost) || undefined,
+        deletedByUser: currentUser || null,
+        recordedBy: log.recordedBy,
+        created: log.createdAt ? Date.parse(log.createdAt) : Date.now(),
+        payload: log as unknown as Record<string, any>
+      });
       
       // Revert stock (preserve original item createdAt and recordedBy)
       const item = inventoryItems.find(i => i.id === log.itemId);
@@ -968,7 +1033,7 @@ export function AyByayPortal({
       }
 
       await safeDeleteDoc(doc(staffDb, 'ay_byay_inventory_logs', id));
-      setSyncToast({ message: 'মুভমেন্ট লগ সফলভাবে মুছে ফেলা হয়েছে', type: 'success' });
+      setSyncToast({ message: 'মুভমেন্ট লগ রিসাইকেল বিনে পাঠানো হয়েছে', type: 'success' });
     } catch (err) {
       console.error('Delete log failed', err);
     }
@@ -1105,9 +1170,11 @@ export function AyByayPortal({
 
       const expectedDescription = `${descriptionTitle} (${summary.bnMonth} - ${summary.count} জন গ্রাহক)`;
       const expectedNote = `বিল ম্যানেজার প্রো থেকে রিয়েল-টাইম অটো আপডেট • মাস: ${summary.bnMonth} • মোট আদায়: ৳${summary.totalPay} • বকেয়া: ৳${summary.totalDue}`;
-      const nowYM = new Date().toISOString().slice(0, 7);
+      const nowLocal = new Date();
+      const nowYM = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}`;
+      const nowYMD = `${nowYM}-${String(nowLocal.getDate()).padStart(2, '0')}`;
       const defaultDate = selectedMonth === nowYM
-        ? new Date().toISOString().split('T')[0]
+        ? nowYMD
         : `${selectedMonth}-01`;
       const txDate = existing?.date && getTransactionMonth(existing.date) === selectedMonth
         ? existing.date
@@ -1404,6 +1471,19 @@ export function AyByayPortal({
         return false;
       }
 
+      // Archive to Recycle Bin before removing from Ay-Byay Firestore
+      await archiveToRecycleBin({
+        entityType: 'ay_byay_tx',
+        originalId: targetTx.id,
+        title: targetTx.description || targetTx.category || 'আয়-ব্যয় লেনদেন',
+        subtitle: `${targetTx.category || ''} • ${targetTx.date} • ${targetTx.paymentMethod || 'নগদ'}`,
+        amount: Number(targetTx.amount) || 0,
+        deletedByUser: currentUser || null,
+        recordedBy: targetTx.recordedBy,
+        created: targetTx.createdAt ? Date.parse(targetTx.createdAt) : Date.now(),
+        payload: targetTx as unknown as Record<string, any>
+      });
+
       // 1. Delete document directly from Firestore so it doesn't auto-return
       if (id.startsWith('tx-bill-') && targetTx) {
         try {
@@ -1432,7 +1512,7 @@ export function AyByayPortal({
         setIsDetailModalOpen(false);
         setSelectedTransaction(null);
       }
-      setSyncToast({ message: '🗑️ লেনদেনটি সফলভাবে মুছে ফেলা হয়েছে!', type: 'success' });
+      setSyncToast({ message: '🗑️ লেনদেনটি রিসাইকেল বিনে পাঠানো হয়েছে!', type: 'success' });
       return true;
     } catch (err) {
       console.error('Error deleting transaction:', err);
@@ -1560,11 +1640,41 @@ export function AyByayPortal({
     }
 
     try {
+      const staffAccObj = staffAccounts.find(a => String(a.id) === String(id));
+      const staffObj = staffList.find(s => String(s.id) === String(id));
+      const archivePayload = staffAccObj || (staffObj ? {
+        id: staffObj.id,
+        name: staffObj.name,
+        phone: staffObj.phone || '',
+        role: staffObj.designation || 'লাইন টেকনিশিয়ান',
+        baseSalary: staffObj.baseSalary || 0,
+        notes: staffObj.notes || '',
+        totalDue: 0,
+        totalCollected: 0,
+        remainingDue: 0,
+        transactions: [],
+        createdAt: staffObj.createdAt,
+        isActive: staffObj.status !== 'inactive',
+        recordedBy: staffObj.recordedBy
+      } : { id });
+
+      await archiveToRecycleBin({
+        entityType: 'staff',
+        originalId: String(id),
+        title: (archivePayload as any).name || 'স্টাফ প্রোফাইল',
+        subtitle: `${(archivePayload as any).role || 'স্টাফ'}${(archivePayload as any).phone ? ` • ${(archivePayload as any).phone}` : ''}`,
+        amount: Number((archivePayload as any).remainingDue) || undefined,
+        deletedByUser: currentUser || null,
+        recordedBy: targetRecord?.recordedBy,
+        created: targetRecord?.createdAt ? Date.parse(String(targetRecord.createdAt)) : Date.now(),
+        payload: archivePayload as unknown as Record<string, any>
+      });
+
       const updatedList = await deleteSingleStaffFromCloud(id, staffAccounts);
       setStaffAccounts(updatedList);
       setStaffList(prev => prev.filter(s => String(s.id) !== String(id)));
 
-      setSyncToast({ message: 'স্টাফ ক্লাউড ডাটাবেজ থেকে মুছে ফেলা হয়েছে', type: 'success' });
+      setSyncToast({ message: 'স্টাফ রিসাইকেল বিনে পাঠানো হয়েছে', type: 'success' });
       return true;
     } catch (err) {
       console.error('Error deleting staff:', err);
@@ -1838,6 +1948,18 @@ export function AyByayPortal({
         return false;
       }
 
+      await archiveToRecycleBin({
+        entityType: 'salary',
+        originalId: salRecord.id,
+        title: `${salRecord.staffName} (${getMonthBengaliName(salRecord.month)})`,
+        subtitle: `বেতন • ${salRecord.paymentMethod || 'নগদ'} • ${salRecord.paymentStatus === 'paid' ? 'পরিশোধিত' : 'বকেয়া'}`,
+        amount: (Number(salRecord.baseSalary) || 0) + (Number(salRecord.bonusOrAllowance) || 0),
+        deletedByUser: currentUser || null,
+        recordedBy: salRecord.recordedBy,
+        created: salRecord.createdAt ? Date.parse(salRecord.createdAt) : Date.now(),
+        payload: salRecord as unknown as Record<string, any>
+      });
+
       // 1. Delete directly from Google Cloud Firestore staffDb collections
       await safeDeleteDoc(doc(staffDb, 'ay_byay_salaries', id)).catch(err => {
         handleFirestoreError(err, OperationType.DELETE, `ay_byay_salaries/${id}`);
@@ -2000,7 +2122,7 @@ export function AyByayPortal({
   };
 
   return (
-    <main className={`min-h-screen w-full ${isDarkMode ? 'bg-slate-950 text-slate-100 dark' : 'bg-[#f0f4fa] text-slate-900'} py-3 sm:py-5 px-3 sm:px-6 lg:px-8 font-sans pb-28 sm:pb-12 transition-colors`}>
+    <main className={`aybyay-portal-root min-h-screen w-full ${isDarkMode ? 'bg-slate-950 text-slate-100 dark' : 'bg-[#f0f4fa] text-slate-900'} py-3 sm:py-5 px-3 sm:px-6 lg:px-8 font-sans pb-28 sm:pb-12 transition-colors`}>
       {/* Offline Status Indicator for PWA */}
       <OfflineIndicator />
 
@@ -2008,7 +2130,7 @@ export function AyByayPortal({
       {syncToast && (
         <div 
           onClick={() => setSyncToast(null)}
-          className="fixed top-5 right-5 z-50 animate-in slide-in-from-top-4 duration-300 cursor-pointer"
+          className="fixed top-5 right-5 z-50 animate-in slide-in-from-top-4 duration-300 cursor-pointer no-print"
           title="ক্লিক করে হাইড করুন"
         >
           <div className={`px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold border ${
@@ -2105,7 +2227,10 @@ export function AyByayPortal({
             expenseCount={stats.expenseCount}
             staffCount={stats.staffCount}
             onCardClick={handleCardClick}
-            onNavigateToLedger={() => handleNavChange('transactions')}
+            onNavigateToLedger={() => {
+              setActiveTypeFilter('all');
+              handleNavChange('transactions');
+            }}
             currencySymbol={config.currencySymbol}
           />
 
@@ -2267,7 +2392,7 @@ export function AyByayPortal({
                 কোম্পানির পূর্ণাঙ্গ লেনদেন খতিয়ান (Transaction Ledger)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                সর্বমোট {transactions.length} টি আয় ও ব্যয়ের বিস্তারিত রেকর্ড ও অনুসন্ধান
+                {getMonthBengaliName(selectedMonth)} মাসের {monthTransactions.length} টি (সর্বমোট {transactions.length} টি) আয় ও ব্যয়ের বিস্তারিত রেকর্ড ও অনুসন্ধান
               </p>
             </div>
             {canCreateAyByay && (
@@ -2282,6 +2407,7 @@ export function AyByayPortal({
 
           <TransactionList
             transactions={transactions}
+            selectedMonth={selectedMonth}
             activeTypeFilter={activeTypeFilter}
             onTypeFilterChange={setActiveTypeFilter}
             onSelectTransaction={(txn) => {
@@ -2312,6 +2438,7 @@ export function AyByayPortal({
             }}
             onDeleteTransaction={handleDeleteTransaction}
             currencySymbol={config.currencySymbol}
+            companyName={config.companyName}
             isAdminLoggedIn={canCreateAyByay}
             canModifyTransaction={(txn) => canModifyRecord(txn)}
             getModifyInfo={(txn) => getModifyState(txn)}

@@ -18,7 +18,9 @@ const hasValidBuild = (dir: string) => {
     if (!fs.existsSync(htmlPath)) return false;
     try {
         const html = fs.readFileSync(htmlPath, 'utf-8');
-        const assetRefs = [...html.matchAll(/(?:src|href)=["']\.?\/(assets\/[^"']+)["']/g)].map((m) => m[1]);
+        const assetRefs = [...html.matchAll(/(?:src|href)=["']\.?\/(assets\/[^"']+)["']/g)].map((m) =>
+            m[1].split(/[?#]/)[0]
+        );
         if (assetRefs.length === 0) return false;
         return assetRefs.every((rel) => fs.existsSync(path.join(__dirname, dir, rel)));
     } catch {

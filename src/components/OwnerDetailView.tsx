@@ -24,6 +24,9 @@ interface OwnerDetailViewProps {
   ownerIndex: number;
   totalShareUnits: number;
   netProfit: number;
+  cashReserve?: number;
+  distributableProfit?: number;
+  cashReserveNote?: string;
   selectedMonth: string;
   lang: Language;
   isAdmin: boolean;
@@ -32,6 +35,7 @@ interface OwnerDetailViewProps {
   staffAccounts: StaffAccount[];
   onSaveStaffAccounts?: (updated: StaffAccount[]) => void;
   onEditOwner: () => void;
+  onOpenReceipt?: () => void;
   onBack: () => void;
 }
 
@@ -40,6 +44,9 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
   ownerIndex,
   totalShareUnits,
   netProfit,
+  cashReserve = 0,
+  distributableProfit,
+  cashReserveNote,
   selectedMonth,
   lang,
   isAdmin,
@@ -48,6 +55,7 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
   staffAccounts,
   onSaveStaffAccounts,
   onEditOwner,
+  onOpenReceipt,
   onBack
 }) => {
   const isBn = lang === 'bn';
@@ -57,6 +65,7 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
     sharePercentage,
     isHalf,
     grossShare,
+    signedShareAmount,
     matchedAccounts,
     totalDue,
     totalCollected,
@@ -66,6 +75,16 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
     unpaidDueAfterDividend,
     transactions
   } = breakdown;
+
+  const isLoss = netProfit < 0;
+  const effectiveReserve = netProfit > 0 ? Math.min(netProfit, Math.max(0, cashReserve)) : 0;
+  const resolvedDistributable =
+    distributableProfit !== undefined
+      ? distributableProfit
+      : netProfit > 0
+      ? Math.max(0, netProfit - effectiveReserve)
+      : 0;
+  const hasProfitToShare = !isLoss && resolvedDistributable > 0;
 
   const [isConfirmingSettle, setIsConfirmingSettle] = useState(false);
   const [isSettling, setIsSettling] = useState(false);
@@ -165,11 +184,22 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={handlePrint}
-            className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all"
+            onClick={() => {
+              if (onOpenReceipt) {
+                sounds.playTap();
+                onOpenReceipt();
+              } else {
+                handlePrint();
+              }
+            }}
+            className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition-all cursor-pointer ${
+              isLoss
+                ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
           >
             <Printer className="w-4 h-4" />
-            <span className="hidden sm:inline">{isBn ? 'প্রিন্ট / PDF' : 'Print / PDF'}</span>
+            <span>{isBn ? 'রশিদ / PDF' : 'Receipt / PDF'}</span>
           </button>
           {canEditOwner && (
             <button
@@ -288,12 +318,28 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
 
           {/* Net Dividend & Deduction Hero + Breakdown */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-            {/* Hero Payable Banner */}
-            <div className="p-5 bg-gradient-to-br from-[#E52E2E] via-rose-600 to-rose-700 text-white">
+            {/* Hero Payable Banner — Green on Profit, Crimson Red on Loss */}
+            <div
+              className={`p-5 text-white ${
+                isLoss
+                  ? 'bg-gradient-to-br from-rose-700 via-red-700 to-rose-800'
+                  : hasProfitToShare
+                  ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700'
+                  : 'bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900'
+              }`}
+            >
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-xs font-bold text-rose-100">
-                    {hasDeduction
+                  <p className="text-xs font-bold text-white/85">
+                    {isLoss
+                      ? isBn
+                        ? 'মালিকের আনুপাতিক লস / ঘাটতি (বণ্টনযোগ্য লাভ নেই)'
+                        : 'Owner Proportional Loss Share'
+                      : !hasProfitToShare
+                      ? isBn
+                        ? 'লাভ ক্যাশ রিজার্ভে সংরক্ষিত (বণ্টনযোগ্য ৳ ০)'
+                        : 'Retained in Cash Reserve'
+                      : hasDeduction
                       ? isBn
                         ? 'কোম্পানি পাওনা কর্তনের পর চূড়ান্ত প্রাপ্য লভ্যাংশ'
                         : 'Final Net Dividend After Due Deduction'
@@ -302,24 +348,28 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                       : 'Owner Net Payable Dividend'}
                   </p>
                   <p className="text-3xl font-black tabular-nums tracking-tight mt-1">
-                    {renderAmount(netPayable)}
+                    {isLoss ? formatSignedCurrency(signedShareAmount, lang) : renderAmount(netPayable)}
                   </p>
-                  <p className="text-xs text-rose-100/90 mt-1.5">
-                    {hasDeduction
+                  <p className="text-xs text-white/90 mt-1.5">
+                    {isLoss
+                      ? isBn
+                        ? `${monthLabel} মাসে কোম্পানির নিট লস (${formatSignedCurrency(netProfit, lang)}) থাকায় বণ্টনযোগ্য লভ্যাংশ ৳ ০`
+                        : `Company recorded a net loss (${formatSignedCurrency(netProfit, lang)}) for ${monthLabel}`
+                      : !hasProfitToShare
+                      ? isBn
+                        ? `${monthLabel} মাসের মোট লাভ (${renderAmount(netProfit)}) এডমিন ক্যাশ রিজার্ভে রাখা হয়েছে`
+                        : `All profit kept in admin cash reserve`
+                      : hasDeduction
                       ? isBn
                         ? `মোট শেয়ার ${renderAmount(grossShare)} থেকে ${renderAmount(deductedAmount)} কোম্পানি পাওনা কর্তন করা হয়েছে`
                         : `${renderAmount(deductedAmount)} company due deducted from ${renderAmount(grossShare)} gross dividend`
                       : hasDue
                       ? isBn
-                        ? `বকেয়া কোম্পানি পাওনা ${renderAmount(applicableCompanyDue)} (এই মাসের লভ্যাংশ শূন্য হওয়ায় কর্তন হয়নি)`
+                        ? `বকেয়া কোম্পানি পাওনা ${renderAmount(applicableCompanyDue)}`
                         : `Pending company due ${renderAmount(applicableCompanyDue)}`
-                      : netProfit < 0
-                      ? isBn
-                        ? `${monthLabel} মাসে কোম্পানির নিট লস (${formatSignedCurrency(netProfit, lang)}) থাকায় লভ্যাংশ শূন্য`
-                        : `Company recorded a net loss (${formatSignedCurrency(netProfit, lang)}) for ${monthLabel}`
                       : isBn
-                      ? `${monthLabel} মাসের কোম্পানির মোট নিট লাভ থেকে প্রাপ্ত অংশ`
-                      : `Calculated from company net profit for ${monthLabel}`}
+                      ? `${monthLabel} মাসের বণ্টনযোগ্য তহবিল (${renderAmount(resolvedDistributable)}) থেকে ${toBengaliNumber(shareUnits)}/${toBengaliNumber(totalShareUnits)} অংশ`
+                      : `From ${renderAmount(resolvedDistributable)} distributable pool (${shareUnits}/${totalShareUnits} share)`}
                   </p>
                 </div>
                 <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
@@ -334,7 +384,7 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                   <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                     {isBn ? 'মোট লভ্যাংশ' : 'Gross Share'}
                   </p>
-                  <p className="text-xs sm:text-sm font-black text-indigo-600 dark:text-indigo-400 tabular-nums mt-0.5">
+                  <p className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
                     {renderAmount(grossShare)}
                   </p>
                 </div>
@@ -369,10 +419,34 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                         ? `কোম্পানির মোট নিট লাভ (${monthLabel})`
                         : `Company Total Net Profit (${monthLabel})`)}
                 </span>
-                <span className={`font-bold tabular-nums ${netProfit < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+                <span className={`font-bold tabular-nums ${netProfit < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                   {formatSignedCurrency(netProfit, lang)}
                 </span>
               </div>
+
+              {effectiveReserve > 0 && (
+                <>
+                  <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/20">
+                    <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                      {isBn ? '(-) এডমিন ক্যাশ রিজার্ভ (হাতে রাখা টাকা)' : '(-) Admin Cash Reserve'}
+                      {cashReserveNote ? ` · ${cashReserveNote}` : ''}
+                    </span>
+                    <span className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                      - {renderAmount(effectiveReserve)}
+                    </span>
+                  </div>
+                  <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
+                    <span className="text-slate-700 dark:text-slate-200 font-bold">
+                      {isBn
+                        ? `(=) বণ্টনযোগ্য নিট তহবিল (${toBengaliNumber(totalShareUnits)} অংশে)`
+                        : `(=) Distributable Profit Pool (${totalShareUnits} Shares)`}
+                    </span>
+                    <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {renderAmount(resolvedDistributable)}
+                    </span>
+                  </div>
+                </>
+              )}
 
               <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
                 <span className="text-slate-600 dark:text-slate-400 font-medium">
@@ -387,10 +461,12 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
 
               <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
                 <span className="text-slate-700 dark:text-slate-200 font-bold">
-                  {isBn ? 'মোট প্রাপ্য লভ্যাংশ (কর্তনের পূর্বে)' : 'Gross Share Dividend'}
+                  {isLoss
+                    ? isBn ? 'মালিকের আনুপাতিক লস অংশ' : 'Proportional Loss Share'
+                    : isBn ? 'মোট প্রাপ্য লভ্যাংশ (কর্তনের পূর্বে)' : 'Gross Share Dividend'}
                 </span>
-                <span className="font-black text-indigo-600 dark:text-indigo-400 tabular-nums">
-                  {renderAmount(grossShare)}
+                <span className={`font-black tabular-nums ${isLoss ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                  {isLoss ? formatSignedCurrency(signedShareAmount, lang) : renderAmount(grossShare)}
                 </span>
               </div>
 

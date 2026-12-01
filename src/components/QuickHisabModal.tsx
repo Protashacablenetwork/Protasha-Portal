@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { 
   ArrowLeft, 
   TrendingUp, 
@@ -19,8 +19,11 @@ import {
   Sparkles,
   Search,
   Shield,
-  Upload,
-  UserCheck,
+  Printer,
+  Wallet,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Calendar,
   Phone,
   MapPin,
@@ -29,7 +32,7 @@ import {
 } from 'lucide-react';
 import { Language, StaffAccount, UserSession, QuickHisabOwner } from '../types';
 import { initialQuickHisabOwners } from '../data/initialData';
-import { formatCurrency, formatSignedCurrency, toBengaliNumber } from '../utils/formatters';
+import { formatCurrency, formatSignedCurrency, getLocalYearMonth, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { compressImageFile } from '../utils/imageStorage';
 import confetti from 'canvas-confetti';
@@ -38,9 +41,11 @@ import { db, staffDb, safeSetDoc, safeDeleteDoc, handleFirestoreError, Operation
 import { collection, doc, getDoc, getDocs, onSnapshot } from 'firebase/firestore';
 import { safeStorage } from '../utils/safeStorage';
 import { useSubViewBack } from '../utils/useSubViewBack';
-import { showConfirm } from '../utils/uiFeedback';
+import { showConfirm, showToast } from '../utils/uiFeedback';
 import { computeOwnersDividendLedger } from '../utils/ownerDueSync';
+import { archiveToRecycleBin } from '../utils/recycleBin';
 import { OwnerDetailView } from './OwnerDetailView';
+import { QuickHisabReceiptModal } from './QuickHisabReceiptModal';
 import {
   canModifyOwnedRecord,
   getActorStamp,
@@ -69,6 +74,13 @@ interface SummaryData {
   incomeCount?: number;
   expenseCount?: number;
   source?: 'ayByay' | 'cached' | 'manual';
+}
+
+interface CashReserveEntry {
+  amount: number;
+  note?: string;
+  updatedBy?: string;
+  updatedAt: string;
 }
 
 // Fallback baseline summary
@@ -116,9 +128,8 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     [isAdmin, user, nowMs]
   );
 
-  // Month selection (e.g. '2026-11' or current month)
-  const currentMonthKey = new Date().toISOString().substring(0, 7);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
+  // Month selection (defaults strictly to actual local current month, e.g., 2026-12)
+  const currentMonthKey = getLocalYearMonth();
   const [isLiveAyByaySynced, setIsLiveAyByaySynced] = useState(true);
 
   // Real-time cached Ay-Byay data state
@@ -141,6 +152,43 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
   });
 
   const [manualMonthlyRecords, setManualMonthlyRecords] = useState<Record<string, SummaryData>>({});
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    set.add(currentMonthKey);
+
+    const prevDate = new Date();
+    prevDate.setDate(1);
+    prevDate.setMonth(prevDate.getMonth() - 1);
+    set.add(getLocalYearMonth(prevDate));
+
+    (ayByayTxns || []).forEach(t => {
+      if (t && t.date && t.date.length >= 7) {
+        const ym = getTransactionMonth(t.date);
+        if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+      }
+    });
+    (ayByaySalaries || []).forEach(s => {
+      if (s && s.month && s.month.length >= 7) {
+        const ym = s.month.substring(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+      }
+    });
+    Object.keys(manualMonthlyRecords || {}).forEach(ym => {
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    });
+    return Array.from(set).sort().reverse();
+  }, [ayByayTxns, ayByaySalaries, manualMonthlyRecords, currentMonthKey]);
+
+  const runningMonthKey = currentMonthKey;
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthKey);
+
+  // Auto-select current running month when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedMonth(getLocalYearMonth());
+    }
+  }, [isOpen]);
 
   // Calculate live metrics for any month strictly from Ay-Byay transactions & salaries
   const calculateMonthStats = useCallback((monthKey: string, txList: any[], salList: any[], manualMap?: Record<string, SummaryData>): SummaryData => {
@@ -285,11 +333,34 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
   // Selected Owner for dedicated detail page
   const [selectedOwnerId, setSelectedOwnerId] = useState<string | null>(null);
 
+  // Admin Cash Reserve State (Per-Month)
+  const [monthlyCashReserves, setMonthlyCashReserves] = useState<Record<string, CashReserveEntry>>(() => {
+    try {
+      const raw = safeStorage.getItem('protyasha_quick_hisab_cash_reserves');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isReserveEditorOpen, setIsReserveEditorOpen] = useState(false);
+  const [reserveAmountInput, setReserveAmountInput] = useState('0');
+  const [reserveNoteInput, setReserveNoteInput] = useState('');
+  const [isSavingReserve, setIsSavingReserve] = useState(false);
+
+  // Receipt Modal State (Individual Owner or All-Owners Master 12.5-Share Sheet)
+  const [receiptState, setReceiptState] = useState<{
+    isOpen: boolean;
+    mode: 'owner' | 'master';
+    ownerId?: string;
+  }>({ isOpen: false, mode: 'master' });
+
   useSubViewBack(
     isOpen,
-    (isEditorOpen ? 1 : 0) + (isFinEditorOpen ? 1 : 0) + (selectedOwnerId ? 1 : 0),
+    (isEditorOpen ? 1 : 0) + (isFinEditorOpen ? 1 : 0) + (selectedOwnerId ? 1 : 0) + (receiptState.isOpen ? 1 : 0),
     () => {
-      if (isFinEditorOpen) {
+      if (receiptState.isOpen) {
+        setReceiptState(prev => ({ ...prev, isOpen: false }));
+      } else if (isFinEditorOpen) {
         setIsFinEditorOpen(false);
       } else if (isEditorOpen) {
         setIsEditorOpen(false);
@@ -301,6 +372,79 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     onSubViewChange,
     'quickHisab'
   );
+
+  // Keep cash reserve input synced when month switches or editor opens
+  useEffect(() => {
+    const entry = monthlyCashReserves[selectedMonth];
+    setReserveAmountInput(String(Math.max(0, Number(entry?.amount) || 0)));
+    setReserveNoteInput(entry?.note || '');
+  }, [selectedMonth, monthlyCashReserves]);
+
+  const handleOpenReserveEditor = () => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    const entry = monthlyCashReserves[selectedMonth];
+    setReserveAmountInput(String(Math.max(0, Number(entry?.amount) || 0)));
+    setReserveNoteInput(entry?.note || '');
+    setIsReserveEditorOpen(prev => !prev);
+  };
+
+  const handleSaveCashReserve = async (customAmount?: number, customNote?: string) => {
+    if (!isAdmin) return;
+    const rawVal = customAmount !== undefined ? customAmount : Number(reserveAmountInput);
+    const sanitizedAmount = Math.max(0, Math.round(Number.isFinite(rawVal) ? rawVal : 0));
+    const currentNetProfit = Math.max(0, summary.netProfit || 0);
+    const boundedAmount = currentNetProfit > 0 ? Math.min(currentNetProfit, sanitizedAmount) : sanitizedAmount;
+    const noteText = (customNote !== undefined ? customNote : reserveNoteInput).trim();
+
+    setIsSavingReserve(true);
+    const entry: CashReserveEntry = {
+      amount: boundedAmount,
+      note: noteText,
+      updatedBy: user?.name || (isBn ? 'এডমিন' : 'Admin'),
+      updatedAt: new Date().toISOString()
+    };
+
+    const nextMap: Record<string, CashReserveEntry> = {
+      ...monthlyCashReserves,
+      [selectedMonth]: entry
+    };
+
+    setMonthlyCashReserves(nextMap);
+    setReserveAmountInput(String(boundedAmount));
+    try {
+      safeStorage.setItem('protyasha_quick_hisab_cash_reserves', JSON.stringify(nextMap));
+    } catch {}
+
+    try {
+      const docRef = doc(db, 'settings', 'quick_hisab_summary');
+      const snap = await getDoc(docRef);
+      const existingData = snap.exists() ? snap.data() : {};
+      const mergedReserves = { ...(existingData.monthlyCashReserves || {}), [selectedMonth]: entry };
+
+      await safeSetDoc(docRef, {
+        monthlyRecords: existingData.monthlyRecords || manualMonthlyRecords || {},
+        quickHisabSummary: existingData.quickHisabSummary || summary,
+        monthlyCashReserves: mergedReserves,
+        updatedAt: new Date().toISOString()
+      });
+      showToast(
+        isBn
+          ? boundedAmount > 0
+            ? `ক্যাশ রিজার্ভ ${formatCurrency(boundedAmount, lang)} সংরক্ষিত — বাকি টাকা স্বয়ংক্রিয়ভাবে বণ্টিত`
+            : 'ক্যাশ রিজার্ভ শূন্য করা হয়েছে — সম্পূর্ণ লাভ বণ্টিত'
+          : 'Cash reserve updated successfully',
+        'success'
+      );
+      sounds.playSuccess();
+      setIsReserveEditorOpen(false);
+    } catch (e) {
+      console.warn('Could not save cash reserve to Firestore:', e);
+      showToast(isBn ? 'লোকালি সেভ হয়েছে (অফলাইন)' : 'Saved locally', 'info');
+    } finally {
+      setIsSavingReserve(false);
+    }
+  };
 
   const handleOpenFinEditor = () => {
     if (!isAdmin) return;
@@ -345,6 +489,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
       await safeSetDoc(docRef, {
         monthlyRecords,
         quickHisabSummary: selectedMonth === currentMonthKey ? updatedSummary : (existingData.quickHisabSummary || updatedSummary),
+        monthlyCashReserves: existingData.monthlyCashReserves || monthlyCashReserves || {},
         updatedAt: new Date().toISOString()
       });
     } catch (e) {
@@ -406,6 +551,12 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           const data = snap.data();
           if (data?.monthlyRecords && typeof data.monthlyRecords === 'object') {
             setManualMonthlyRecords(data.monthlyRecords);
+          }
+          if (data?.monthlyCashReserves && typeof data.monthlyCashReserves === 'object') {
+            setMonthlyCashReserves(data.monthlyCashReserves);
+            try {
+              safeStorage.setItem('protyasha_quick_hisab_cash_reserves', JSON.stringify(data.monthlyCashReserves));
+            } catch {}
           }
         }
       }, (err) => {
@@ -654,18 +805,28 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     setIsEditorOpen(false);
   };
 
-  // Delete owner
+  // Delete owner (archives to Recycle Bin first)
   const handleDeleteOwner = async (id: string | number) => {
     const targetOwner = owners.find(o => o.id === id);
     if (!targetOwner || !canEditThisOwner(targetOwner)) return;
     sounds.playTap();
     const confirmed = await showConfirm({
-      message: isBn ? 'এই মালিককে তালিকা থেকে মুছে ফেলতে চান?' : 'Delete this owner from the list?',
+      message: isBn ? 'এই মালিককে তালিকা থেকে মুছে রিসাইকেল বিনে পাঠাতে চান?' : 'Delete this owner and move to Recycle Bin?',
       confirmLabel: isBn ? 'মুছে ফেলুন' : 'Delete',
       cancelLabel: isBn ? 'বাতিল' : 'Cancel',
       danger: true
     });
     if (confirmed) {
+      void archiveToRecycleBin({
+        entityType: 'owner',
+        originalId: String(targetOwner.id),
+        title: targetOwner.name,
+        subtitle: `${targetOwner.shareUnits} শেয়ার${targetOwner.phone ? ` • ${targetOwner.phone}` : ''}`,
+        deletedByUser: user,
+        recordedBy: targetOwner.recordedBy,
+        created: targetOwner.createdAt ? Date.parse(targetOwner.createdAt) : Date.now(),
+        payload: targetOwner as unknown as Record<string, any>
+      });
       const updated = owners.filter(o => o.id !== id);
       saveUpdatedOwners(updated);
       safeDeleteDoc(doc(db, 'quick_hisab_owners', String(id))).catch(() => {});
@@ -742,12 +903,16 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Dynamic share + company due deduction calculations based on current owners & staffAccounts
+  // Dynamic share + cash reserve + company due deduction calculations
   const netProfit = summary.netProfit || 0;
-  const isLoss = netProfit < 0;
-  const dividendLedger = computeOwnersDividendLedger(owners, staffAccounts, netProfit);
+  const activeReserveEntry = monthlyCashReserves[selectedMonth];
+  const configuredCashReserve = Math.max(0, Number(activeReserveEntry?.amount) || 0);
+  const dividendLedger = computeOwnersDividendLedger(owners, staffAccounts, netProfit, configuredCashReserve);
   const {
     totalShareUnits,
+    effectiveCashReserve,
+    distributableProfit,
+    isLoss,
     byOwnerId,
     totalCompanyDueAllOwners,
     totalDeductedFromDividend,
@@ -755,16 +920,30 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     ownersWithDueCount
   } = dividendLedger;
 
+  const hasProfitToShare = !isLoss && distributableProfit > 0;
   const fullOwnersCount = owners.filter(o => o.shareUnits === 1.0).length;
   const halfOwnersCount = owners.filter(o => o.shareUnits === 0.5).length;
 
-  // Amount per 1.0 share and per 0.5 share
-  const fullShareAmount = netProfit > 0 ? (netProfit * 1.0) / totalShareUnits : 0;
-  const halfShareAmount = netProfit > 0 ? (netProfit * 0.5) / totalShareUnits : 0;
+  // Signed per-share preview: green profit share when positive, red loss share when negative, 0 when reserved
+  const fullShareAmount = hasProfitToShare
+    ? (distributableProfit * 1.0) / totalShareUnits
+    : isLoss
+    ? (netProfit * 1.0) / totalShareUnits
+    : 0;
+  const halfShareAmount = hasProfitToShare
+    ? (distributableProfit * 0.5) / totalShareUnits
+    : isLoss
+    ? (netProfit * 0.5) / totalShareUnits
+    : 0;
 
   const selectedOwnerBreakdown = selectedOwnerId ? byOwnerId[String(selectedOwnerId)] || null : null;
   const selectedOwnerIndex = selectedOwnerId
     ? Math.max(0, owners.findIndex(o => String(o.id) === String(selectedOwnerId)))
+    : 0;
+
+  const receiptBreakdown = receiptState.ownerId ? byOwnerId[String(receiptState.ownerId)] || null : null;
+  const receiptOwnerIndex = receiptState.ownerId
+    ? Math.max(0, owners.findIndex(o => String(o.id) === String(receiptState.ownerId)))
     : 0;
 
   const filteredOwners = owners.filter(o =>
@@ -826,7 +1005,19 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setReceiptState({ isOpen: true, mode: 'master' });
+            }}
+            className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+            title={isBn ? 'মাস্টার লভ্যাংশ রশিদ ও PDF' : 'Master Receipt & PDF'}
+          >
+            <Printer className="w-3.5 h-3.5 shrink-0" />
+            <span>{isBn ? 'রশিদ' : 'Receipt'}</span>
+          </button>
           <button
             onClick={() => fetchSummary(selectedMonth)}
             disabled={loading}
@@ -850,7 +1041,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                 {isBn ? 'হিসাবের মাস নির্বাচন করুন' : 'Select Accounting Month'}
               </p>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                {selectedMonth === currentMonthKey 
+                {selectedMonth === runningMonthKey 
                   ? (isBn ? 'বর্তমান (কারেন্ট) মাস' : 'Current Month') 
                   : (isBn ? 'পুরোনো মাসের সংরক্ষিত হিসাব' : 'Archived Month')}
               </p>
@@ -858,8 +1049,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <input
-              type="month"
+            <select
               value={selectedMonth}
               onChange={(e) => {
                 if (e.target.value) {
@@ -867,15 +1057,23 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                   sounds.playTap();
                 }
               }}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-[#E52E2E]"
-            />
-            {selectedMonth !== currentMonthKey && (
+              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-[#E52E2E] cursor-pointer"
+            >
+              {availableMonths.map((ym) => (
+                <option key={ym} value={ym} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {getMonthBengaliName(ym)}
+                  {ym === runningMonthKey ? (isBn ? ' (চলতি মাস)' : ' (Current)') : ''}
+                </option>
+              ))}
+            </select>
+            {selectedMonth !== runningMonthKey && (
               <button
+                type="button"
                 onClick={() => {
-                  setSelectedMonth(currentMonthKey);
+                  setSelectedMonth(runningMonthKey);
                   sounds.playTap();
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-[#E52E2E]/10 text-[#E52E2E] text-[11px] font-bold hover:bg-[#E52E2E]/20 transition-colors"
+                className="px-2.5 py-1.5 rounded-xl bg-[#E52E2E]/10 text-[#E52E2E] text-[11px] font-bold hover:bg-[#E52E2E]/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isBn ? 'বর্তমান' : 'Current'}
               </button>
@@ -884,26 +1082,37 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
         </div>
 
         {/* Live Ay-Byay Connection Status Banner */}
-        <div className="bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200/90 dark:border-emerald-800/60 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-2xs">
+        <div className={`border rounded-2xl p-3 flex items-center justify-between gap-3 shadow-2xs ${
+          isLoss
+            ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+            : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+        }`}>
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <span className="relative flex h-3 w-3 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-            </span>
+            <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+              isLoss
+                ? 'bg-rose-100 dark:bg-rose-900/50 text-rose-600 dark:text-rose-400'
+                : 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400'
+            }`}>
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5 truncate">
-                <span>{isBn ? 'আয়-ব্যয় অপশনের ড্যাশবোর্ড ডেটার সাথে সরাসরি যুক্ত' : 'Directly synced with Ay-Byay Dashboard'}</span>
-                {summary.source === 'ayByay' && (
-                  <span className="px-1.5 py-0.2 rounded-md bg-emerald-200 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-300 text-[10px] font-black">
-                    {isBn ? 'লাইভ' : 'LIVE'}
+              <p className={`text-xs font-bold flex items-center gap-1.5 truncate ${
+                isLoss ? 'text-rose-900 dark:text-rose-200' : 'text-emerald-900 dark:text-emerald-200'
+              }`}>
+                <span>{isBn ? 'আয়-ব্যয় ড্যাশবোর্ডের সাথে সরাসরি যুক্ত' : 'Synced with Ay-Byay Dashboard'}</span>
+                {summary.source === 'ayByay' && isLiveAyByaySynced && (
+                  <span className="text-[10px] font-black opacity-80">
+                    • {isBn ? 'লাইভ' : 'LIVE'}
                   </span>
                 )}
               </p>
-              <p className="text-[10px] text-emerald-700/90 dark:text-emerald-400/90 truncate mt-0.5">
+              <p className={`text-[10px] truncate mt-0.5 ${
+                isLoss ? 'text-rose-700/90 dark:text-rose-400/90' : 'text-emerald-700/90 dark:text-emerald-400/90'
+              }`}>
                 {isBn
-                  ? `${getMonthBengaliName(selectedMonth)} মাসের আয়-ব্যয় হিসাবের ভিত্তিতে ${isLoss ? 'নিট লস / ঘাটতি' : 'নিট লাভ'} ও শেয়ার হিসাব হচ্ছে`
-                  : `Net ${isLoss ? 'loss' : 'profit'} & shares are live calculated from ${selectedMonth} transactions`}
-                {summary.incomeCount !== undefined && summary.expenseCount !== undefined ? ` (${summary.incomeCount + summary.expenseCount}টি লেনদেন)` : ''}
+                  ? `${getMonthBengaliName(selectedMonth)} মাসের ভিত্তিতে ${isLoss ? 'নিট লস / ঘাটতি' : 'নিট লাভ'} ও ${toBengaliNumber(totalShareUnits)} অংশ স্বয়ংক্রিয়ভাবে হিসাব হচ্ছে`
+                  : `${isLoss ? 'Net loss' : 'Net profit'} & ${totalShareUnits} shares live calculated for ${selectedMonth}`}
+                {summary.incomeCount !== undefined && summary.expenseCount !== undefined ? ` (${toBengaliNumber(summary.incomeCount + summary.expenseCount)}টি লেনদেন)` : ''}
               </p>
             </div>
           </div>
@@ -961,27 +1170,37 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
             <Calculator className="w-36 h-36 stroke-[1]" />
           </div>
           <div className="relative z-10 flex items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0 flex-1">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold tracking-wide uppercase mb-1.5 backdrop-blur-sm">
                 {isLoss ? <TrendingDown className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
                 {isLoss
                   ? (isBn ? 'নিট লস / ঘাটতি (ব্যয় আয়ের চেয়ে বেশি)' : 'Net Loss / Deficit')
+                  : hasProfitToShare
+                  ? (isBn ? 'নিট লাভ — বণ্টনযোগ্য তহবিল' : 'Net Profit — Distributable')
                   : netProfit > 0
-                  ? (isBn ? 'অবশিষ্ট টাকা (মালিকদের নিট লাভ)' : 'Net Profit For Owners')
+                  ? (isBn ? 'নিট লাভ (ক্যাশ রিজার্ভে সংরক্ষিত)' : 'Net Profit (Fully Reserved)')
                   : (isBn ? 'অবশিষ্ট টাকা (কোনো লাভ বা লস নেই)' : 'Break-Even (Zero Profit)')}
               </div>
               <h2 className="text-2xl sm:text-3xl font-black tabular-nums tracking-tight">
                 {renderSignedAmount(netProfit)}
               </h2>
-              <p className="text-[11px] text-white/90 mt-1 font-medium">
+              <p className="text-[11px] text-white/90 mt-1 font-medium leading-relaxed">
                 {isLoss
                   ? (isBn
-                      ? `আয় অপেক্ষা ব্যয় ${renderAmount(Math.abs(netProfit))} বেশি হওয়ায় এই মাসে মালিকদের মাঝে বণ্টনযোগ্য কোনো লাভ নেই (লভ্যাংশ ৳ ০)`
-                      : `Expenses exceed income by ${renderAmount(Math.abs(netProfit))} — no profit available for distribution`)
+                      ? `আয় অপেক্ষা ব্যয় ${renderAmount(Math.abs(netProfit))} বেশি হওয়ায় এই মাসে বণ্টনযোগ্য কোনো লাভ নেই (লভ্যাংশ ৳ ০)`
+                      : `Expenses exceed income by ${renderAmount(Math.abs(netProfit))} — no profit available`)
+                  : hasProfitToShare
+                  ? effectiveCashReserve > 0
+                    ? (isBn
+                        ? `ক্যাশ রিজার্ভ ${renderAmount(effectiveCashReserve)} বাদে ${renderAmount(distributableProfit)} — সর্বমোট ${toBengaliNumber(totalShareUnits)} অংশে স্বয়ংক্রিয়ভাবে বণ্টনযোগ্য`
+                        : `After ${renderAmount(effectiveCashReserve)} cash reserve, ${renderAmount(distributableProfit)} auto-divided across ${totalShareUnits} shares`)
+                    : (isBn
+                        ? `সর্বমোট ${toBengaliNumber(totalShareUnits)} অংশের অনুপাতে স্বয়ংক্রিয়ভাবে মালিকদের মাঝে বণ্টনযোগ্য`
+                        : `Auto-divided among owners across ${totalShareUnits} share units`)
                   : netProfit > 0
                   ? (isBn
-                      ? `সর্বমোট ${totalShareUnits} অংশের অনুপাতে স্বয়ংক্রিয়ভাবে মালিকদের মাঝে বণ্টনযোগ্য`
-                      : `Divided among owners across ${totalShareUnits} share units`)
+                      ? `সম্পূর্ণ নিট লাভ ${renderAmount(effectiveCashReserve)} এডমিন ক্যাশ রিজার্ভে রাখা হয়েছে — বণ্টনযোগ্য ৳ ০`
+                      : `Entire profit kept in Cash Reserve — ৳ 0 distributable`)
                   : (isBn
                       ? 'এই মাসে আয় ও ব্যয় সমান থাকায় কোনো লভ্যাংশ অবশিষ্ট নেই'
                       : 'No net profit available for distribution')}
@@ -993,39 +1212,296 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           </div>
         </div>
 
-        {/* Key Share Unit Formula Summary: Full Owners vs Half Owners */}
+        {/* Admin Cash Reserve & 12.5-Share Auto-Distribution Waterfall Card */}
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
+                effectiveCashReserve > 0
+                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}>
+                <Wallet className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                  {isBn ? 'এডমিন ক্যাশ রিজার্ভ ও স্বয়ংক্রিয় বণ্টন' : 'Cash Reserve & Auto-Distribution'}
+                </h3>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {isBn
+                    ? `ক্যাশে টাকা রাখার পর বাকি লাভ ${toBengaliNumber(totalShareUnits)} অংশে স্বয়ংক্রিয় ভাগ হয়`
+                    : `Remaining profit after reserve auto-splits across ${totalShareUnits} shares`}
+                </p>
+              </div>
+            </div>
+
+            {isAdmin && netProfit > 0 && (
+              <button
+                type="button"
+                onClick={handleOpenReserveEditor}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 transition-all"
+              >
+                <span>{effectiveCashReserve > 0 ? (isBn ? 'পরিবর্তন' : 'Edit') : (isBn ? 'ক্যাশে রাখুন' : 'Set Reserve')}</span>
+                {isReserveEditorOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
+
+          {/* 3-Step Waterfall Summary */}
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                {isLoss ? (isBn ? 'নিট লস' : 'Net Loss') : (isBn ? 'মোট নিট লাভ' : 'Net Profit')}
+              </p>
+              <p className={`text-xs sm:text-sm font-black tabular-nums mt-0.5 ${
+                isLoss ? 'text-rose-600 dark:text-rose-400' : netProfit > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'
+              }`}>
+                {renderSignedAmount(netProfit)}
+              </p>
+            </div>
+
+            <div className="p-2.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/40">
+              <p className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 truncate">
+                {isBn ? '(-) ক্যাশ রিজার্ভ' : '(-) Cash Reserve'}
+              </p>
+              <p className="text-xs sm:text-sm font-black text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">
+                {renderAmount(effectiveCashReserve)}
+              </p>
+            </div>
+
+            <div className={`p-2.5 rounded-2xl border ${
+              isLoss
+                ? 'bg-rose-50/70 dark:bg-rose-950/20 border-rose-100 dark:border-rose-900/40'
+                : hasProfitToShare
+                ? 'bg-emerald-50/80 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/40'
+                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-100 dark:border-slate-800'
+            }`}>
+              <p className={`text-[10px] font-semibold truncate ${
+                isLoss
+                  ? 'text-rose-700 dark:text-rose-300'
+                  : hasProfitToShare
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}>
+                {isBn ? `(=) বণ্টন (${toBengaliNumber(totalShareUnits)})` : `(=) Pool (${totalShareUnits})`}
+              </p>
+              <p className={`text-xs sm:text-sm font-black tabular-nums mt-0.5 ${
+                isLoss
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : hasProfitToShare
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-700 dark:text-slate-300'
+              }`}>
+                {renderAmount(distributableProfit)}
+              </p>
+            </div>
+          </div>
+
+          {activeReserveEntry?.note && effectiveCashReserve > 0 && (
+            <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-1.5 rounded-xl border border-amber-200/60 dark:border-amber-900/40">
+              {isBn ? 'রিজার্ভ কারণ: ' : 'Reserve Note: '}{activeReserveEntry.note}
+            </p>
+          )}
+
+          {/* Inline Admin Cash Reserve Editor */}
+          {isAdmin && isReserveEditorOpen && netProfit > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3 animate-in fade-in duration-150">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: isBn ? '০ (সম্পূর্ণ বণ্টন)' : '0 (Full)', val: 0 },
+                  { label: isBn ? '৳ ৫,০০০' : '৳ 5,000', val: 5000 },
+                  { label: isBn ? '৳ ১০,০০০' : '৳ 10,000', val: 10000 },
+                  { label: isBn ? '১০%' : '10%', val: Math.round(netProfit * 0.1) },
+                  { label: isBn ? '২০%' : '20%', val: Math.round(netProfit * 0.2) },
+                  { label: isBn ? '২৫%' : '25%', val: Math.round(netProfit * 0.25) }
+                ].map((preset) => {
+                  const boundedPreset = Math.min(netProfit, preset.val);
+                  const isActivePreset = Number(reserveAmountInput) === boundedPreset;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        setReserveAmountInput(String(boundedPreset));
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors tabular-nums ${
+                        isActivePreset
+                          ? 'bg-amber-600 border-amber-600 text-white'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-amber-400'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isBn ? `ক্যাশে রাখার পরিমাণ (সর্বোচ্চ ${renderAmount(netProfit)})` : `Cash Reserve Amount (Max ${renderAmount(netProfit)})`}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={netProfit}
+                    value={reserveAmountInput}
+                    onChange={(e) => setReserveAmountInput(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                    {isBn ? 'কারণ / নোট (ঐচ্ছিক)' : 'Note / Purpose (Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={reserveNoteInput}
+                    onChange={(e) => setReserveNoteInput(e.target.value)}
+                    placeholder={isBn ? 'যেমন: জরুরি ফাইবার ফান্ড' : 'e.g. Emergency fiber fund'}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const draftReserve = Math.min(netProfit, Math.max(0, Number(reserveAmountInput) || 0));
+                const draftDistributable = Math.max(0, netProfit - draftReserve);
+                const draftPerShare = totalShareUnits > 0 ? draftDistributable / totalShareUnits : 0;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40 text-[11px]">
+                    <span className="font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
+                      {isBn
+                        ? `বণ্টনযোগ্য তহবিল: ${renderAmount(draftDistributable)} (প্রতি ১ অংশ: ${renderAmount(draftPerShare)})`
+                        : `Pool: ${renderAmount(draftDistributable)} (Per 1.0: ${renderAmount(draftPerShare)})`}
+                    </span>
+                    <div className="flex items-center gap-1.5 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => setIsReserveEditorOpen(false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold"
+                      >
+                        {isBn ? 'বাতিল' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingReserve}
+                        onClick={() => handleSaveCashReserve()}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold shadow-xs active:scale-95 transition-all disabled:opacity-50"
+                      >
+                        {isSavingReserve ? (isBn ? 'সেভ হচ্ছে...' : 'Saving...') : (isBn ? 'সংরক্ষণ করুন' : 'Save Reserve')}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </div>
+
+        {/* Key Share Unit Formula Summary: Full Owners vs Half Owners (Green on Profit, Red on Loss) */}
         <div className="grid grid-cols-2 gap-2.5">
-          <div className="p-3.5 sm:p-4 rounded-3xl bg-gradient-to-br from-indigo-50 via-blue-50 to-indigo-100/50 dark:from-indigo-950/40 dark:via-blue-950/30 dark:to-indigo-900/20 border-2 border-indigo-200/80 dark:border-indigo-800/50 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
-                {isBn ? `পূর্ণ মালিক (${fullOwnersCount} জন)` : `Full Owners (${fullOwnersCount})`}
+          <div className={`p-3.5 sm:p-4 rounded-3xl border shadow-xs ${
+            isLoss
+              ? 'bg-rose-50/85 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+              : hasProfitToShare
+              ? 'bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+          }`}>
+            <div className="flex items-center justify-between gap-1 mb-1.5">
+              <span className={`text-xs font-bold truncate ${
+                isLoss
+                  ? 'text-rose-900 dark:text-rose-200'
+                  : hasProfitToShare
+                  ? 'text-emerald-900 dark:text-emerald-200'
+                  : 'text-slate-800 dark:text-slate-200'
+              }`}>
+                {isBn ? `পূর্ণ মালিক (${toBengaliNumber(fullOwnersCount)} জন)` : `Full Owners (${fullOwnersCount})`}
               </span>
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-600 text-white shadow-xs">
+              <span className={`text-[10px] font-black tabular-nums shrink-0 ${
+                isLoss
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : hasProfitToShare
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-slate-500'
+              }`}>
                 {((1.0 / totalShareUnits) * 100).toFixed(2)}%
               </span>
             </div>
-            <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white tabular-nums">
-              {renderAmount(fullShareAmount)}
+            <p className={`text-base sm:text-lg font-black tabular-nums ${
+              isLoss
+                ? 'text-rose-600 dark:text-rose-400'
+                : hasProfitToShare
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-700 dark:text-slate-300'
+            }`}>
+              {isLoss ? renderSignedAmount(fullShareAmount) : renderAmount(fullShareAmount)}
             </p>
-            <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-1 font-medium">
-              {isBn ? 'প্রতি পূর্ণ মালিক পাবেন (১ অংশ)' : 'Per full owner (1 share)'}
+            <p className={`text-[10px] mt-1 font-medium ${
+              isLoss
+                ? 'text-rose-700/90 dark:text-rose-300/80'
+                : hasProfitToShare
+                ? 'text-emerald-700/90 dark:text-emerald-300/80'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}>
+              {isLoss
+                ? (isBn ? 'প্রতি পূর্ণ মালিকের লস অংশ (১ অংশ)' : 'Loss share per full owner')
+                : hasProfitToShare
+                ? (isBn ? 'প্রতি পূর্ণ মালিক লাভ পাবেন (১ অংশ)' : 'Profit per full owner (1 share)')
+                : (isBn ? 'ক্যাশে সংরক্ষিত (বণ্টন ৳ ০)' : 'Kept in reserve (৳ 0)')}
             </p>
           </div>
 
-          <div className="p-3.5 sm:p-4 rounded-3xl bg-gradient-to-br from-amber-50 via-orange-50 to-amber-100/50 dark:from-amber-950/40 dark:via-orange-950/30 dark:to-amber-900/20 border-2 border-amber-200/80 dark:border-amber-800/50 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                {isBn ? `অর্ধেক মালিক (${halfOwnersCount} জন)` : `Half Owners (${halfOwnersCount})`}
+          <div className={`p-3.5 sm:p-4 rounded-3xl border shadow-xs ${
+            isLoss
+              ? 'bg-rose-50/85 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+              : hasProfitToShare
+              ? 'bg-emerald-50/85 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+          }`}>
+            <div className="flex items-center justify-between gap-1 mb-1.5">
+              <span className={`text-xs font-bold truncate ${
+                isLoss
+                  ? 'text-rose-900 dark:text-rose-200'
+                  : hasProfitToShare
+                  ? 'text-emerald-900 dark:text-emerald-200'
+                  : 'text-slate-800 dark:text-slate-200'
+              }`}>
+                {isBn ? `অর্ধেক মালিক (${toBengaliNumber(halfOwnersCount)} জন)` : `Half Owners (${halfOwnersCount})`}
               </span>
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-600 text-white shadow-xs">
+              <span className={`text-[10px] font-black tabular-nums shrink-0 ${
+                isLoss
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : hasProfitToShare
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-slate-500'
+              }`}>
                 {((0.5 / totalShareUnits) * 100).toFixed(2)}%
               </span>
             </div>
-            <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white tabular-nums">
-              {renderAmount(halfShareAmount)}
+            <p className={`text-base sm:text-lg font-black tabular-nums ${
+              isLoss
+                ? 'text-rose-600 dark:text-rose-400'
+                : hasProfitToShare
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-700 dark:text-slate-300'
+            }`}>
+              {isLoss ? renderSignedAmount(halfShareAmount) : renderAmount(halfShareAmount)}
             </p>
-            <p className="text-[10px] text-amber-700/80 dark:text-amber-300/80 mt-1 font-medium">
-              {isBn ? 'প্রতি অর্ধেক মালিক পাবেন (০.৫ অংশ)' : 'Per half owner (0.5 share)'}
+            <p className={`text-[10px] mt-1 font-medium ${
+              isLoss
+                ? 'text-rose-700/90 dark:text-rose-300/80'
+                : hasProfitToShare
+                ? 'text-emerald-700/90 dark:text-emerald-300/80'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}>
+              {isLoss
+                ? (isBn ? 'প্রতি অর্ধেক মালিকের লস অংশ (০.৫)' : 'Loss share per half owner')
+                : hasProfitToShare
+                ? (isBn ? 'প্রতি অর্ধেক মালিক লাভ পাবেন (০.৫)' : 'Profit per half owner (0.5)')
+                : (isBn ? 'ক্যাশে সংরক্ষিত (বণ্টন ৳ ০)' : 'Kept in reserve (৳ 0)')}
             </p>
           </div>
         </div>
@@ -1198,7 +1674,12 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                 const shareUnits = breakdown ? breakdown.shareUnits : (Number(owner.shareUnits) || 0);
                 const isHalf = breakdown ? breakdown.isHalf : Boolean(owner.isHalf || shareUnits === 0.5);
                 const sharePercentage = breakdown ? breakdown.sharePercentage : (shareUnits / totalShareUnits) * 100;
-                const grossShare = breakdown ? breakdown.grossShare : (netProfit > 0 ? (netProfit * shareUnits) / totalShareUnits : 0);
+                const grossShare = breakdown ? breakdown.grossShare : (hasProfitToShare ? (distributableProfit * shareUnits) / totalShareUnits : 0);
+                const signedShareAmount = breakdown
+                  ? breakdown.signedShareAmount
+                  : isLoss
+                  ? (netProfit * shareUnits) / totalShareUnits
+                  : grossShare;
                 const companyDue = breakdown ? breakdown.applicableCompanyDue : 0;
                 const deductedAmount = breakdown ? breakdown.deductedAmount : 0;
                 const netPayable = breakdown ? breakdown.netPayable : grossShare;
@@ -1221,11 +1702,13 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                       }
                     }}
                     className={`p-3 sm:p-3.5 rounded-2xl transition-all border cursor-pointer active:scale-[0.99] space-y-2 ${
-                      companyDue > 0
-                        ? 'bg-rose-50/40 border-rose-200/80 dark:bg-rose-950/15 dark:border-rose-900/50 hover:border-rose-300 dark:hover:border-rose-700'
-                        : isHalf
-                        ? 'bg-amber-500/10 border-amber-500/30 dark:bg-amber-950/25 dark:border-amber-900/40 hover:border-amber-500/60'
-                        : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-100 dark:border-slate-800/60 hover:border-slate-300 dark:hover:border-slate-700'
+                      isLoss
+                        ? 'bg-rose-50/45 border-rose-200/85 dark:bg-rose-950/20 dark:border-rose-900/55 hover:border-rose-300 dark:hover:border-rose-700'
+                        : hasProfitToShare
+                        ? companyDue > 0
+                          ? 'bg-amber-50/35 border-amber-200/80 dark:bg-amber-950/15 dark:border-amber-900/45 hover:border-amber-300'
+                          : 'bg-emerald-50/35 border-emerald-200/75 dark:bg-emerald-950/15 dark:border-emerald-900/45 hover:border-emerald-300 dark:hover:border-emerald-700'
+                        : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800/60 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2.5">
@@ -1241,9 +1724,13 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                             />
                           ) : (
                             <div className={`w-11 h-11 rounded-full flex items-center justify-center text-xs font-black shadow-xs ${
-                              isHalf
+                              isLoss
+                                ? 'bg-gradient-to-tr from-rose-600 to-red-600 text-white'
+                                : hasProfitToShare
+                                ? 'bg-gradient-to-tr from-emerald-600 to-teal-600 text-white'
+                                : isHalf
                                 ? 'bg-gradient-to-tr from-amber-500 to-orange-500 text-white'
-                                : 'bg-gradient-to-tr from-indigo-600 via-blue-600 to-indigo-700 text-white'
+                                : 'bg-gradient-to-tr from-slate-600 to-slate-700 text-white'
                             }`}>
                               {isBn ? toBengaliNumber(idx + 1) : (idx + 1)}
                             </div>
@@ -1266,29 +1753,27 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                           )}
                         </div>
 
-                        {/* Owner Info (Full width for name!) */}
+                        {/* Owner Info (Clean typography, zero pill sandwich) */}
                         <div className="flex-1 min-w-0">
                           <p className="text-[13px] sm:text-sm font-black text-slate-900 dark:text-white leading-snug break-words">
                             {owner.name}
                           </p>
 
-                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                              isHalf
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                            }`}>
-                              {isHalf
-                                ? (isBn ? 'অর্ধেক মালিক (০.৫ অংশ)' : '0.5 Half Share')
-                                : (isBn ? `পূর্ণ মালিক (${shareUnits} অংশ)` : `${shareUnits} Share`)}
+                          <p className={`text-[11px] font-bold mt-0.5 tabular-nums ${
+                            isHalf
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}>
+                            {isHalf
+                              ? (isBn ? 'অর্ধেক মালিক (০.৫ অংশ)' : '0.5 Half Share')
+                              : (isBn ? `পূর্ণ মালিক (${toBengaliNumber(shareUnits)} অংশ)` : `${shareUnits} Share`)}
+                            <span className="text-slate-400 dark:text-slate-500 font-semibold">
+                              {' '}· {sharePercentage.toFixed(2)}%
                             </span>
-                            <span className="text-[10px] font-semibold text-slate-400 tabular-nums">
-                              • {sharePercentage.toFixed(2)}%
-                            </span>
-                          </div>
+                          </p>
 
                           {(owner.phone || owner.address) && (
-                            <div className="mt-1.5 flex flex-col gap-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+                            <div className="mt-1 flex flex-col gap-0.5 text-[10.5px] text-slate-500 dark:text-slate-400">
                               {owner.phone && (
                                 <a
                                   href={`tel:${owner.phone}`}
@@ -1310,47 +1795,82 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Right Column: Payable Amount + Details Chevron */}
+                      {/* Right Column: Profit (Green) / Loss (Red) + Receipt & Admin Quick Actions */}
                       <div className="text-right shrink-0 flex flex-col items-end justify-between">
                         <div className="flex items-center gap-1">
                           <p className={`text-sm sm:text-base font-black tabular-nums ${
-                            deductedAmount > 0
+                            isLoss
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : hasProfitToShare
                               ? 'text-emerald-600 dark:text-emerald-400'
-                              : isHalf
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-[#E52E2E]'
+                              : 'text-slate-500 dark:text-slate-400'
                           }`}>
-                            {renderAmount(netPayable)}
+                            {isLoss
+                              ? renderSignedAmount(signedShareAmount)
+                              : hasProfitToShare
+                              ? renderAmount(netPayable)
+                              : renderAmount(0)}
                           </p>
                           <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         </div>
-                        <p className="text-[9.5px] font-bold text-slate-400 tracking-tight">
-                          {deductedAmount > 0
-                            ? (isBn ? 'কর্তনের পর প্রাপ্য' : 'Net Payable')
-                            : (isBn ? 'প্রাপ্য লভ্যাংশ' : 'Payable')}
+                        <p className={`text-[9.5px] font-bold tracking-tight ${
+                          isLoss
+                            ? 'text-rose-600/85 dark:text-rose-400/85'
+                            : hasProfitToShare
+                            ? 'text-emerald-700/85 dark:text-emerald-400/85'
+                            : 'text-slate-400'
+                        }`}>
+                          {isLoss
+                            ? (isBn ? 'লস অংশ (বণ্টন ৳ ০)' : 'Loss Share (৳ 0)')
+                            : hasProfitToShare
+                            ? deductedAmount > 0
+                              ? (isBn ? 'কর্তনের পর প্রাপ্য' : 'Net Payable')
+                              : (isBn ? 'প্রাপ্য লভ্যাংশ (লাভ)' : 'Profit Share')
+                            : netProfit > 0
+                            ? (isBn ? 'ক্যাশে সংরক্ষিত' : 'Reserved')
+                            : (isBn ? 'লভ্যাংশ ৳ ০' : 'Payable ৳ 0')}
                         </p>
 
-                        {/* Quick Edit/Delete for Admin or Sub-Admin within 30-min own-entry window */}
-                        {canEditThisOwner(owner) && (
-                          <div className="flex items-center gap-1 mt-2" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditOwner(owner)}
-                              className="p-1.5 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-                              title={isBn ? 'সম্পাদনা করুন' : 'Edit owner'}
-                            >
-                              <Edit2 className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteOwner(owner.id)}
-                              className="p-1.5 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-rose-600 transition-colors"
-                              title={isBn ? 'মুছে ফেলুন' : 'Delete owner'}
-                            >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        )}
+                        {/* Quick Receipt + Admin Edit/Delete */}
+                        <div className="flex items-center gap-1 mt-2" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sounds.playTap();
+                              setReceiptState({ isOpen: true, mode: 'owner', ownerId: String(owner.id) });
+                            }}
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                              isLoss
+                                ? 'bg-white dark:bg-slate-800 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50'
+                                : 'bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50'
+                            }`}
+                            title={isBn ? 'মালিকের রশিদ দেখুন' : 'View Owner Receipt'}
+                          >
+                            <Printer className="w-2.5 h-2.5 shrink-0" />
+                            <span>{isBn ? 'রশিদ' : 'Receipt'}</span>
+                          </button>
+
+                          {canEditThisOwner(owner) && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditOwner(owner)}
+                                className="p-1.5 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                                title={isBn ? 'সম্পাদনা করুন' : 'Edit owner'}
+                              >
+                                <Edit2 className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteOwner(owner.id)}
+                                className="p-1.5 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-rose-600 transition-colors"
+                                title={isBn ? 'মুছে ফেলুন' : 'Delete owner'}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -1390,21 +1910,37 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           </div>
         </div>
 
-        {/* Admin-only Confirm Distribution Action Button */}
-        {isAdmin && (
-          <button 
-            onClick={handleConfirmDistribution}
-            disabled={netProfit <= 0}
-            className="w-full py-4 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-bold text-sm shadow-xl active:scale-[0.98] transition-all flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed"
+        {/* Bottom Receipt Sheet + Admin Confirm Distribution Actions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setReceiptState({ isOpen: true, mode: 'master' });
+            }}
+            className="w-full py-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold text-sm shadow-xs active:scale-[0.98] transition-all flex items-center justify-center gap-2 hover:border-slate-300"
           >
-            <DollarSign className="w-4 h-4" />
-            <span>
-              {netProfit <= 0
-                ? (isBn ? 'বণ্টনযোগ্য কোনো লাভ নেই (লস/ঘাটতি)' : 'No Profit to Distribute')
-                : (isBn ? 'লভ্যাংশ বণ্টন চূড়ান্ত করুন' : 'Confirm Distribution')}
-            </span>
+            <Printer className="w-4 h-4 text-emerald-600" />
+            <span>{isBn ? 'সব মালিকের রশিদ / শীট (PDF)' : 'All Owners Receipt / PDF'}</span>
           </button>
-        )}
+
+          {isAdmin && (
+            <button
+              onClick={handleConfirmDistribution}
+              disabled={!hasProfitToShare}
+              className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-lg active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:bg-slate-400 disabled:cursor-not-allowed"
+            >
+              <DollarSign className="w-4 h-4" />
+              <span>
+                {isLoss
+                  ? (isBn ? 'লস/ঘাটতি — বণ্টনযোগ্য লাভ নেই' : 'Loss — No Profit to Distribute')
+                  : !hasProfitToShare
+                  ? (isBn ? 'বণ্টনযোগ্য কোনো তহবিল নেই' : 'No Distributable Pool')
+                  : (isBn ? 'লভ্যাংশ বণ্টন চূড়ান্ত করুন' : 'Confirm Distribution')}
+              </span>
+            </button>
+          )}
+        </div>
 
       </div>
 
@@ -1725,6 +2261,9 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           ownerIndex={selectedOwnerIndex}
           totalShareUnits={totalShareUnits}
           netProfit={netProfit}
+          cashReserve={effectiveCashReserve}
+          distributableProfit={distributableProfit}
+          cashReserveNote={activeReserveEntry?.note}
           selectedMonth={selectedMonth}
           lang={lang}
           isAdmin={isAdmin}
@@ -1733,9 +2272,37 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
           staffAccounts={staffAccounts}
           onSaveStaffAccounts={onSaveStaffAccounts}
           onEditOwner={() => handleOpenEditOwner(selectedOwnerBreakdown.owner)}
+          onOpenReceipt={() =>
+            setReceiptState({
+              isOpen: true,
+              mode: 'owner',
+              ownerId: String(selectedOwnerBreakdown.owner.id)
+            })
+          }
           onBack={() => setSelectedOwnerId(null)}
         />
       )}
+
+      {/* Owner Individual & All-Owners 12.5-Share Receipt Modal (PDF / Print / Memo) */}
+      <QuickHisabReceiptModal
+        isOpen={receiptState.isOpen}
+        initialMode={receiptState.mode}
+        breakdown={receiptBreakdown}
+        ownerIndex={receiptOwnerIndex}
+        owners={owners}
+        ledger={dividendLedger}
+        summary={{
+          totalIncome: summary.totalIncome,
+          totalExpense: summary.totalExpense,
+          staffSalary: summary.staffSalary,
+          otherExpense: summary.otherExpense,
+          netProfit: summary.netProfit
+        }}
+        selectedMonth={selectedMonth}
+        cashReserveNote={activeReserveEntry?.note}
+        lang={lang}
+        onClose={() => setReceiptState(prev => ({ ...prev, isOpen: false }))}
+      />
     </div>
   );
 };

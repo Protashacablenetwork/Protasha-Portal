@@ -115,7 +115,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   onRequireLogin,
   config = { companyName: 'স্মার্ট ব্যবস্থাপনা', currencySymbol: '৳', autoSync: true, lastSyncTime: null, syncStatus: 'idle' },
 
-  selectedMonth = new Date().toISOString().substring(0, 7),
+  selectedMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
   onMonthChange,
   availableMonths = [],
   onOpenReportPage
@@ -164,7 +164,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
   // Form states for movement modal
   const [moveQty, setMoveQty] = useState<string | number>('1');
-  const [moveDate, setMoveDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [moveDate, setMoveDate] = useState<string>(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; });
   const [moveRecipient, setMoveRecipient] = useState('');
   const [moveCost, setMoveCost] = useState<string | number>('0');
 
@@ -181,7 +181,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const totalInventoryValue = items.reduce((acc, curr) => acc + (curr.currentStock * curr.unitCost), 0);
   
   // This month's issued items
-  const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+  const currentMonthPrefix = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   const thisMonthOutQty = logs
     .filter(l => l.type === 'out' && l.date.startsWith(currentMonthPrefix))
     .reduce((acc, curr) => acc + curr.quantity, 0);

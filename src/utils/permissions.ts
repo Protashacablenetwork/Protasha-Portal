@@ -6,7 +6,7 @@ import {
   Transaction,
   UserSession
 } from '../types';
-import { toBengaliNumber } from './formatters';
+import { toBengaliNumber, toEnglishNumber } from './formatters';
 
 export const SUB_ADMIN_EDIT_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
 export const SUPPORT_TICKET_EDIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
@@ -72,7 +72,7 @@ export function isLoggedInSession(user?: UserSession | null): boolean {
 
 export function normalizePhoneNumber(phone?: string | null): string {
   if (!phone) return '';
-  const digits = String(phone).replace(/[^\d]/g, '');
+  const digits = toEnglishNumber(String(phone)).replace(/[^\d]/g, '');
   if (digits.startsWith('880') && digits.length >= 13) {
     return digits.slice(2);
   }

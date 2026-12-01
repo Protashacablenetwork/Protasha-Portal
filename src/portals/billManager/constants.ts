@@ -27,7 +27,7 @@ export const NET_BILL_LINKS: Record<string, string> = {
   সেপ্টেম্বর: 'https://docs.google.com/spreadsheets/d/13OcS4yagT4bQNlrY-NuG592QVw9-JxIqntDFVO1zNt8/export?format=xlsx',
   অক্টোবর: 'https://docs.google.com/spreadsheets/d/1BeTi5KkxDB9wLM7rclo131xLnMadt4BNU1hO-AkcAHw/export?format=xlsx',
   নভেম্বর: 'https://docs.google.com/spreadsheets/d/1tU_5ybOZR5Qk2ypcmTH0ET6f3mUxOtwSANYIrFgm1Ns/export?format=xlsx',
-  ডিসেম্বর: ''
+  ডিসেম্বর: 'https://docs.google.com/spreadsheets/d/1PMOX_BcXVoKDYpFZ6oUOVgD64DI_xI9i2jymN3rqsp4/export?format=xlsx'
 };
 
 export const DIS_BILL_LINKS: Record<string, string> = {
@@ -52,14 +52,16 @@ export const NET_CONN_LINKS: Record<string, string> = {
   আগস্ট: 'https://docs.google.com/spreadsheets/d/144Km2kNlKpSdyQh9O1Q7BaIDf7bwOTGubTazHWMGPL0/export?format=xlsx',
   সেপ্টেম্বর: 'https://docs.google.com/spreadsheets/d/1xL-oLgzRaGB-t4xd_AiVyGE42VkovVHYVr3gwa_sws0/export?format=xlsx',
   অক্টোবর: 'https://docs.google.com/spreadsheets/d/1j4KCcQpVO2jsMWPgEaxilQgxXELIv7FDlwUDoa-8UH4/export?format=xlsx',
-  নভেম্বর: 'https://docs.google.com/spreadsheets/d/1qZk86u3nFnMv3LPs8XTRADCkVyxlUB7gbP_ik08TDdo/export?format=xlsx'
+  নভেম্বর: 'https://docs.google.com/spreadsheets/d/1qZk86u3nFnMv3LPs8XTRADCkVyxlUB7gbP_ik08TDdo/export?format=xlsx',
+  ডিসেম্বর: 'https://docs.google.com/spreadsheets/d/1cpQ4Iv_mG9ycZkWkcy9rkTWzpFBv7TIt2RrmpPIDKHM/export?format=xlsx'
 };
 
 export const DUE_BILL_LINKS: Record<string, string> = {
   জুলাই: 'https://docs.google.com/spreadsheets/d/1AWUhQdWBluPN3kGhG0jsLo224Qc0hst7DvM0PYwFVak/export?format=xlsx',
   আগস্ট: 'https://docs.google.com/spreadsheets/d/14uKbaHXq_Apreon8sKQVTbqSmQmvIn69Sh7idTqA0yI/export?format=xlsx',
   সেপ্টেম্বর: 'https://docs.google.com/spreadsheets/d/1GJKWaWknUISnk0g_yXq9WoeJo86Pni6U6biZr7zWwaU/export?format=xlsx',
-  অক্টোবর: 'https://docs.google.com/spreadsheets/d/1rGLnOjC51iftP-Y9nIk5E3iv_4K0rT1WTy5yCbd-Dj4/export?format=xlsx'
+  অক্টোবর: 'https://docs.google.com/spreadsheets/d/1rGLnOjC51iftP-Y9nIk5E3iv_4K0rT1WTy5yCbd-Dj4/export?format=xlsx',
+  নভেম্বর: 'https://docs.google.com/spreadsheets/d/17XAwy0OonyMWYICq5Um1hwf21Igu9rM7pdGF1Wy7aQg/export?format=xlsx'
 };
 
 export function getActiveSheetLink(netType: BillServiceType | string, month: string): string {

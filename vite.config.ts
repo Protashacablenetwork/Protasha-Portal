@@ -7,32 +7,43 @@ import { defineConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function mirrorDistToHtdocs() {
+function stripAiStudioAttachmentsFromDist() {
   return {
-    name: 'mirror-dist-to-htdocs',
+    name: 'strip-aistudio-attachments-from-dist',
     apply: 'build' as const,
     closeBundle() {
       const distDir = path.resolve(__dirname, 'dist');
-      const htdocsDir = path.resolve(__dirname, 'HTDOCS_UPLOAD');
-      if (!fs.existsSync(path.join(distDir, 'index.html'))) return;
+      const aistudioAssets = path.join(distDir, 'assets', 'aistudio');
       try {
-        // Remove temporary AI Studio attachment folder from production build
-        const aistudioAssets = path.join(distDir, 'assets', 'aistudio');
         if (fs.existsSync(aistudioAssets)) {
           fs.rmSync(aistudioAssets, { recursive: true, force: true });
         }
-        fs.rmSync(htdocsDir, { recursive: true, force: true });
-        fs.cpSync(distDir, htdocsDir, { recursive: true });
-      } catch (err) {
-        console.warn('[Build] Could not mirror dist to HTDOCS_UPLOAD:', err);
-      }
+      } catch {}
     },
   };
 }
 
-export default defineConfig(() => {
+const BUILD_CACHE_TAG = '267';
+
+function cacheBustBuiltIndexHtml() {
+  return {
+    name: 'cache-bust-built-index-html',
+    apply: 'build' as const,
+    transformIndexHtml(html: string) {
+      return html
+        .replace(/(\.\/assets\/app\.js)(["'])/g, `$1?v=${BUILD_CACHE_TAG}$2`)
+        .replace(/(\.\/assets\/app\.css)(["'])/g, `$1?v=${BUILD_CACHE_TAG}$2`);
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const isProd = mode === 'production';
   return {
     base: './',
+    define: {
+      'process.env.NODE_ENV': JSON.stringify(isProd ? 'production' : 'development'),
+    },
     build: {
       outDir: 'dist',
       emptyOutDir: true,
@@ -41,7 +52,7 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           entryFileNames: 'assets/app.js',
-          chunkFileNames: 'assets/chunk-[name].js',
+          chunkFileNames: 'assets/chunk-[name]-[hash].js',
           manualChunks(id) {
             if (!id.includes('node_modules')) return undefined;
             if (id.includes('/firebase/') || id.includes('/@firebase/')) return 'vendor-firebase';
@@ -70,7 +81,7 @@ export default defineConfig(() => {
         'firebase/auth',
       ],
     },
-    plugins: [react(), tailwindcss(), mirrorDistToHtdocs()],
+    plugins: [react(), tailwindcss(), cacheBustBuiltIndexHtml(), stripAiStudioAttachmentsFromDist()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

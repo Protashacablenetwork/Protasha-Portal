@@ -18,8 +18,13 @@ import {
   FileText,
   Trash2,
   ExternalLink,
-  BookOpen
+  BookOpen,
+  Printer,
+  Download,
+  Loader2
 } from 'lucide-react';
+import { generateAyByayReportPdf, AyByayReportKind } from '../utils/ayByayReportPdf';
+import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
 
 interface CardDetailModalProps {
   type: DashboardCardType | null;
@@ -64,6 +69,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [timeFilter, setTimeFilter] = useState<'month' | 'all'>('month');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
 
   const currencySymbol = config?.currencySymbol || '৳';
 
@@ -321,6 +328,90 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     }
   };
 
+  const reportPayload = useMemo<AyByayReportPrintData | null>(() => {
+    if (!type) return null;
+    const reportKind: AyByayReportKind =
+      type === 'income' || type === 'expense' || type === 'bandwidth_ops' || type === 'net_profit' || type === 'staff_salary'
+        ? type
+        : 'ledger';
+    const periodLabel =
+      timeFilter === 'month' && selectedMonth
+        ? getMonthBengaliName(selectedMonth)
+        : 'সব সময়ের রেকর্ড';
+
+    const filteredIncome = displayedTxns
+      .filter(t => isIncomeTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+    const filteredExpense = displayedTxns
+      .filter(t => isExpenseTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+
+    const displayedTotal =
+      reportKind === 'income'
+        ? filteredIncome
+        : reportKind === 'expense' || reportKind === 'bandwidth_ops'
+          ? filteredExpense
+          : filteredIncome - filteredExpense;
+
+    const displayedCats =
+      reportKind === 'staff_salary'
+        ? []
+        : getCategoryBreakdown(
+            displayedTxns,
+            reportKind === 'net_profit' ? filteredIncome + filteredExpense : Math.abs(displayedTotal)
+          );
+
+    return {
+      kind: reportKind,
+      title,
+      subtitle,
+      companyName: config?.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+      periodLabel,
+      currencySymbol,
+      transactions: displayedTxns,
+      salaries: monthSalaries,
+      categoryBreakdown: displayedCats,
+      totals: {
+        income: filteredIncome,
+        expense: filteredExpense,
+        net: filteredIncome - filteredExpense,
+        paidSalary: paidSalariesTotal,
+        pendingSalary: pendingSalariesTotal
+      },
+      categoryFilter,
+      searchQuery
+    };
+  }, [
+    type,
+    timeFilter,
+    selectedMonth,
+    displayedTxns,
+    monthSalaries,
+    title,
+    subtitle,
+    config?.companyName,
+    currencySymbol,
+    paidSalariesTotal,
+    pendingSalariesTotal,
+    categoryFilter,
+    searchQuery
+  ]);
+
+  const handleDownloadPdf = async () => {
+    if (!reportPayload || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await generateAyByayReportPdf({
+        ...reportPayload,
+        fileNamePrefix: `${reportPayload.kind}-${timeFilter === 'month' && selectedMonth ? selectedMonth : 'all'}`
+      });
+    } catch (err) {
+      console.error('Modal PDF error:', err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   if (!isOpen || !type) return null;
 
   return (
@@ -328,7 +419,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
       <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
         {/* Compact Clean Modal Header */}
         <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 shrink-0">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2.5">
               <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
                 {icon}
@@ -343,7 +434,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setTimeFilter('month')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                         timeFilter === 'month' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -352,7 +443,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setTimeFilter('all')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                         timeFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
                       }`}
                     >
@@ -361,7 +452,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  মোট: <strong className="text-slate-900 dark:text-slate-100">{formatCurrency(mainAmount, currencySymbol)}</strong>
+                  মোট: <strong className="text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(mainAmount, currencySymbol)}</strong>
                 </p>
               </div>
             </div>
@@ -370,8 +461,31 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => setIsPrinting(true)}
+                className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="প্রিন্ট করুন"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">প্রিন্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={isDownloadingPdf}
+                className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="PDF ডাউনলোড করুন"
+              >
+                {isDownloadingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">PDF</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleOpenInLedger}
-                className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                 title="পূর্ণাঙ্গ খতিয়ান পেজে খুলুন"
               >
                 <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
@@ -380,7 +494,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1.5 rounded-xl bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                className="p-1.5 rounded-xl bg-slate-200/80 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
                 title="বন্ধ করুন"
               >
                 <X className="w-4 h-4" />
@@ -671,6 +785,12 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
           </button>
         </div>
       </div>
+
+      <AyByayReportPrintPortal
+        isOpen={isPrinting}
+        data={reportPayload}
+        onAfterPrint={() => setIsPrinting(false)}
+      />
     </div>
   );
 };

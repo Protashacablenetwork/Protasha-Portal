@@ -40,7 +40,7 @@ import {
 import confetti from 'canvas-confetti';
 import { Language, SUB_ADMIN_PERMISSION_ITEMS, UserSession } from '../types';
 import { canAddTransactions, hasSubAdminPermission } from '../utils/permissions';
-import { translations } from '../utils/formatters';
+import { toBengaliNumber, translations } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { safeStorage } from '../utils/safeStorage';
 import { compressImage } from '../utils/imageCompressor';
@@ -54,6 +54,8 @@ import {
   checkForAppUpdates,
   applyAppUpdateAndReload,
   markVersionFeaturesAcknowledged,
+  parseUpdatePackageFile,
+  ParsedUpdatePackageInfo,
   UpdateCheckResult
 } from '../utils/appVersion';
 import { useSubViewBack } from '../utils/useSubViewBack';
@@ -84,6 +86,7 @@ interface ProfileViewProps {
   onOpenAppReport?: () => void;
   onUpdateChecked?: (result: UpdateCheckResult) => void;
   onSubViewChange?: (isSubView: boolean) => void;
+  recycleBinCount?: number;
   isTabMode?: boolean;
 }
 
@@ -113,6 +116,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenAppReport,
   onUpdateChecked,
   onSubViewChange,
+  recycleBinCount = 0,
   isTabMode = false
 }) => {
   const t = translations[lang];
@@ -127,8 +131,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [userName, setUserName] = useState(
     user?.name || (isAdmin ? (isBn ? 'প্রত্যাশা অ্যাডমিন' : 'Protyasha Admin') : (isBn ? 'সম্মানিত সদস্য' : 'Valued Member'))
   );
-  const [avatarUrl, setAvatarUrl] = useState(() => 
-    user?.avatarUrl || adminAvatar || (typeof window !== 'undefined' ? safeStorage.getItem('protyasha_admin_avatar') || '' : '')
+  const [avatarUrl, setAvatarUrl] = useState(() =>
+    user?.avatarUrl ||
+    (isAdmin
+      ? adminAvatar || (typeof window !== 'undefined' ? safeStorage.getItem('protyasha_admin_avatar') || '' : '')
+      : typeof window !== 'undefined' && user?.id
+        ? safeStorage.getItem(`protyasha_img_avatar_user_${user.id}`) || ''
+        : '')
   );
 
   // Edit Modal States with 3 Distinct Options: 'info', 'security' vs 'binding'
@@ -189,9 +198,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [isApplyingUpdate, setIsApplyingUpdate] = useState(false);
-  const [adminNewVersion, setAdminNewVersion] = useState('2.6.4');
+  const [adminNewVersion, setAdminNewVersion] = useState('2.6.6');
   const [adminNewFeatures, setAdminNewFeatures] = useState('');
   const [isPublishingUpdate, setIsPublishingUpdate] = useState(false);
+  const [selectedUpdatePackage, setSelectedUpdatePackage] = useState<ParsedUpdatePackageInfo | null>(null);
+  const [updatePackageError, setUpdatePackageError] = useState('');
+  const [isReadingUpdatePackage, setIsReadingUpdatePackage] = useState(false);
 
   useSubViewBack(
     true,
@@ -274,10 +286,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (user?.name) setUserName(user.name);
     if (user?.avatarUrl) {
       setAvatarUrl(user.avatarUrl);
-    } else if (adminAvatar) {
-      setAvatarUrl(adminAvatar);
+    } else if (isAdmin) {
+      const storedAdmin =
+        adminAvatar || (typeof window !== 'undefined' ? safeStorage.getItem('protyasha_admin_avatar') || '' : '');
+      setAvatarUrl(storedAdmin);
+    } else if (user?.id && typeof window !== 'undefined') {
+      setAvatarUrl(safeStorage.getItem(`protyasha_img_avatar_user_${user.id}`) || '');
+    } else {
+      setAvatarUrl('');
     }
-  }, [user?.name, user?.avatarUrl, adminAvatar]);
+  }, [user?.id, user?.name, user?.avatarUrl, adminAvatar, isAdmin]);
 
   // Open Edit Profile Modal with selected tab
   const handleOpenEditModal = (initialTab: 'info' | 'security' = 'info') => {
@@ -831,8 +849,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <Trash2 className="w-5 h-5" />
                 </div>
                 <div>
-                  <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                    {isBn ? 'রিসাইকেল বিন' : 'Recycle Bin'}
+                  <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                    <span>{isBn ? 'রিসাইকেল বিন' : 'Recycle Bin'}</span>
+                    {recycleBinCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 tabular-nums">
+                        {isBn ? toBengaliNumber(recycleBinCount) : recycleBinCount}
+                      </span>
+                    )}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {isAdmin
@@ -1773,20 +1796,71 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      {isBn ? 'আপডেট জিপ ফাইল বা কোড প্যাকেজ (ঐচ্ছিক .zip)' : 'Update ZIP File or Code Package (optional .zip)'}
+                      {isBn ? 'আপডেট জিপ ফাইল বা কোড প্যাকেজ (ঐচ্ছিক .zip / .json)' : 'Update ZIP File or version.json (optional)'}
                     </label>
                     <input
                       type="file"
                       accept=".zip,.json"
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          setSuccessToastMessage(isBn ? `জিপ ফাইল সিলেক্ট হয়েছে: ${file.name}` : `ZIP file selected: ${file.name}`);
+                        if (!file) return;
+                        setIsReadingUpdatePackage(true);
+                        setUpdatePackageError('');
+                        try {
+                          const parsed = await parseUpdatePackageFile(file);
+                          setSelectedUpdatePackage(parsed);
+                          if (parsed.manifest) {
+                            setAdminNewVersion(parsed.manifest.version);
+                            const feats = isBn ? parsed.manifest.featuresBn : parsed.manifest.featuresEn;
+                            if (feats.length > 0) {
+                              setAdminNewFeatures(feats.join('\n'));
+                            }
+                          }
+                          setSuccessToastMessage(
+                            isBn
+                              ? `${parsed.isZip ? 'জিপ প্যাকেজ' : 'JSON'} লোড হয়েছে: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
+                              : `Package loaded: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
+                          );
                           setShowSuccessToast(true);
+                          sounds.playSuccess();
+                        } catch (err: any) {
+                          setSelectedUpdatePackage(null);
+                          const errMsg = err?.message || (isBn ? 'জিপ ফাইল পড়া যায়নি' : 'Could not read ZIP file');
+                          setUpdatePackageError(errMsg);
+                          setSuccessToastMessage(errMsg);
+                          setShowSuccessToast(true);
+                        } finally {
+                          setIsReadingUpdatePackage(false);
                         }
                       }}
                       className="w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-amber-100 file:text-amber-800 dark:file:bg-amber-900 dark:file:text-amber-200 cursor-pointer"
                     />
+                    {isReadingUpdatePackage && (
+                      <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>{isBn ? 'জিপ ফাইল যাচাই করা হচ্ছে...' : 'Inspecting ZIP package...'}</span>
+                      </p>
+                    )}
+                    {updatePackageError && (
+                      <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 font-semibold">
+                        {updatePackageError}
+                      </p>
+                    )}
+                    {selectedUpdatePackage && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-[11px] text-slate-700 dark:text-slate-200 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2 font-bold">
+                          <span className="truncate">{selectedUpdatePackage.fileName}</span>
+                          <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                            {(selectedUpdatePackage.fileSizeBytes / 1024).toFixed(1)} KB
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {isBn
+                            ? `${selectedUpdatePackage.totalFiles}টি ফাইল${selectedUpdatePackage.hasWebBundle ? ' • ওয়েব বিল্ড যাচাইকৃত' : ''}${selectedUpdatePackage.manifest ? ` • ভার্সন v${selectedUpdatePackage.manifest.version}` : ''}`
+                            : `${selectedUpdatePackage.totalFiles} files${selectedUpdatePackage.hasWebBundle ? ' • Web bundle verified' : ''}${selectedUpdatePackage.manifest ? ` • v${selectedUpdatePackage.manifest.version}` : ''}`}
+                        </p>
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1800,15 +1874,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       setIsPublishingUpdate(true);
                       sounds.playTap();
                       try {
-                        const newBuild = (updateResult?.latestBuildNumber || 263) + 1;
+                        const newBuild = Math.max(
+                          (updateResult?.latestBuildNumber || 265) + 1,
+                          selectedUpdatePackage?.manifest?.buildNumber || 0
+                        );
                         const releaseData = {
                           version: adminNewVersion.trim(),
                           buildNumber: newBuild,
                           releaseDate: new Date().toISOString().split('T')[0],
-                          titleBn: isBn ? 'নতুন ইন-অ্যাপ আপডেট ও ফিচারসমূহ' : 'New In-App Update & Features',
-                          titleEn: 'New In-App Update & Features',
+                          titleBn: selectedUpdatePackage?.manifest?.titleBn || (isBn ? 'নতুন ইন-অ্যাপ আপডেট ও ফিচারসমূহ' : 'New In-App Update & Features'),
+                          titleEn: selectedUpdatePackage?.manifest?.titleEn || 'New In-App Update & Features',
                           featuresBn: adminNewFeatures.trim() ? adminNewFeatures.split('\n').filter(Boolean) : ['সকল ইউজার ও এডমিন প্যানেলের জন্য নতুন আপডেট ও সিকিউরিটি প্যাচ।'],
-                          featuresEn: ['New update & security patch for all users and admin panels.'],
+                          featuresEn: selectedUpdatePackage?.manifest?.featuresEn?.length
+                            ? selectedUpdatePackage.manifest.featuresEn
+                            : ['New update & security patch for all users and admin panels.'],
+                          ...(selectedUpdatePackage
+                            ? {
+                                packageFileName: selectedUpdatePackage.fileName,
+                                packageSizeBytes: selectedUpdatePackage.fileSizeBytes,
+                                packageFileCount: selectedUpdatePackage.totalFiles
+                              }
+                            : {}),
                           updatedAt: new Date().toISOString()
                         };
 
@@ -1831,6 +1917,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         };
                         await safeSetDoc(broadcastRef, { list: [newNotif, ...existingList].slice(0, 50), updatedAt: new Date().toISOString() }, { merge: true });
 
+                        setSelectedUpdatePackage(null);
+                        setUpdatePackageError('');
                         setSuccessToastMessage(isBn ? 'নতুন আপডেট সফলভাবে প্রকাশিত হয়েছে! সকল ইউজার ও এডমিন প্যানেল আপডেট নোটিফিকেশন পাবে।' : 'New update successfully published! All users and admin panel will receive the update notification.');
                         setShowSuccessToast(true);
                         setIsUpdateModalOpen(false);

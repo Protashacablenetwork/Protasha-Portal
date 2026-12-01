@@ -336,6 +336,45 @@
         "acknowledgedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "noticeId", "userKey", "userName", "acknowledgedAt"]
+    },
+    "RecycleBinItem": {
+      "title": "RecycleBinItem",
+      "description": "Deleted record archived in the Admin Panel Recycle Bin for restoration or permanent removal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": {
+          "type": "string",
+          "enum": [
+            "transaction",
+            "ay_byay_tx",
+            "staff",
+            "staff_tx",
+            "support_ticket",
+            "attendance",
+            "owner",
+            "user",
+            "banner",
+            "channel",
+            "popup_notice",
+            "notification",
+            "salary",
+            "inventory_item",
+            "inventory_log"
+          ]
+        },
+        "originalId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 300 },
+        "subtitle": { "type": "string", "maxLength": 500 },
+        "amount": { "type": "number" },
+        "deletedBy": { "type": "string", "maxLength": 128 },
+        "deletedByName": { "type": "string", "maxLength": 150 },
+        "deletedAt": { "type": "string", "maxLength": 64 },
+        "created": { "type": "number" },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "payload": { "type": "object", "description": "Snapshot of the deleted record for restoration" }
+      },
+      "required": ["id", "entityType", "originalId", "title", "deletedAt", "payload"]
     }
   },
   "firestore": {
@@ -357,6 +396,7 @@
     "/staff_attendance/{recordId}": { "schema": "StaffAttendance", "description": "Daily staff attendance and leave records" },
     "/popup_notices/{noticeId}": { "schema": "PopupNotice", "description": "Admin-published popup notices requiring user acknowledgement" },
     "/popup_notices/{noticeId}/acknowledgements/{ackId}": { "schema": "PopupNoticeAcknowledgement", "description": "User consent and acknowledgement records per popup notice" },
+    "/recycle_bin/{binId}": { "schema": "RecycleBinItem", "description": "Admin panel recycle bin items archived for restoration or permanent deletion" },
     "/test/{testId}": { "schema": "SettingsDocument", "description": "Connection test probe" }
   }
 }

@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.6.5';
-export const CURRENT_BUILD_NUMBER = 265;
+export const CURRENT_APP_VERSION = '2.6.7';
+export const CURRENT_BUILD_NUMBER = 267;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -21,7 +21,7 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-11-23',
+  releaseDate: '2026-12-01',
   titleBn: 'স্টাফ বেতন রশিদ PDF, রিয়েল-টাইম বিল সিঙ্ক ও পারফরম্যান্স আপডেট',
   titleEn: 'Staff Salary PDF Receipt, Real-Time Bill Sync & Performance Update',
   featuresBn: [
@@ -314,4 +314,145 @@ export async function applyAppUpdateAndReload(): Promise<void> {
   if (typeof window !== 'undefined') {
     window.location.reload();
   }
+}
+
+export interface ParsedUpdatePackageInfo {
+  fileName: string;
+  fileSizeBytes: number;
+  isZip: boolean;
+  totalFiles: number;
+  hasWebBundle: boolean;
+  manifest: AppVersionInfo | null;
+}
+
+async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof DecompressionStream === 'undefined') return null;
+  try {
+    const ds = new DecompressionStream('deflate-raw');
+    const copy = new Uint8Array(compressed.byteLength);
+    copy.set(compressed);
+    const stream = new Blob([copy]).stream().pipeThrough(ds);
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  } catch {
+    return null;
+  }
+}
+
+export async function parseUpdatePackageFile(file: File): Promise<ParsedUpdatePackageInfo> {
+  const lowerName = (file.name || '').toLowerCase();
+
+  if (lowerName.endsWith('.json')) {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const manifest = normalizeVersionInfo(parsed);
+    if (!manifest) {
+      throw new Error('JSON ফাইলে সঠিক version তথ্য পাওয়া যায়নি।');
+    }
+    return {
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      isZip: false,
+      totalFiles: 1,
+      hasWebBundle: false,
+      manifest
+    };
+  }
+
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+
+  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    throw new Error('সঠিক ZIP ফাইল নয় (ফাইলটি নষ্ট বা অসম্পূর্ণ হতে পারে)।');
+  }
+
+  // Locate End of Central Directory record (0x06054b50)
+  const minOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let pos = bytes.length - 22; pos >= minOffset; pos--) {
+    if (
+      bytes[pos] === 0x50 &&
+      bytes[pos + 1] === 0x4b &&
+      bytes[pos + 2] === 0x05 &&
+      bytes[pos + 3] === 0x06
+    ) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+
+  if (eocdOffset === -1) {
+    throw new Error('ZIP ফাইলের হেডার পড়া যায়নি।');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+
+  let ptr = cdOffset;
+  let totalFiles = 0;
+  let hasIndexHtml = false;
+  let hasAppJs = false;
+  let versionEntry: { method: number; compressedSize: number; localHeaderOffset: number } | null = null;
+  let versionEntryScore = 99;
+
+  for (let i = 0; i < totalEntries && ptr + 46 <= eocdOffset; i++) {
+    if (view.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = view.getUint16(ptr + 10, true);
+    const compressedSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const localHeaderOffset = view.getUint32(ptr + 42, true);
+    const entryName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
+    const cleanName = entryName.replace(/^\.\//, '').toLowerCase();
+
+    if (!cleanName.endsWith('/')) {
+      totalFiles += 1;
+      if (cleanName === 'index.html' || cleanName.endsWith('/index.html')) hasIndexHtml = true;
+      if (cleanName === 'assets/app.js' || cleanName.endsWith('/assets/app.js')) hasAppJs = true;
+      if (cleanName === 'version.json' || cleanName === 'public/version.json' || cleanName.endsWith('/version.json')) {
+        const score = cleanName === 'version.json' ? 0 : cleanName === 'public/version.json' ? 1 : 2;
+        if (score < versionEntryScore) {
+          versionEntryScore = score;
+          versionEntry = { method, compressedSize, localHeaderOffset };
+        }
+      }
+    }
+
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+
+  let manifest: AppVersionInfo | null = null;
+  if (versionEntry && versionEntry.localHeaderOffset + 30 <= bytes.length) {
+    const lh = versionEntry.localHeaderOffset;
+    if (view.getUint32(lh, true) === 0x04034b50) {
+      const lhNameLen = view.getUint16(lh + 26, true);
+      const lhExtraLen = view.getUint16(lh + 28, true);
+      const dataStart = lh + 30 + lhNameLen + lhExtraLen;
+      const dataEnd = Math.min(bytes.length, dataStart + versionEntry.compressedSize);
+      const slice = bytes.subarray(dataStart, dataEnd);
+      let rawBytes: Uint8Array | null = null;
+      if (versionEntry.method === 0) {
+        rawBytes = slice;
+      } else if (versionEntry.method === 8) {
+        rawBytes = await inflateRawBytes(slice);
+      }
+      if (rawBytes) {
+        try {
+          manifest = normalizeVersionInfo(JSON.parse(decoder.decode(rawBytes)));
+        } catch {}
+      }
+    }
+  }
+
+  return {
+    fileName: file.name,
+    fileSizeBytes: file.size,
+    isZip: true,
+    totalFiles,
+    hasWebBundle: hasIndexHtml && hasAppJs,
+    manifest
+  };
 }

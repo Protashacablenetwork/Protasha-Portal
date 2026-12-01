@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Transaction, TransactionType } from '../types';
-import { formatCurrency } from '../data/categories';
+import { formatCurrency, getMonthBengaliName, getTransactionMonth } from '../data/categories';
 import { ConfirmModal } from './ConfirmModal';
 import { 
   Search, 
@@ -14,18 +14,27 @@ import {
   Filter,
   Trash2,
   Edit2,
-  Clock
+  Clock,
+  Printer,
+  Download,
+  Loader2
 } from 'lucide-react';
 import { TransactionModificationCheck, formatRemainingCountdown } from '../../../utils/permissions';
+import { isIncomeTransaction, parseNumber } from '../data/categories';
+import { getLocalDateString, getLocalYearMonth } from '../../../utils/formatters';
+import { generateAyByayReportPdf, AyByayReportKind } from '../utils/ayByayReportPdf';
+import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
 
 interface TransactionListProps {
   transactions: Transaction[];
+  selectedMonth?: string;
   activeTypeFilter: 'all' | 'income' | 'expense';
   onTypeFilterChange: (type: 'all' | 'income' | 'expense') => void;
   onSelectTransaction: (txn: Transaction) => void;
   onEditTransaction: (txn: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
   currencySymbol?: string;
+  companyName?: string;
   isAdminLoggedIn?: boolean;
   canModifyTransaction?: (txn: Transaction) => boolean;
   getModifyInfo?: (txn: Transaction) => TransactionModificationCheck;
@@ -33,49 +42,51 @@ interface TransactionListProps {
 
 export const TransactionList: React.FC<TransactionListProps> = ({
   transactions,
+  selectedMonth,
   activeTypeFilter,
   onTypeFilterChange,
   onSelectTransaction,
   onEditTransaction,
   onDeleteTransaction,
   currencySymbol = '৳',
+  companyName = 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
   isAdminLoggedIn = false,
   canModifyTransaction,
   getModifyInfo,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'week' | 'month'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'week' | 'month'>('month');
   const [deleteConfirmTxn, setDeleteConfirmTxn] = useState<Transaction | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
 
-  // Filter transactions based on type, search, and date safely
-  const filteredList = useMemo(() => {
+  const activeTargetMonth = selectedMonth || getLocalYearMonth();
+  const activeMonthLabel = selectedMonth ? getMonthBengaliName(selectedMonth) : 'চলতি মাস';
+
+  // First scope transactions by selected period (month/today/week/all)
+  const dateScopedTransactions = useMemo(() => {
     if (!Array.isArray(transactions)) return [];
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateString();
     const now = new Date();
-    const startOfWeek = new Date(now.setDate(now.getDate() - now.getDay())).toISOString().split('T')[0];
-    const currentYearMonth = new Date().toISOString().substring(0, 7); // YYYY-MM
+    const startOfWeek = getLocalDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay()));
 
     return transactions.filter((t) => {
       if (!t) return false;
       const tDate = String(t.date || '');
+      if (dateFilter === 'today' && tDate !== today) return false;
+      if (dateFilter === 'week' && tDate < startOfWeek) return false;
+      if (dateFilter === 'month' && getTransactionMonth(tDate) !== activeTargetMonth) return false;
+      return true;
+    });
+  }, [transactions, dateFilter, activeTargetMonth]);
 
-      // Type filter
+  // Filter transactions based on type & search and sort newest-first
+  const filteredList = useMemo(() => {
+    const matched = dateScopedTransactions.filter((t) => {
       if (activeTypeFilter !== 'all' && t.type !== activeTypeFilter) {
         return false;
       }
 
-      // Date range filter
-      if (dateFilter === 'today' && tDate !== today) {
-        return false;
-      }
-      if (dateFilter === 'week' && tDate < startOfWeek) {
-        return false;
-      }
-      if (dateFilter === 'month' && !tDate.startsWith(currentYearMonth)) {
-        return false;
-      }
-
-      // Search query
       if (searchQuery.trim()) {
         const q = String(searchQuery).toLowerCase().trim();
         const matchDesc = String(t.description || '').toLowerCase().includes(q);
@@ -89,7 +100,107 @@ export const TransactionList: React.FC<TransactionListProps> = ({
 
       return true;
     });
-  }, [transactions, activeTypeFilter, dateFilter, searchQuery]);
+
+    return [...matched].sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      return tB - tA;
+    });
+  }, [dateScopedTransactions, activeTypeFilter, searchQuery]);
+
+  const ledgerReportPayload = useMemo<AyByayReportPrintData>(() => {
+    const sortedChronological = [...filteredList].sort((a, b) => {
+      const dA = new Date(a.date).getTime() || 0;
+      const dB = new Date(b.date).getTime() || 0;
+      if (dA !== dB) return dA - dB;
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      return tA - tB;
+    });
+
+    const totalIncome = sortedChronological
+      .filter(t => isIncomeTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+    const totalExpense = sortedChronological
+      .filter(t => !isIncomeTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+
+    const catMap: Record<string, number> = {};
+    sortedChronological.forEach(t => {
+      const cat = String(t.category || 'অন্যান্য');
+      catMap[cat] = (catMap[cat] || 0) + parseNumber(t.amount);
+    });
+    const denom = activeTypeFilter === 'income'
+      ? totalIncome
+      : activeTypeFilter === 'expense'
+        ? totalExpense
+        : totalIncome + totalExpense;
+
+    const categoryBreakdown = Object.entries(catMap)
+      .map(([category, amount]) => ({
+        category,
+        amount,
+        percentage: denom > 0 ? Math.min(100, Math.round((amount / denom) * 100)) : 0
+      }))
+      .sort((a, b) => b.amount - a.amount);
+
+    const kind: AyByayReportKind =
+      activeTypeFilter === 'income'
+        ? 'income'
+        : activeTypeFilter === 'expense'
+          ? 'expense'
+          : 'ledger';
+
+    const title =
+      activeTypeFilter === 'income'
+        ? 'মোট আয় ও জমা লেনদেন প্রতিবেদন'
+        : activeTypeFilter === 'expense'
+          ? 'মোট ব্যয় ও খরচ লেনদেন প্রতিবেদন'
+          : 'পূর্ণাঙ্গ লেনদেন খতিয়ান প্রতিবেদন';
+
+    const periodLabel =
+      dateFilter === 'today'
+        ? 'আজকের হিসাব'
+        : dateFilter === 'week'
+          ? 'এই সপ্তাহ'
+          : dateFilter === 'month'
+            ? activeMonthLabel
+            : 'সর্বমোট রেকর্ড';
+
+    return {
+      kind,
+      title,
+      subtitle: `${periodLabel} • মোট ${sortedChronological.length} টি লেনদেনের আনুষ্ঠানিক হিসাব`,
+      companyName,
+      periodLabel,
+      currencySymbol,
+      transactions: sortedChronological,
+      categoryBreakdown,
+      totals: {
+        income: totalIncome,
+        expense: totalExpense,
+        net: totalIncome - totalExpense
+      },
+      searchQuery
+    };
+  }, [filteredList, activeTypeFilter, dateFilter, activeMonthLabel, companyName, currencySymbol, searchQuery]);
+
+  const handleDownloadLedgerPdf = async () => {
+    if (isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await generateAyByayReportPdf({
+        ...ledgerReportPayload,
+        fileNamePrefix: `ledger-${activeTypeFilter}-${dateFilter}`
+      });
+    } catch (err) {
+      console.error('Ledger PDF error:', err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-[28px] p-5 sm:p-6 shadow-sm border border-slate-100 dark:border-slate-800 no-print">
@@ -111,14 +222,14 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-full text-xs self-start sm:self-auto overflow-x-auto">
           <button
             type="button"
-            onClick={() => setDateFilter('all')}
+            onClick={() => setDateFilter('month')}
             className={`px-3 py-1 rounded-full font-medium transition whitespace-nowrap cursor-pointer ${
-              dateFilter === 'all'
+              dateFilter === 'month'
                 ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            সব সময়
+            {activeMonthLabel}
           </button>
           <button
             type="button"
@@ -144,14 +255,14 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setDateFilter('month')}
+            onClick={() => setDateFilter('all')}
             className={`px-3 py-1 rounded-full font-medium transition whitespace-nowrap cursor-pointer ${
-              dateFilter === 'month'
+              dateFilter === 'all'
                 ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            চলতি মাস
+            সব সময়
           </button>
         </div>
       </div>
@@ -178,21 +289,21 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           )}
         </div>
 
-        {/* Type Filter Buttons */}
-        <div className="flex items-center gap-1 self-start sm:self-auto">
+        {/* Type Filter & Export Buttons */}
+        <div className="flex items-center gap-1.5 flex-wrap self-start sm:self-auto">
           <button
             onClick={() => onTypeFilterChange('all')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
               activeTypeFilter === 'all'
                 ? 'bg-slate-800 dark:bg-indigo-600 text-white'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
-            সব ({transactions.length})
+            সব ({dateScopedTransactions.length})
           </button>
           <button
             onClick={() => onTypeFilterChange('income')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
               activeTypeFilter === 'income'
                 ? 'bg-emerald-600 text-white'
                 : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
@@ -202,13 +313,37 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           </button>
           <button
             onClick={() => onTypeFilterChange('expense')}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
               activeTypeFilter === 'expense'
                 ? 'bg-rose-600 text-white'
                 : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/60'
             }`}
           >
             ব্যয়
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsPrinting(true)}
+            className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 border border-slate-200 dark:border-slate-700"
+            title="ফিল্টার করা তালিকা প্রিন্ট করুন"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>প্রিন্ট</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadLedgerPdf}
+            disabled={isDownloadingPdf}
+            className="px-3 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            title="PDF ডাউনলোড করুন"
+          >
+            {isDownloadingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>PDF</span>
           </button>
         </div>
       </div>
@@ -226,7 +361,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
             </p>
           </div>
         ) : (
-          [...filteredList].reverse().map((entry) => {
+          filteredList.map((entry) => {
             const isIncome = entry.type === 'income';
             return (
               <div
@@ -363,6 +498,12 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           }
         }}
         onCancel={() => setDeleteConfirmTxn(null)}
+      />
+
+      <AyByayReportPrintPortal
+        isOpen={isPrinting}
+        data={ledgerReportPayload}
+        onAfterPrint={() => setIsPrinting(false)}
       />
     </div>
   );

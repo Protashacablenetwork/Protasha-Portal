@@ -40,7 +40,7 @@
   var EXTERNALS = {
     'react': 'https://esm.sh/react@19.0.1',
     'react/jsx-runtime': 'https://esm.sh/react@19.0.1/jsx-runtime',
-    'react/jsx-dev-runtime': 'https://esm.sh/react@19.0.1/jsx-runtime',
+    'react/jsx-dev-runtime': 'https://esm.sh/react@19.0.1/jsx-dev-runtime',
     'react-dom': 'https://esm.sh/react-dom@19.0.1?deps=react@19.0.1',
     'react-dom/client': 'https://esm.sh/react-dom@19.0.1/client?deps=react@19.0.1',
     'firebase/app': 'https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js',
@@ -51,7 +51,8 @@
     'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.4',
     'motion/react': 'https://esm.sh/motion@12.23.24/react?deps=react@19.0.1,react-dom@19.0.1',
     'xlsx': 'https://esm.sh/xlsx@0.18.5',
-    'chart.js': 'https://esm.sh/chart.js@4.6.1'
+    'chart.js': 'https://esm.sh/chart.js@4.6.1',
+    'jspdf': 'https://esm.sh/jspdf@4.2.1'
   };
 
   // Immediately preload core external ES modules in parallel with cache lookup & Tailwind CSS
@@ -148,7 +149,7 @@
     return new Promise(function (resolve, reject) {
       var run = function () {
         activeFetches += 1;
-        fetch(url, noStore ? { credentials: 'same-origin', cache: 'no-store' } : { credentials: 'same-origin' })
+        fetch(url, noStore ? { credentials: 'same-origin', cache: 'no-store' } : { credentials: 'same-origin', cache: 'no-cache' })
           .then(resolve, reject)
           .finally(function () {
             activeFetches -= 1;
@@ -166,17 +167,19 @@
     });
   }
 
-  // IndexedDB cache (v5: stores instant-boot bundle + CSS + per-chunk lazy builds)
-  var CACHE_DB = 'pcn_static_runtime_cache_v5';
+  // IndexedDB cache (v7: stores instant-boot bundle + CSS + per-chunk lazy builds)
+  var CACHE_DB = 'pcn_static_runtime_cache_v7';
   var CACHE_STORE = 'bundles';
   var cacheDbPromise = null;
 
-  // Clean up legacy v4 cache database silently to save mobile storage
+  // Clean up legacy v4/v5/v6 cache databases silently to prevent stale chunks & save mobile storage
   try {
     if (typeof indexedDB !== 'undefined') {
       setTimeout(function () {
         try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v4'); } catch {}
-      }, 4000);
+        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v5'); } catch {}
+        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v6'); } catch {}
+      }, 2000);
     }
   } catch {}
 
@@ -243,6 +246,21 @@
     });
   }
 
+  async function cacheClearAll() {
+    var db = await openCacheDb();
+    if (!db) return;
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction(CACHE_STORE, 'readwrite');
+        tx.objectStore(CACHE_STORE).clear();
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { resolve(); };
+      } catch {
+        resolve();
+      }
+    });
+  }
+
   function simpleHash(str) {
     var h = 2166136261;
     for (var i = 0; i < str.length; i++) {
@@ -276,9 +294,6 @@
           if (looksLikeHtml(text, res.headers.get('content-type'))) break;
           fileCache.set(url, text);
           loadedFileCount += 1;
-          if (loadedFileCount > 3 && loadedFileCount % 5 === 0) {
-            setStatus('অ্যাপ প্রথমবার প্রস্তুত হচ্ছে... (' + loadedFileCount + ' ফাইল)');
-          }
           return { url: url, text: text };
         } catch {
           if (attempt === 0) {
@@ -312,7 +327,9 @@
     if (hasKnownExt) {
       candidates = [rawUrl];
     } else {
-      var prefersTs = /\/(utils|data|hooks)\//i.test(rawUrl) || /\/(types|categories)$/i.test(rawUrl);
+      var prefersTs =
+        /\/(utils|data|hooks)\//i.test(rawUrl) ||
+        /\/(types|categories|constants|utils|permissions|firebase|safeStorage|audio|formatters|appVersion|cloudBridge|billSyncHelper|backupCollector|deviceSession|googleDrive|imageCompressor|imageStorage|weatherService|prayerTimeService|useSubViewBack)$/i.test(rawUrl);
       candidates = prefersTs
         ? [rawUrl + '.ts', rawUrl + '.tsx', rawUrl + '/index.ts', rawUrl + '/index.tsx', rawUrl + '.js']
         : [rawUrl + '.tsx', rawUrl + '.ts', rawUrl + '/index.tsx', rawUrl + '/index.ts', rawUrl + '.js'];
@@ -465,7 +482,8 @@
       target: ['es2020'],
       write: false,
       define: {
-        'process.env.NODE_ENV': '"production"'
+        'process.env.NODE_ENV': '"production"',
+        'import.meta.env': '{"MODE":"production","PROD":true,"DEV":false,"BASE_URL":"./"}'
       },
       plugins: [httpPlugin]
     });
@@ -518,6 +536,7 @@
   try {
     var mainUrl = new URL('src/main.tsx', appBase).href;
     var versionTsUrl = new URL('src/utils/appVersion.ts', appBase).href;
+    var billConstsUrl = new URL('src/portals/billManager/constants.ts', appBase).href;
     var indexCssUrl = new URL('src/index.css', appBase).href;
     var latestCacheKey = 'latest|' + appBase;
 
@@ -544,28 +563,47 @@
 
       await importCodeBlob(cachedEntry.code);
 
-      // Background Stale-While-Revalidate check: if a new ZIP version was uploaded, invalidate cache for next visit
+      // Background Stale-While-Revalidate check: if a new ZIP version or sheet constants update was uploaded, clear cache & reload once
       setTimeout(async function () {
         try {
-          var freshVersion = await fetchFirstValid([versionTsUrl], true);
-          if (freshVersion && simpleHash(freshVersion.text) !== cachedEntry.versionKey) {
-            await cacheDelete(latestCacheKey);
+          var [freshVersion, freshConsts] = await Promise.all([
+            fetchFirstValid([versionTsUrl], true),
+            fetchFirstValid([billConstsUrl], true)
+          ]);
+          var freshSig = simpleHash(
+            (freshVersion ? freshVersion.text : '') +
+              '|' +
+              (freshConsts ? freshConsts.text.length : 0)
+          );
+          var hasChanged =
+            (freshVersion && cachedEntry.metaSig && freshSig !== cachedEntry.metaSig) ||
+            (freshVersion && !cachedEntry.metaSig && simpleHash(freshVersion.text) !== cachedEntry.versionKey);
+          if (hasChanged) {
+            await cacheClearAll();
+            var reloadFlag = 'pcn_rt_reload_' + freshSig;
+            var reloaded = false;
+            try { reloaded = sessionStorage.getItem(reloadFlag) === '1'; } catch {}
+            if (!reloaded) {
+              try { sessionStorage.setItem(reloadFlag, '1'); } catch {}
+              window.location.reload();
+            }
           }
         } catch {}
-      }, 2000);
+      }, 1500);
       return;
     }
 
     // 3. COLD BOOT PATH (First visit or after ZIP update):
     // Run Tailwind CSS + esbuild-wasm init + entry probes IN PARALLEL, and defer 26 lazy modals & 2 portals!
-    setStatus('অ্যাপ প্রথমবার প্রস্তুত হচ্ছে, কয়েক সেকেন্ড অপেক্ষা করুন...');
+    setStatus('অ্যাপ প্রথমবার প্রস্তুত হচ্ছে...');
 
     var cssPromise = injectTailwindCss(indexCssUrl);
     var esbuildWarm = getEsbuild();
 
-    var [mainProbe, versionProbe, cssText] = await Promise.all([
+    var [mainProbe, versionProbe, constsProbe, cssText] = await Promise.all([
       fetchFirstValid([mainUrl], false),
       fetchFirstValid([versionTsUrl], false),
+      fetchFirstValid([billConstsUrl], false),
       cssPromise,
       esbuildWarm
     ]);
@@ -574,13 +612,17 @@
       throw new Error('Could not load ' + mainUrl);
     }
 
-    activeVersionKey = simpleHash(
-      (versionProbe ? versionProbe.text : '') + '|' + mainProbe.text.length
+    var metaSig = simpleHash(
+      (versionProbe ? versionProbe.text : '') +
+        '|' +
+        (constsProbe ? constsProbe.text.length : 0)
     );
+    activeVersionKey = simpleHash(metaSig + '|' + mainProbe.text.length);
 
     var bundledCode = await buildEntry(mainUrl, true);
     cacheSet(latestCacheKey, {
       versionKey: activeVersionKey,
+      metaSig: metaSig,
       code: bundledCode,
       css: cssText || ''
     }).catch(function () {});

@@ -71,7 +71,7 @@ export const VisualAnalytics: React.FC<VisualAnalyticsProps> = ({
   }, [monthlyData, timeRange]);
 
   // Current active month to show breakdown for
-  const activeMonthKey = selectedMonth || (monthlyData.length > 0 ? monthlyData[monthlyData.length - 1].month : new Date().toISOString().slice(0, 7));
+  const activeMonthKey = selectedMonth || (monthlyData.length > 0 ? monthlyData[monthlyData.length - 1].month : `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`);
 
   // Transactions in the active month
   const activeMonthTxns = useMemo(() => {
@@ -159,7 +159,7 @@ export const VisualAnalytics: React.FC<VisualAnalyticsProps> = ({
   };
 
   return (
-    <div className="space-y-4 sm:space-y-6 pb-20 sm:pb-8">
+    <div id="aybyay-analytics-report" className="aybyay-printable-area space-y-4 sm:space-y-6 pb-20 sm:pb-8">
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
         <div className="flex items-center gap-2">
@@ -177,7 +177,7 @@ export const VisualAnalytics: React.FC<VisualAnalyticsProps> = ({
         </div>
 
         {/* Filters */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 no-print">
           <div className="flex items-center p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 text-xs font-bold">
             <button
               onClick={() => setTimeRange('6months')}

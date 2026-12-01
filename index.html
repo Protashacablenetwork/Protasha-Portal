@@ -20,48 +20,135 @@
       #app-splash {
         position: fixed;
         inset: 0;
-        background: #ffffff;
+        background: radial-gradient(circle at 50% 35%, #fff5f6 0%, #ffffff 55%, #f8fafc 100%);
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
         z-index: 9999;
-        transition: opacity 0.12s ease-out, visibility 0.12s;
+        padding: 24px;
+        transition: opacity 0.22s ease-out, visibility 0.22s;
       }
-      .dark #app-splash { background: #0f172a; }
-      .splash-logo {
-        width: 80px;
-        height: 80px;
-        background: #E52E2E;
-        border-radius: 20px;
+      .dark #app-splash {
+        background: radial-gradient(circle at 50% 35%, #1e1b2e 0%, #0f172a 60%, #090d16 100%);
+      }
+      .splash-stage {
+        position: relative;
+        width: 112px;
+        height: 112px;
         display: flex;
         align-items: center;
         justify-content: center;
         margin-bottom: 24px;
-        animation: splash-pulse 2s infinite ease-in-out;
-        box-shadow: 0 10px 25px -5px rgba(229, 46, 46, 0.4);
       }
-      .splash-logo svg { color: white; width: 40px; height: 40px; }
-      @keyframes splash-pulse {
-        0%, 100% { transform: scale(1); opacity: 1; }
-        50% { transform: scale(1.1); opacity: 0.8; }
+      .splash-glow {
+        position: absolute;
+        inset: 4px;
+        border-radius: 9999px;
+        background: radial-gradient(circle, rgba(229, 46, 46, 0.28) 0%, rgba(244, 63, 94, 0.08) 55%, transparent 75%);
+        filter: blur(10px);
+        animation: splash-breathe 2.2s ease-in-out infinite;
+      }
+      .splash-orbit {
+        position: absolute;
+        inset: 0;
+        border-radius: 9999px;
+        border: 3px solid rgba(229, 46, 46, 0.12);
+        border-top-color: #E52E2E;
+        border-right-color: #fb7185;
+        animation: splash-spin 1.05s cubic-bezier(0.55, 0.2, 0.45, 0.8) infinite;
+      }
+      .splash-orbit-inner {
+        position: absolute;
+        inset: 10px;
+        border-radius: 9999px;
+        border: 2px dashed rgba(244, 63, 94, 0.28);
+        animation: splash-spin-rev 6s linear infinite;
+      }
+      .splash-logo {
+        position: relative;
+        width: 68px;
+        height: 68px;
+        background: linear-gradient(135deg, #f43f5e 0%, #E52E2E 55%, #be123c 100%);
+        border-radius: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 14px 30px -6px rgba(229, 46, 46, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.35);
+        animation: splash-float 2.2s ease-in-out infinite;
+      }
+      .splash-logo svg { color: #ffffff; width: 34px; height: 34px; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.18)); }
+      @keyframes splash-spin {
+        to { transform: rotate(360deg); }
+      }
+      @keyframes splash-spin-rev {
+        to { transform: rotate(-360deg); }
+      }
+      @keyframes splash-float {
+        0%, 100% { transform: translateY(0) scale(1); }
+        50% { transform: translateY(-3px) scale(1.03); }
+      }
+      @keyframes splash-breathe {
+        0%, 100% { opacity: 0.7; transform: scale(0.95); }
+        50% { opacity: 1; transform: scale(1.1); }
       }
       .splash-text {
         font-family: 'Hind Siliguri', sans-serif;
-        font-weight: 600;
-        font-size: 1.25rem;
-        color: #1e293b;
+        font-weight: 700;
+        font-size: 1.35rem;
+        letter-spacing: -0.01em;
+        color: #0f172a;
+        text-align: center;
       }
-      .dark .splash-text { color: #f1f5f9; }
+      .dark .splash-text { color: #f8fafc; }
+      .splash-tagline {
+        font-family: 'Hind Siliguri', sans-serif;
+        font-size: 0.8125rem;
+        font-weight: 500;
+        color: #64748b;
+        margin-top: 2px;
+        text-align: center;
+      }
+      .dark .splash-tagline { color: #94a3b8; }
+      .splash-bar-track {
+        width: 210px;
+        height: 6px;
+        margin-top: 18px;
+        border-radius: 9999px;
+        background: rgba(226, 232, 240, 0.9);
+        overflow: hidden;
+        position: relative;
+        box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+      }
+      .dark .splash-bar-track { background: rgba(30, 41, 59, 0.95); }
+      .splash-bar-fill {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: -45%;
+        width: 45%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #E52E2E 0%, #fb7185 50%, #f59e0b 100%);
+        animation: splash-glide 1.35s ease-in-out infinite;
+      }
+      @keyframes splash-glide {
+        0% { left: -45%; width: 38%; }
+        50% { left: 32%; width: 52%; }
+        100% { left: 105%; width: 38%; }
+      }
       .splash-sub {
         font-family: 'Hind Siliguri', sans-serif;
-        font-size: 0.875rem;
-        color: #64748b;
-        margin-top: 8px;
+        font-size: 0.85rem;
+        font-weight: 500;
+        color: #e11d48;
+        margin-top: 12px;
         text-align: center;
-        padding: 0 24px;
+        padding: 0 20px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
       }
-      .dark .splash-sub { color: #94a3b8; }
+      .dark .splash-sub { color: #fb7185; }
       .splash-actions {
         display: none;
         margin-top: 20px;
@@ -100,15 +187,24 @@
   </head>
   <body class="bg-slate-100 text-slate-800 antialiased selection:bg-rose-500 selection:text-white">
     <div id="app-splash">
-      <div class="splash-logo">
-        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+      <div class="splash-stage">
+        <div class="splash-glow"></div>
+        <div class="splash-orbit"></div>
+        <div class="splash-orbit-inner"></div>
+        <div class="splash-logo">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>
+        </div>
       </div>
       <div class="splash-text">প্রত্যাশা ক্যাবল নেটওয়ার্ক</div>
-      <div id="splash-status" class="splash-sub">অ্যাপ লোড হচ্ছে, অনুগ্রহ করে অপেক্ষা করুন...</div>
+      <div class="splash-tagline">স্মার্ট নেটওয়ার্ক ও বিল ব্যবস্থাপনা</div>
+      <div class="splash-bar-track" aria-hidden="true">
+        <div class="splash-bar-fill"></div>
+      </div>
+      <div id="splash-status" class="splash-sub">অ্যাপ প্রস্তুত হচ্ছে...</div>
       <div id="splash-detail" class="splash-detail"></div>
       <div id="splash-actions" class="splash-actions">
         <button type="button" class="splash-btn splash-btn-primary" onclick="window.location.reload()">পুনরায় লোড করুন</button>
-        <button type="button" class="splash-btn splash-btn-secondary" onclick="try{localStorage.removeItem('protyasha_user');sessionStorage.clear();if(typeof indexedDB!=='undefined'){indexedDB.deleteDatabase('pcn_static_runtime_cache_v4');indexedDB.deleteDatabase('pcn_static_runtime_cache_v5');}}catch(e){} window.location.href=window.location.pathname+'?r='+Date.now()">ক্যাশ ক্লিয়ার ও রিলোড</button>
+        <button type="button" class="splash-btn splash-btn-secondary" onclick="try{localStorage.removeItem('protyasha_user');sessionStorage.clear();if(typeof indexedDB!=='undefined'){indexedDB.deleteDatabase('pcn_static_runtime_cache_v4');indexedDB.deleteDatabase('pcn_static_runtime_cache_v5');indexedDB.deleteDatabase('pcn_static_runtime_cache_v6');indexedDB.deleteDatabase('pcn_static_runtime_cache_v7');}if(typeof caches!=='undefined'&&caches.keys){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}}catch(e){} setTimeout(function(){window.location.href=window.location.pathname+'?r='+Date.now();},120)">ক্যাশ ক্লিয়ার ও রিলোড</button>
       </div>
     </div>
     <div id="root"></div>
@@ -118,6 +214,33 @@
         var statusEl = document.getElementById('splash-status');
         var detailEl = document.getElementById('splash-detail');
         var actionsEl = document.getElementById('splash-actions');
+
+        // Auto-clean legacy Service Workers & CacheStorage so old cached bundles never override fresh builds
+        try {
+          if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (!regs || !regs.length) return;
+              var hadController = !!navigator.serviceWorker.controller;
+              Promise.all(regs.map(function (r) { return r.unregister(); })).then(function (results) {
+                var removedAny = results && results.some(Boolean);
+                var clearCaches = (typeof caches !== 'undefined' && caches.keys)
+                  ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })
+                  : Promise.resolve();
+                clearCaches.then(function () {
+                  if (hadController && removedAny) {
+                    var flagKey = 'pcn_sw_cleaned_267';
+                    var already = false;
+                    try { already = sessionStorage.getItem(flagKey) === '1'; } catch (e) {}
+                    if (!already) {
+                      try { sessionStorage.setItem(flagKey, '1'); } catch (e) {}
+                      window.location.reload();
+                    }
+                  }
+                });
+              }).catch(function () {});
+            }).catch(function () {});
+          }
+        } catch (e) {}
 
         var hasSpecificError = false;
         var scriptRetryCount = 0;
@@ -236,12 +359,12 @@
                       window.__PCN_STATIC_AUTOBOOT__ = true;
                       if (statusEl) statusEl.textContent = 'অ্যাপ চালু হচ্ছে...';
 
-                      // Preload static-runtime.js immediately so zero wait if no prebuilt folder exists
+                      // Preload static-runtime.js immediately so zero wait if no current prebuilt folder exists
                       try {
                         var pre = document.createElement('link');
                         pre.rel = 'preload';
                         pre.as = 'script';
-                        pre.href = './static-runtime.js';
+                        pre.href = './static-runtime.js?v=267';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -264,49 +387,71 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js', '/static-runtime.js');
+                        loadRuntime('./static-runtime.js?v=267', '/static-runtime.js?v=267');
                       };
 
-                      // Probe prebuilt folders in parallel with a short timeout so static hosts never stall on sequential 404s
+                      // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
+                      var EXPECTED_BUILD = 267;
                       var probeBase = function (base) {
-                        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                        var tId = ctrl ? setTimeout(function () { ctrl.abort(); }, 1800) : null;
-                        return fetch(base + 'assets/app.js', {
-                          method: 'HEAD',
-                          cache: 'no-store',
-                          signal: ctrl ? ctrl.signal : undefined
-                        })
-                          .then(function (jr) {
-                            if (tId) clearTimeout(tId);
-                            var jct = ((jr.headers && jr.headers.get('content-type')) || '').toLowerCase();
-                            var looksJs = jct.indexOf('javascript') !== -1 || jct.indexOf('ecmascript') !== -1;
-                            if (jr.ok && jct.indexOf('text/html') === -1 && looksJs) return base;
-                            return null;
+                        var checkWithMethod = function (method) {
+                          var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                          var tId = ctrl ? setTimeout(function () { ctrl.abort(); }, 4500) : null;
+                          return fetch(base + 'assets/app.js', {
+                            method: method,
+                            cache: 'no-store',
+                            signal: ctrl ? ctrl.signal : undefined
                           })
-                          .catch(function () {
-                            if (tId) clearTimeout(tId);
-                            return null;
-                          });
+                            .then(function (jr) {
+                              if (tId) clearTimeout(tId);
+                              var jct = ((jr.headers && jr.headers.get('content-type')) || '').toLowerCase();
+                              var looksJs = jct.indexOf('javascript') !== -1 || jct.indexOf('ecmascript') !== -1 || jct === '';
+                              if (jr.ok && jct.indexOf('text/html') === -1 && looksJs) {
+                                return fetch(base + 'version.json?_t=' + Date.now(), { cache: 'no-store' })
+                                  .then(function (vr) {
+                                    if (!vr.ok) return null;
+                                    return vr.json().then(function (vj) {
+                                      return (vj && Number(vj.buildNumber) >= EXPECTED_BUILD) ? base : null;
+                                    }).catch(function () { return null; });
+                                  })
+                                  .catch(function () { return null; });
+                              }
+                              if (method === 'HEAD' && (jr.status === 405 || jr.status === 403 || jr.status === 501)) {
+                                return checkWithMethod('GET');
+                              }
+                              return null;
+                            })
+                            .catch(function () {
+                              if (tId) clearTimeout(tId);
+                              return null;
+                            });
+                        };
+                        return checkWithMethod('HEAD');
                       };
 
-                      Promise.all([probeBase('./HTDOCS_UPLOAD/'), probeBase('./dist/')]).then(function (foundList) {
+                      Promise.all([
+                        probeBase('./dist/'),
+                        probeBase('./HTDOCS_UPLOAD/'),
+                        probeBase('/dist/'),
+                        probeBase('/HTDOCS_UPLOAD/')
+                      ]).then(function (foundList) {
                         if (hasAppRendered()) return;
-                        var base = foundList[0] || foundList[1];
+                        var base = foundList[0] || foundList[1] || foundList[2] || foundList[3];
                         if (!base) {
                           startStaticRuntime();
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
+                        var assetTag = '?v=267';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';
-                        link.href = base + 'assets/app.css';
+                        link.href = base + 'assets/app.css' + assetTag;
                         document.head.appendChild(link);
 
                         var mod = document.createElement('script');
                         mod.type = 'module';
                         mod.crossOrigin = 'anonymous';
-                        mod.src = base + 'assets/app.js';
+                        mod.src = base + 'assets/app.js' + assetTag;
                         document.head.appendChild(mod);
                       });
                       return;

@@ -13,6 +13,7 @@ import {
   Language, 
   Transaction, 
   UserSession, 
+  AppUser,
   FooterConfig, 
   AuditLog, 
   NotificationItem, 
@@ -26,14 +27,14 @@ import {
   PopupNotice,
   PopupNoticeAcknowledgement,
   SubAdminPermissionKey,
-  SubAdminPermissions
+  SubAdminPermissions,
+  RecycleBinItem
 } from './types';
 import { 
   initialNotifications, 
   initialFooterConfig,
   initialBanners,
   initialPaymentChannels,
-  initialStaffAccounts,
   initialQuickHisabOwners,
   initialAppUsers
 } from './data/initialData';
@@ -173,17 +174,33 @@ import {
   isStaffSessionActive,
   normalizePhoneNumber
 } from './utils/permissions';
-import { saveStoredUser } from './utils/userStorage';
+import { saveStoredUser, getStoredUsers } from './utils/userStorage';
 import {
   sanitizeStaffForFirestore,
   broadcastStaffAccounts,
+  broadcastStaffLinks,
   findMatchedStaffForUser,
   isStaffOrAdminUser,
+  readCachedStaffLinks,
+  syncAccountProfileEverywhere,
   syncMainLoginStaffSession,
   syncStaffPinEverywhere,
   syncUsersCollectionToNonStaffRefs,
-  reconcileSubAdminsOutOfStaffDirectory
+  reconcileSubAdminsOutOfStaffDirectory,
+  getDeletedStaffIds,
+  mergeRemoteDeletedStaffIds,
+  recordDeletedStaffIds,
+  unmarkDeletedStaffId
 } from './utils/staffSync';
+import {
+  archiveToRecycleBin,
+  broadcastRecycleBin,
+  emptyRecycleBinItemsFromCloud,
+  readCachedRecycleBin,
+  removeRecycleBinItemFromCloud,
+  restoreRecycleBinItem,
+  sanitizeTransactionForFirestore
+} from './utils/recycleBin';
 import { isActualStaffAccount } from './utils/ownerDueSync';
 import type { UpdateCheckResult } from './utils/appVersion';
 
@@ -425,24 +442,26 @@ export default function App() {
     return initialPaymentChannels;
   });
 
-  // Staff Collection & Company Dues State
+  // Staff Collection & Company Dues State (Loaded strictly from Database/Cache, never fall back to demo data)
   const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>(() => {
-    const saved = safeStorage.getItem('protyasha_staff');
-    if (saved) {
-      try {
+    try {
+      const saved = safeStorage.getItem('protyasha_staff');
+      if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-        return initialStaffAccounts;
-      } catch {
-        return initialStaffAccounts;
+        if (Array.isArray(parsed)) {
+          const deleted = getDeletedStaffIds();
+          return parsed.filter((s) => s && s.id && !deleted.has(String(s.id)));
+        }
       }
-    }
-    return initialStaffAccounts;
+    } catch {}
+    return [];
   });
   const [nonStaffUsersVersion, setNonStaffUsersVersion] = useState(0);
   const staffAccountsRef = useRef<StaffAccount[]>(staffAccounts);
   staffAccountsRef.current = staffAccounts;
   const cloudUsersRef = useRef<Array<{ id?: string; phone?: string; role?: string }>>([]);
+  const [loginUsers, setLoginUsers] = useState<AppUser[]>(() => getStoredUsers());
+  const [staffLinks, setStaffLinks] = useState<Record<string, string>>(() => readCachedStaffLinks());
 
   // Quick Hisab Owners State (Admin controllable, synced across devices)
   const [quickHisabOwners, setQuickHisabOwners] = useState<QuickHisabOwner[]>(() => {
@@ -469,6 +488,9 @@ export default function App() {
     } catch {}
     return [];
   });
+
+  // Unified Recycle Bin Items (all modules + synced via Firestore 'recycle_bin')
+  const [recycleBinItems, setRecycleBinItems] = useState<RecycleBinItem[]>(() => readCachedRecycleBin());
 
   // Helper to sanitize banners (removed: cleaning logic was causing unintended data loss)
   const sanitizeBanners = (list: BannerAd[]): BannerAd[] => {
@@ -514,6 +536,8 @@ export default function App() {
     } catch {}
     return [];
   });
+  const attendanceRecordsRef = useRef<StaffAttendanceRecord[]>(attendanceRecords);
+  attendanceRecordsRef.current = attendanceRecords;
 
   // In-App Admin Popup Notices & User Consent Acknowledgements
   const [popupNotices, setPopupNotices] = useState<PopupNotice[]>(() => {
@@ -658,7 +682,7 @@ export default function App() {
                   if (!prev || prev.id !== uid) return prev;
                   const nextName = data.name || prev.name;
                   const nextPhone = data.phone || prev.phone;
-                  const nextAvatar = remoteAvatar || prev.avatarUrl;
+                  const nextAvatar = data.avatarUrl !== undefined ? remoteAvatar : prev.avatarUrl;
                   const nextGmail = data.gmail !== undefined ? (data.gmail || undefined) : prev.gmail;
                   const nextBound = Array.isArray(data.boundMethods) ? data.boundMethods : prev.boundMethods;
                   const nextRole = data.role || prev.role;
@@ -768,65 +792,178 @@ export default function App() {
     };
   }, [user?.id, user?.phone, user?.role, lang]);
 
-  // Real-time synchronization with Cloud Firestore for Staff Accounts & Non-Staff User Role Cross-Check
+  // Real-time synchronization with Cloud Firestore for Staff Accounts, Links & Non-Staff User Role Cross-Check
   useEffect(() => {
     if (!user) return;
     let active = true;
     let unsubscribeStaff: (() => void) | null = null;
     let unsubscribeUsers: (() => void) | null = null;
+    let unsubscribeStaffMeta: (() => void) | null = null;
+    let unsubscribeStaffLinks: (() => void) | null = null;
+    let cloudStaffSynced = false;
+    let latestCloudStaff: StaffAccount[] = [];
 
     const handleNonStaffUpdated = () => {
       setNonStaffUsersVersion((v) => v + 1);
     };
+    const handleStaffLinksEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, string>>).detail;
+      if (detail && typeof detail === 'object') {
+        setStaffLinks(detail);
+      }
+    };
+    const handleStaffProfileSyncedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<any>).detail;
+      if (!detail) return;
+      if (Array.isArray(detail.updatedStaffList)) {
+        setStaffAccounts(detail.updatedStaffList);
+      }
+      if (Array.isArray(detail.updatedAttendanceRecords) && detail.updatedAttendanceRecords.length > 0) {
+        setAttendanceRecords(detail.updatedAttendanceRecords);
+        try {
+          safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(detail.updatedAttendanceRecords));
+        } catch {}
+      }
+      setUser((prev) => {
+        if (!prev) return prev;
+        const currLinks = readCachedStaffLinks();
+        const linkedStaffId = prev.id ? currLinks[prev.id] : undefined;
+        const matchesUser =
+          (detail.userId && prev.id === detail.userId) ||
+          (Array.isArray(detail.staffIds) &&
+            ((prev.id && detail.staffIds.includes(prev.id)) ||
+              (linkedStaffId && detail.staffIds.includes(linkedStaffId))));
+        if (!matchesUser) return prev;
+        const nextSession: UserSession = {
+          ...prev,
+          name: detail.name || prev.name,
+          phone: detail.phone || prev.phone,
+          avatarUrl: detail.explicitAvatar ? (detail.avatarUrl || '') : (detail.avatarUrl || prev.avatarUrl)
+        };
+        try {
+          safeStorage.setItem('protyasha_user', JSON.stringify(nextSession));
+        } catch {}
+        return nextSession;
+      });
+    };
+
     window.addEventListener('non-staff-users-updated', handleNonStaffUpdated);
+    window.addEventListener('staff-links-updated', handleStaffLinksEvent);
+    window.addEventListener('staff-profile-synced', handleStaffProfileSyncedEvent);
 
     const timer = setTimeout(() => {
       Promise.all([loadFirebase(), loadFirestore()])
         .then(([{ db, staffDb, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
           if (!active) return;
 
+          unsubscribeStaffMeta = onSnapshot(
+            doc(db, 'settings', 'staff_meta'),
+            (metaSnap) => {
+              if (!metaSnap.exists()) return;
+              const remoteDeleted = metaSnap.data()?.deletedIds;
+              if (Array.isArray(remoteDeleted) && remoteDeleted.length > 0) {
+                const deleted = mergeRemoteDeletedStaffIds(remoteDeleted);
+                setStaffAccounts((prev) => {
+                  const next = prev.filter((s) => s && s.id && !deleted.has(String(s.id)));
+                  if (next.length !== prev.length) {
+                    broadcastStaffAccounts(next);
+                    return next;
+                  }
+                  return prev;
+                });
+              }
+            },
+            () => {}
+          );
+
+          unsubscribeStaffLinks = onSnapshot(
+            doc(db, 'settings', 'staff_attendance_links'),
+            (linksSnap) => {
+              if (!linksSnap.exists()) return;
+              const remoteLinks = linksSnap.data()?.links;
+              if (remoteLinks && typeof remoteLinks === 'object') {
+                const cleaned = broadcastStaffLinks(remoteLinks as Record<string, string>);
+                setStaffLinks(cleaned);
+              }
+            },
+            () => {}
+          );
+
           unsubscribeUsers = onSnapshot(
             collection(db, 'users'),
             (snap) => {
-              const usersList: Array<{ id?: string; phone?: string; role?: string }> = [];
+              const usersList: AppUser[] = [];
               snap.forEach((dSnap) => {
-                const u = dSnap.data() as { id?: string; phone?: string; role?: string };
+                const u = dSnap.data() as Partial<AppUser>;
                 if (u) {
                   usersList.push({
                     id: String(u.id || dSnap.id),
+                    name: u.name || 'সদস্য',
                     phone: u.phone || '',
-                    role: u.role || ''
+                    gmail: u.gmail,
+                    avatarUrl: u.avatarUrl || '',
+                    pin: u.pin || '',
+                    role: (u.role || 'user') as AppUser['role'],
+                    permissions: u.permissions,
+                    createdAt: u.createdAt || new Date().toISOString(),
+                    updatedAt: u.updatedAt,
+                    status: (u.status || 'active') as AppUser['status'],
+                    boundMethods: u.boundMethods,
+                    recordedBy: u.recordedBy
                   });
                 }
               });
               cloudUsersRef.current = usersList;
+              if (usersList.length > 0) {
+                setLoginUsers(usersList);
+                try {
+                  safeStorage.setItem('protyasha_app_users', JSON.stringify(usersList));
+                } catch {}
+              }
               syncUsersCollectionToNonStaffRefs(usersList);
               setNonStaffUsersVersion((v) => v + 1);
-              if (staffAccountsRef.current.length > 0) {
-                void reconcileSubAdminsOutOfStaffDirectory(usersList, staffAccountsRef.current);
+              if (cloudStaffSynced && latestCloudStaff.length > 0) {
+                void reconcileSubAdminsOutOfStaffDirectory(usersList, latestCloudStaff);
               }
             },
             () => {}
           );
 
           unsubscribeStaff = onSnapshot(collection(staffDb, 'staff'), async (snapshot) => {
+            const deleted = getDeletedStaffIds();
             if (snapshot.empty) {
               try {
                 const metaSnap = await getDoc(doc(db, 'settings', 'staff_meta'));
-                if (metaSnap.exists() && metaSnap.data()?.initialized) {
+                if (!snapshot.metadata.fromCache || (metaSnap.exists() && metaSnap.data()?.initialized)) {
+                  cloudStaffSynced = true;
+                  latestCloudStaff = [];
                   setStaffAccounts([]);
                   broadcastStaffAccounts([]);
                 }
-              } catch {}
+              } catch {
+                if (!snapshot.metadata.fromCache) {
+                  cloudStaffSynced = true;
+                  latestCloudStaff = [];
+                  setStaffAccounts([]);
+                  broadcastStaffAccounts([]);
+                }
+              }
               return;
             }
             const cloudStaff: StaffAccount[] = [];
             snapshot.forEach(docSnap => {
               const data = docSnap.data() as StaffAccount;
-              if (data && (data.id || docSnap.id) && data.name) {
+              const sid = String(data?.id || docSnap.id);
+              if (data && sid && data.name) {
+                if (deleted.has(sid)) {
+                  if (user?.role === 'admin') {
+                    cloudDelete(['staff', sid], true).catch(() => {});
+                  }
+                  return;
+                }
                 cloudStaff.push({
                   ...data,
-                  id: String(data.id || docSnap.id),
+                  id: sid,
                   phone: data.phone || '',
                   role: data.role || 'লাইন টেকনিশিয়ান',
                   isActive: data.isActive !== false,
@@ -834,9 +971,11 @@ export default function App() {
                 });
               }
             });
+            cloudStaffSynced = true;
+            latestCloudStaff = cloudStaff;
             setStaffAccounts(cloudStaff);
             broadcastStaffAccounts(cloudStaff);
-            if (cloudUsersRef.current.length > 0) {
+            if (cloudUsersRef.current.length > 0 && cloudStaff.length > 0) {
               void reconcileSubAdminsOutOfStaffDirectory(cloudUsersRef.current, cloudStaff);
             }
           }, (err) => {
@@ -851,8 +990,12 @@ export default function App() {
       active = false;
       clearTimeout(timer);
       window.removeEventListener('non-staff-users-updated', handleNonStaffUpdated);
+      window.removeEventListener('staff-links-updated', handleStaffLinksEvent);
+      window.removeEventListener('staff-profile-synced', handleStaffProfileSyncedEvent);
       if (unsubscribeStaff) unsubscribeStaff();
       if (unsubscribeUsers) unsubscribeUsers();
+      if (unsubscribeStaffMeta) unsubscribeStaffMeta();
+      if (unsubscribeStaffLinks) unsubscribeStaffLinks();
     };
   }, [Boolean(user)]);
 
@@ -1112,6 +1255,60 @@ export default function App() {
       if (unsubPopupNotices) unsubPopupNotices();
     };
   }, [Boolean(user)]);
+
+  // Real-time synchronization for Admin Recycle Bin ('recycle_bin' collection + custom event bridge)
+  useEffect(() => {
+    const handleLocalBinChange = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail)) {
+        setRecycleBinItems(detail);
+      }
+    };
+    window.addEventListener('recycle-bin-changed', handleLocalBinChange);
+
+    if (!user || (user.role !== 'admin' && user.role !== 'sub-admin')) {
+      return () => {
+        window.removeEventListener('recycle-bin-changed', handleLocalBinChange);
+      };
+    }
+
+    let active = true;
+    let unsubBin: (() => void) | null = null;
+    const timer = setTimeout(() => {
+      Promise.all([loadFirebase(), loadFirestore()])
+        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+          if (!active) return;
+          unsubBin = onSnapshot(
+            collection(db, 'recycle_bin'),
+            (snapshot) => {
+              const list: RecycleBinItem[] = [];
+              snapshot.forEach((dSnap) => {
+                const item = dSnap.data() as RecycleBinItem;
+                if (item && item.entityType && item.payload) {
+                  list.push({ ...item, id: String(item.id || dSnap.id) });
+                }
+              });
+              list.sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+              setRecycleBinItems(list);
+              try {
+                safeStorage.setItem('protyasha_recycle_bin', JSON.stringify(list));
+              } catch {}
+            },
+            (err) => {
+              handleFirestoreError(err, OperationType.LIST, 'recycle_bin');
+            }
+          );
+        })
+        .catch(() => {});
+    }, 950);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener('recycle-bin-changed', handleLocalBinChange);
+      if (unsubBin) unsubBin();
+    };
+  }, [Boolean(user), user?.role]);
 
   // Reload per-user local popup acknowledgements & verify unacknowledged ones against Firestore cross-device
   useEffect(() => {
@@ -1382,7 +1579,7 @@ export default function App() {
                   )
                 );
               }
-              await safeSetDoc(metaRef, { initialized: true, updatedAt: nowIso }).catch(() => {});
+              await safeSetDoc(metaRef, { initialized: true, updatedAt: nowIso }, { merge: true }).catch(() => {});
               return true;
             } catch (e) {
               console.warn(`Seed check notice for ${colName}:`, e);
@@ -1404,11 +1601,7 @@ export default function App() {
               order: idx + 1,
               updatedAt: nowIso
             })),
-            ensureCollectionSeeded('staff_meta', 'staff', staffDb, initialStaffAccounts, (stf) => ({
-              ...stf,
-              id: String(stf.id),
-              phone: stf.phone || ''
-            })),
+            ensureCollectionSeeded('staff_meta', 'staff', staffDb, [], (stf) => stf),
             ensureCollectionSeeded('owners_meta', 'quick_hisab_owners', db, initialQuickHisabOwners, (owner) => ({
               ...owner,
               id: String(owner.id)
@@ -1452,7 +1645,8 @@ export default function App() {
         adminSnap,
         auditSnap,
         ticketsSnap,
-        attendanceSnap
+        attendanceSnap,
+        binSnap
       ] = await Promise.all([
         getDocs(collection(db, 'transactions')),
         getDocs(collection(staffDb, 'staff')),
@@ -1465,7 +1659,8 @@ export default function App() {
         getDoc(doc(db, 'settings', 'admin_profile')),
         getDoc(doc(db, 'settings', 'audit_logs')),
         getDocs(collection(db, 'support_tickets')),
-        getDocs(collection(db, 'staff_attendance'))
+        getDocs(collection(db, 'staff_attendance')),
+        getDocs(collection(db, 'recycle_bin')).catch(() => null)
       ]);
 
       const mainTxs: Transaction[] = [];
@@ -1477,14 +1672,17 @@ export default function App() {
       });
       setTransactions(mainTxs);
 
-      if (!staffSnap.empty) {
-        const rows: StaffAccount[] = [];
-        staffSnap.forEach(d => {
-          const item = d.data() as StaffAccount;
-          if (item && item.name) rows.push({ ...item, id: item.id || d.id });
-        });
-        setStaffAccounts(rows);
-      }
+      const deletedStaffIds = getDeletedStaffIds();
+      const rows: StaffAccount[] = [];
+      staffSnap.forEach(d => {
+        const item = d.data() as StaffAccount;
+        const sid = String(item?.id || d.id);
+        if (item && item.name && !deletedStaffIds.has(sid)) {
+          rows.push({ ...item, id: sid });
+        }
+      });
+      setStaffAccounts(rows);
+      broadcastStaffAccounts(rows);
 
       if (!channelSnap.empty) {
         const rows: (PaymentChannel & { order?: number })[] = [];
@@ -1563,6 +1761,18 @@ export default function App() {
       if (auditSnap.exists() && Array.isArray(auditSnap.data()?.logs)) {
         setAuditLogs(auditSnap.data().logs);
       }
+      if (binSnap) {
+        const binRows: RecycleBinItem[] = [];
+        binSnap.forEach((d) => {
+          const item = d.data() as RecycleBinItem;
+          if (item && item.entityType && item.payload) {
+            binRows.push({ ...item, id: String(item.id || d.id) });
+          }
+        });
+        binRows.sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+        setRecycleBinItems(binRows);
+        broadcastRecycleBin(binRows);
+      }
     } catch {}
   }, []);
 
@@ -1616,6 +1826,8 @@ export default function App() {
 
     try {
       const nowIso = new Date().toISOString();
+      const prevPhone = user.phone || '';
+      const prevName = user.name || '';
       const targetId = user.id || (user.role === 'admin' ? 'admin-master' : 'usr_' + Date.now());
       const resolvedAvatar =
         updatedData.avatarUrl !== undefined
@@ -1628,7 +1840,7 @@ export default function App() {
         name: updatedData.name,
         phone: updatedData.phone,
         ...(updatedData.pin ? { pin: updatedData.pin } : {}),
-        ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+        ...(updatedData.avatarUrl !== undefined || cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
         ...(user.role === 'sub-admin' && user.permissions ? { permissions: user.permissions } : {}),
         role: user.role,
         status: 'active' as const,
@@ -1638,7 +1850,7 @@ export default function App() {
       await cloudSet(['users', targetId], userData, { merge: true });
 
       if (user.role === 'staff' && updatedData.pin) {
-        const matchedStaff = findMatchedStaffForUser(user, staffAccounts);
+        const matchedStaff = findMatchedStaffForUser(user, staffAccounts, staffLinks);
         await syncStaffPinEverywhere({
           staffId: matchedStaff?.id || targetId,
           phone: updatedData.phone || user.phone || '',
@@ -1662,6 +1874,48 @@ export default function App() {
 
       saveStoredUser(userData as any);
 
+      // Bidirectional sync across staff directory, staff_attendance, linked user docs & Ay-Byay payroll
+      if (user.role === 'staff' || user.role === 'sub-admin') {
+        const matchedStaff = findMatchedStaffForUser(user, staffAccountsRef.current, staffLinks);
+        const syncRes = await syncAccountProfileEverywhere({
+          userId: targetId,
+          staffId: matchedStaff?.id || staffLinks[targetId] || targetId,
+          prevPhone,
+          prevName,
+          name: updatedData.name,
+          phone: updatedData.phone,
+          avatarUrl: cleanAvatar,
+          explicitAvatar: updatedData.avatarUrl !== undefined,
+          pin: updatedData.pin,
+          role: user.role,
+          attendanceRecords: attendanceRecordsRef.current,
+          staffAccounts: staffAccountsRef.current
+        }).catch(() => null);
+        if (syncRes) {
+          setStaffAccounts(syncRes.updatedStaffList);
+          setAttendanceRecords(syncRes.updatedAttendanceRecords);
+          try {
+            safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(syncRes.updatedAttendanceRecords));
+          } catch {}
+        }
+      }
+
+      // Reflect immediately in loginUsers state
+      setLoginUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetId
+            ? {
+                ...u,
+                name: updatedData.name,
+                phone: updatedData.phone,
+                ...(updatedData.avatarUrl !== undefined ? { avatarUrl: cleanAvatar } : cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+                ...(updatedData.pin ? { pin: updatedData.pin } : {}),
+                updatedAt: nowIso
+              }
+            : u
+        )
+      );
+
       // If phone number changed, transfer single-device lock to the new phone number
       if (updatedData.phone && updatedData.phone !== user.phone) {
         const { releaseDeviceSession, claimDeviceSession } = await loadDeviceSession();
@@ -1680,7 +1934,7 @@ export default function App() {
         id: targetId,
         name: updatedData.name,
         phone: updatedData.phone,
-        avatarUrl: cleanAvatar || user.avatarUrl,
+        avatarUrl: updatedData.avatarUrl !== undefined ? cleanAvatar : (cleanAvatar || user.avatarUrl),
         ...(user.role === 'sub-admin' && user.permissions ? { permissions: user.permissions } : {})
       };
       setUser(updatedSession);
@@ -1700,6 +1954,9 @@ export default function App() {
             savePersistentImage(`avatar_user_${targetId}`, cleanAvatar);
           }
         }
+      } else if (updatedData.avatarUrl === '' && user.role !== 'admin') {
+        deletePersistentImage(`avatar_user_${targetId}`).catch(() => {});
+        safeStorage.removeItem(`protyasha_img_avatar_user_${targetId}`);
       }
 
       logAction('Updated Profile', 'প্রোফাইল ও পাসওয়ার্ড পরিবর্তন', `${updatedData.name} (${updatedData.phone})`);
@@ -2111,9 +2368,11 @@ export default function App() {
   useEffect(() => {
     const handleStaffChanged = (event: any) => {
       if (event.detail && Array.isArray(event.detail)) {
-        setStaffAccounts(event.detail);
+        const deleted = getDeletedStaffIds();
+        const filtered = event.detail.filter((s: StaffAccount) => s && s.id && !deleted.has(String(s.id)));
+        setStaffAccounts(filtered);
         try {
-          safeStorage.setItem('protyasha_staff', JSON.stringify(event.detail));
+          safeStorage.setItem('protyasha_staff', JSON.stringify(filtered));
         } catch {}
       }
     };
@@ -2901,6 +3160,18 @@ export default function App() {
     return transactions;
   }, [transactions]);
 
+  const recycleBinCount = useMemo(() => {
+    const softDeletedIds = new Set(
+      transactions
+        .filter((t) => t && (t.isDeleted === true || (t as any).isDeleted === 'true'))
+        .map((t) => String(t.id))
+    );
+    const extraBinCount = recycleBinItems.filter(
+      (i) => !(i.entityType === 'transaction' && softDeletedIds.has(String(i.originalId)))
+    ).length;
+    return softDeletedIds.size + extraBinCount;
+  }, [transactions, recycleBinItems]);
+
   const userDistrictSlug = (currentDistrict?.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '');
   const userDistrictUnderscoreSlug = (currentDistrict?.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
 
@@ -3138,9 +3409,21 @@ export default function App() {
 
   const handleDeleteNotification = (id: string) => {
     sounds.playTap();
+    const target = notifications.find(n => n.id === id);
+    if (target) {
+      void archiveToRecycleBin({
+        entityType: 'notification',
+        originalId: target.id,
+        title: target.titleBn || target.titleEn || 'নোটিফিকেশন',
+        subtitle: (target.bodyBn || target.bodyEn || '').slice(0, 140),
+        deletedByUser: user,
+        created: Date.now(),
+        payload: target as unknown as Record<string, any>
+      });
+    }
     const updatedNotifications = notifications.filter(n => n.id !== id);
     setNotifications(updatedNotifications);
-    logAction('Deleted Notification', 'নোটিফিকেশন মুছে ফেলা হয়েছে', `ID: ${id}`);
+    logAction('Deleted Notification', 'নোটিফিকেশন রিসাইকেল বিনে পাঠানো হয়েছে', `ID: ${id}`);
     saveNotificationsToCloud(updatedNotifications);
   };
 
@@ -3268,7 +3551,10 @@ export default function App() {
       setDeleteTrx(null);
       return;
     }
-    const softDeletedTrx: Transaction = { ...deleteTrx, isDeleted: true };
+    const softDeletedTrx = sanitizeTransactionForFirestore(
+      { ...deleteTrx, isDeleted: true },
+      { isDeleted: true, source: 'main' }
+    );
     const updatedTransactions = transactions.map(t => (t.id === deleteTrx.id ? softDeletedTrx : t));
     setTransactions(updatedTransactions);
     try {
@@ -3278,9 +3564,17 @@ export default function App() {
       setSelectedTransaction(null);
     }
     logAction('Deleted Transaction', 'লেনদেন রিসাইকেল বিনে পাঠানো হয়েছে', `${deleteTrx.person} - #${deleteTrx.trxId}`);
+    showAppToast(
+      lang === 'bn' ? 'রিসাইকেল বিনে পাঠানো হয়েছে' : 'Moved to Recycle Bin',
+      deleteTrx.person,
+      'emerald',
+      3000
+    );
 
-    // Write complete validated document with isDeleted: true to Cloud Firestore
-    cloudSet(['transactions', deleteTrx.id], softDeletedTrx).catch(() => {});
+    // Write validated complete document with isDeleted: true to Cloud Firestore
+    cloudSet(['transactions', deleteTrx.id], softDeletedTrx).catch((err) => {
+      void reportCloudError(err, CloudOperationType.WRITE, `transactions/${deleteTrx.id}`);
+    });
     setDeleteTrx(null);
   };
 
@@ -3304,7 +3598,7 @@ export default function App() {
     pushHistoryStep();
   };
 
-  const handleRestore = (id: string) => {
+  const handleRestore = async (id: string) => {
     const targetTrx = transactions.find(t => t.id === id);
     if (!targetTrx || !canModifyTransaction(targetTrx, user).allowed) {
       sounds.playTap();
@@ -3318,10 +3612,25 @@ export default function App() {
       return;
     }
     sounds.playSuccess();
-    const updatedTransactions = transactions.map(t => (t.id === id ? { ...t, isDeleted: false } : t));
+    const restoredTrx = sanitizeTransactionForFirestore(
+      { ...targetTrx, isDeleted: false },
+      { isDeleted: false, source: 'main' }
+    );
+    const updatedTransactions = transactions.map(t => (t.id === id ? restoredTrx : t));
     setTransactions(updatedTransactions);
-    cloudSet(['transactions', id], { ...targetTrx, isDeleted: false }).catch(() => {});
-    logAction('Restored Transaction', 'লেনদেন পুনরুদ্ধার', `ID: ${id}`);
+    try {
+      safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
+    } catch {}
+    await cloudSet(['transactions', id], restoredTrx).catch((err) => {
+      void reportCloudError(err, CloudOperationType.WRITE, `transactions/${id}`);
+    });
+    logAction('Restored Transaction', 'লেনদেন পুনরুদ্ধার', `${targetTrx.person} (#${targetTrx.trxId})`);
+    showAppToast(
+      lang === 'bn' ? 'লেনদেন সফলভাবে রিস্টোর হয়েছে' : 'Transaction Restored',
+      targetTrx.person,
+      'emerald',
+      3000
+    );
   };
 
   const handlePermanentDelete = async (id: string) => {
@@ -3338,42 +3647,135 @@ export default function App() {
       return;
     }
     sounds.playTap();
-    const ok = await showConfirm(
-      lang === 'bn' ? 'এই লেনদেনটি স্থায়ীভাবে মুছে ফেলতে চান?' : 'Delete permanently?',
-      {
-        title: lang === 'bn' ? 'স্থায়ীভাবে মুছুন' : 'Permanent Delete',
-        confirmLabel: lang === 'bn' ? 'মুছে ফেলুন' : 'Delete',
-        cancelLabel: lang === 'bn' ? 'বাতিল' : 'Cancel',
-        destructive: true
-      }
-    );
-    if (ok) {
-      const updatedTransactions = transactions.filter(t => t.id !== id);
-      setTransactions(updatedTransactions);
-      try {
-        safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
-      } catch {}
-      cloudDelete(['transactions', id]).catch(() => {});
-      if (selectedTransaction?.id === id) {
-        setSelectedTransaction(null);
-      }
-      logAction('Permanent Delete', 'স্থায়ীভাবে মুছে ফেলা', `ID: ${id}`);
-    }
-  };
-
-  const handleEmptyTrash = () => {
-    if (user?.role !== 'admin') return;
-    sounds.playTap();
-    const deletedItems = transactions.filter(t => t.isDeleted);
-    const updatedTransactions = transactions.filter(t => !t.isDeleted);
+    const updatedTransactions = transactions.filter(t => t.id !== id);
     setTransactions(updatedTransactions);
     try {
       safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
     } catch {}
-    deletedItems.forEach(t => {
-      cloudDelete(['transactions', t.id]).catch(() => {});
+    await cloudDelete(['transactions', id]).catch((err) => {
+      void reportCloudError(err, CloudOperationType.DELETE, `transactions/${id}`);
     });
+    if (selectedTransaction?.id === id) {
+      setSelectedTransaction(null);
+    }
+    logAction('Permanent Delete', 'স্থায়ীভাবে মুছে ফেলা', `${targetTrx.person} (ID: ${id})`);
+    showAppToast(
+      lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
+      targetTrx.person,
+      'amber',
+      2500
+    );
+  };
+
+  const handleRestoreBinItem = async (item: RecycleBinItem) => {
+    try {
+      await restoreRecycleBinItem(item, {
+        onMainTransactionRestored: (trx) => {
+          setTransactions(prev => {
+            const exists = prev.some(t => t.id === trx.id);
+            return exists ? prev.map(t => (t.id === trx.id ? trx : t)) : [trx, ...prev];
+          });
+        },
+        onStaffAccountsUpdated: (list) => {
+          setStaffAccounts(list);
+        },
+        onSupportTicketRestored: (ticket) => {
+          setSupportTickets(prev => {
+            const exists = prev.some(t => t.id === ticket.id);
+            return exists ? prev.map(t => (t.id === ticket.id ? ticket : t)) : [ticket, ...prev];
+          });
+        },
+        onAttendanceRestored: (rec) => {
+          setAttendanceRecords(prev => {
+            const exists = prev.some(r => r.id === rec.id);
+            return exists ? prev.map(r => (r.id === rec.id ? rec : r)) : [rec, ...prev];
+          });
+        },
+        onOwnerRestored: (owner) => {
+          setQuickHisabOwners(prev => {
+            const exists = prev.some(o => String(o.id) === String(owner.id));
+            return exists ? prev.map(o => (String(o.id) === String(owner.id) ? owner : o)) : [...prev, owner];
+          });
+        },
+        onBannerRestored: (banner) => {
+          setBanners(prev => {
+            const exists = prev.some(b => String(b.id) === String(banner.id));
+            return exists ? prev.map(b => (String(b.id) === String(banner.id) ? banner : b)) : [...prev, banner];
+          });
+        },
+        onChannelRestored: (channel) => {
+          setChannels(prev => {
+            const exists = prev.some(c => String(c.id) === String(channel.id));
+            return exists ? prev.map(c => (String(c.id) === String(channel.id) ? channel : c)) : [...prev, channel];
+          });
+        },
+        onPopupNoticeRestored: (notice) => {
+          setPopupNotices(prev => {
+            const exists = prev.some(n => n.id === notice.id);
+            return exists ? prev.map(n => (n.id === notice.id ? notice : n)) : [notice, ...prev];
+          });
+        },
+        onNotificationRestored: (notif) => {
+          setNotifications(prev => (prev.some(n => n.id === notif.id) ? prev : [notif, ...prev]));
+        }
+      });
+      setRecycleBinItems(prev => prev.filter(i => i.id !== item.id));
+      sounds.playSuccess();
+      logAction('Restored From Recycle Bin', 'রিসাইকেল বিন থেকে রিস্টোর', `${item.title} (${item.entityType})`);
+      showAppToast(
+        lang === 'bn' ? 'সফলভাবে রিস্টোর হয়েছে' : 'Restored Successfully',
+        item.title,
+        'emerald',
+        3200
+      );
+    } catch (err) {
+      console.error('Failed to restore recycle bin item:', err);
+      showAppToast(
+        lang === 'bn' ? 'রিস্টোর ব্যর্থ হয়েছে' : 'Restore Failed',
+        lang === 'bn' ? 'দয়া করে আবার চেষ্টা করুন।' : 'Please try again.',
+        'amber',
+        3500
+      );
+    }
+  };
+
+  const handlePermanentDeleteBinItem = async (item: RecycleBinItem) => {
+    await removeRecycleBinItemFromCloud(item.id);
+    setRecycleBinItems(prev => prev.filter(i => i.id !== item.id));
+    logAction('Permanent Delete From Bin', 'রিসাইকেল বিন থেকে স্থায়ী ডিলিট', `${item.title} (${item.entityType})`);
+    showAppToast(
+      lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
+      item.title,
+      'amber',
+      2500
+    );
+  };
+
+  const handleEmptyTrash = async () => {
+    if (user?.role !== 'admin') return;
+    sounds.playTap();
+    const deletedItems = transactions.filter(t => t.isDeleted || (t as any).isDeleted === 'true');
+    const updatedTransactions = transactions.filter(t => !t.isDeleted && (t as any).isDeleted !== 'true');
+    setTransactions(updatedTransactions);
+    try {
+      safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
+    } catch {}
+    await Promise.all([
+      ...deletedItems.map(t =>
+        cloudDelete(['transactions', t.id]).catch((err) => {
+          void reportCloudError(err, CloudOperationType.DELETE, `transactions/${t.id}`);
+        })
+      ),
+      emptyRecycleBinItemsFromCloud(recycleBinItems)
+    ]);
+    setRecycleBinItems([]);
     logAction('Emptied Trash', 'রিসাইকেল বিন সম্পূর্ণ খালি', 'All trash cleared');
+    showAppToast(
+      lang === 'bn' ? 'রিসাইকেল বিন খালি করা হয়েছে' : 'Recycle Bin Emptied',
+      undefined,
+      'emerald',
+      3000
+    );
   };
 
   const handleLoginSuccess = (loggedInUser: UserSession) => {
@@ -3538,6 +3940,19 @@ export default function App() {
       cloudSet(['quick_hisab_owners', String(o.id)], o).catch(() => {});
     });
     removedIds.forEach(id => {
+      const removedOwner = quickHisabOwners.find(o => String(o.id) === id);
+      if (removedOwner) {
+        void archiveToRecycleBin({
+          entityType: 'owner',
+          originalId: String(removedOwner.id),
+          title: removedOwner.name,
+          subtitle: `${removedOwner.shareUnits} শেয়ার${removedOwner.phone ? ` • ${removedOwner.phone}` : ''}`,
+          deletedByUser: user,
+          recordedBy: removedOwner.recordedBy,
+          created: removedOwner.createdAt ? Date.parse(removedOwner.createdAt) : Date.now(),
+          payload: removedOwner as unknown as Record<string, any>
+        });
+      }
       cloudDelete(['quick_hisab_owners', id]).catch(() => {});
     });
     cloudSet(['settings', 'owners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
@@ -3572,6 +3987,18 @@ export default function App() {
       cloudSet(['banners', b.id], b).catch((e) => console.error('Firestore banner update error:', b.id, e));
     });
     removedIds.forEach(id => {
+      const removedBanner = banners.find(b => String(b.id) === id);
+      if (removedBanner) {
+        void archiveToRecycleBin({
+          entityType: 'banner',
+          originalId: String(removedBanner.id),
+          title: removedBanner.titleBn || removedBanner.titleEn || 'বিজ্ঞাপন ব্যানার',
+          subtitle: removedBanner.badgeBn || removedBanner.subtitleBn || '',
+          deletedByUser: user,
+          created: Date.now(),
+          payload: removedBanner as unknown as Record<string, any>
+        });
+      }
       cloudDelete(['banners', id]).catch(() => {});
     });
     cloudSet(['settings', 'banners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
@@ -3581,6 +4008,18 @@ export default function App() {
 
   const handleDeleteBanner = (bannerId: string) => {
     const targetId = String(bannerId);
+    const targetBanner = banners.find(b => String(b.id) === targetId);
+    if (targetBanner) {
+      void archiveToRecycleBin({
+        entityType: 'banner',
+        originalId: targetId,
+        title: targetBanner.titleBn || targetBanner.titleEn || 'বিজ্ঞাপন ব্যানার',
+        subtitle: targetBanner.badgeBn || targetBanner.subtitleBn || '',
+        deletedByUser: user,
+        created: Date.now(),
+        payload: targetBanner as unknown as Record<string, any>
+      });
+    }
     const updated = banners.filter(b => String(b.id) !== targetId);
     const nowIso = new Date().toISOString();
     setBanners(updated);
@@ -3591,12 +4030,13 @@ export default function App() {
     cloudDelete(['banners', targetId]).catch(() => {});
     cloudSet(['settings', 'banners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
 
-    logAction('Deleted Banner', 'বিজ্ঞাপন ব্যানার মুছে ফেলা হয়েছে', `ব্যানার আইডি: ${bannerId}`);
+    logAction('Deleted Banner', 'বিজ্ঞাপন ব্যানার রিসাইকেল বিনে পাঠানো হয়েছে', `ব্যানার আইডি: ${bannerId}`);
   };
 
   const handleSaveStaffAccounts = (updated: StaffAccount[]) => {
     const actor = getActorStamp(user);
-    const prevMap = new Map(staffAccounts.map(s => [String(s.id), s]));
+    const currentList = staffAccountsRef.current;
+    const prevMap = new Map(currentList.map(s => [String(s.id), s]));
 
     if (user?.role !== 'admin') {
       if (user?.role !== 'sub-admin' || !hasSubAdminPermission(user, 'staffManager')) {
@@ -3608,7 +4048,7 @@ export default function App() {
         return;
       }
       const nextMap = new Map(updated.map(s => [String(s.id), s]));
-      for (const prevStaff of staffAccounts) {
+      for (const prevStaff of currentList) {
         const sid = String(prevStaff.id);
         const nextStaff = nextMap.get(sid);
         if (!nextStaff) {
@@ -3690,18 +4130,24 @@ export default function App() {
           created: prevTx?.created || tx.created || Date.now()
         };
       });
-      return sanitizeStaffForFirestore({
+      const sanitized = sanitizeStaffForFirestore({
         ...s,
         recordedBy: prevStaff?.recordedBy || s.recordedBy || actor || undefined,
         createdAt: prevStaff?.createdAt || s.createdAt || nowIso,
         transactions: stampedTxs
       });
+      unmarkDeletedStaffId(sanitized.id);
+      return sanitized;
     });
 
     const nextIds = new Set(cleanUpdated.map(s => String(s.id)));
-    const removedIds = staffAccounts
+    const removedIds = currentList
       .map(s => String(s.id))
       .filter(id => !nextIds.has(id));
+
+    const nextDeletedIds = removedIds.length > 0
+      ? recordDeletedStaffIds(removedIds)
+      : Array.from(getDeletedStaffIds());
 
     setStaffAccounts(cleanUpdated);
     broadcastStaffAccounts(cleanUpdated);
@@ -3712,17 +4158,61 @@ export default function App() {
       });
     });
     removedIds.forEach(id => {
+      const removedStaff = prevMap.get(id);
+      if (removedStaff) {
+        void archiveToRecycleBin({
+          entityType: 'staff',
+          originalId: String(removedStaff.id),
+          title: removedStaff.name,
+          subtitle: `${removedStaff.role || 'স্টাফ'}${removedStaff.phone ? ` • ${removedStaff.phone}` : ''}`,
+          amount: Number(removedStaff.remainingDue) || undefined,
+          deletedByUser: user,
+          recordedBy: removedStaff.recordedBy,
+          created: removedStaff.createdAt ? Date.parse(removedStaff.createdAt) : Date.now(),
+          payload: removedStaff as unknown as Record<string, any>
+        });
+      }
       cloudDelete(['staff', id], true).catch((err) => {
         void reportCloudError(err, CloudOperationType.DELETE, `staff/${id}`);
       });
     });
-    cloudSet(['settings', 'staff_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
+    cloudSet(
+      ['settings', 'staff_meta'],
+      { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
+      { merge: true }
+    ).catch(() => {});
+
+    // Propagate staff profile edits (name, phone, photo) back to linked `users`, `staff_attendance`, & active session
+    cleanUpdated.forEach((staff) => {
+      const prevStaff = prevMap.get(String(staff.id));
+      if (!prevStaff) return;
+      const profileChanged =
+        prevStaff.name !== staff.name ||
+        (prevStaff.phone || '') !== (staff.phone || '') ||
+        (prevStaff.avatarUrl || '') !== (staff.avatarUrl || '');
+      if (profileChanged && isActualStaffAccount(staff)) {
+        void syncAccountProfileEverywhere({
+          staffId: String(staff.id),
+          prevPhone: prevStaff.phone || '',
+          prevName: prevStaff.name || '',
+          name: staff.name,
+          phone: staff.phone || '',
+          avatarUrl: staff.avatarUrl || '',
+          explicitAvatar: (prevStaff.avatarUrl || '') !== (staff.avatarUrl || ''),
+          role: 'staff',
+          attendanceRecords: attendanceRecordsRef.current,
+          staffAccounts: cleanUpdated
+        });
+      }
+    });
 
     logAction('Updated Staff Accounts', 'স্টাফ হিসাব হালনাগাদ', `মোট স্টাফ: ${cleanUpdated.length}`);
   };
 
   const handleDeleteStaffAccount = (staffId: string) => {
-    const target = staffAccounts.find(s => String(s.id) === String(staffId));
+    const cleanId = String(staffId);
+    const currentList = staffAccountsRef.current;
+    const target = currentList.find(s => String(s.id) === cleanId);
     if (user?.role !== 'admin') {
       if (!target || !canModifyOwnedRecord(target, user, 'staffManager').allowed) {
         showAppToast(
@@ -3733,17 +4223,35 @@ export default function App() {
         return;
       }
     }
-    const remaining = staffAccounts.filter(s => String(s.id) !== String(staffId));
+    if (target) {
+      void archiveToRecycleBin({
+        entityType: 'staff',
+        originalId: String(target.id),
+        title: target.name,
+        subtitle: `${target.role || 'স্টাফ'}${target.phone ? ` • ${target.phone}` : ''}`,
+        amount: Number(target.remainingDue) || undefined,
+        deletedByUser: user,
+        recordedBy: target.recordedBy,
+        created: target.createdAt ? Date.parse(target.createdAt) : Date.now(),
+        payload: target as unknown as Record<string, any>
+      });
+    }
+    const nextDeletedIds = recordDeletedStaffIds([cleanId]);
+    const remaining = currentList.filter(s => String(s.id) !== cleanId);
     const nowIso = new Date().toISOString();
     setStaffAccounts(remaining);
     broadcastStaffAccounts(remaining);
 
-    cloudDelete(['staff', String(staffId)], true).catch((err) => {
-      void reportCloudError(err, CloudOperationType.DELETE, `staff/${staffId}`);
+    cloudDelete(['staff', cleanId], true).catch((err) => {
+      void reportCloudError(err, CloudOperationType.DELETE, `staff/${cleanId}`);
     });
-    cloudSet(['settings', 'staff_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
+    cloudSet(
+      ['settings', 'staff_meta'],
+      { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
+      { merge: true }
+    ).catch(() => {});
 
-    logAction('Deleted Staff Account', 'স্টাফ অ্যাকাউন্ট মোছা হয়েছে', `স্টাফ আইডি: ${staffId}`);
+    logAction('Deleted Staff Account', 'স্টাফ অ্যাকাউন্ট রিসাইকেল বিনে পাঠানো হয়েছে', `স্টাফ আইডি: ${cleanId}`);
   };
 
   // Support Ticket Handlers (Firestore 'support_tickets')
@@ -3816,6 +4324,18 @@ export default function App() {
         return;
       }
     }
+    if (existing) {
+      await archiveToRecycleBin({
+        entityType: 'support_ticket',
+        originalId: existing.id,
+        title: `#${existing.ticketNumber} • ${existing.customerName}`,
+        subtitle: `${existing.category} • ${existing.customerPhone}`,
+        deletedByUser: user,
+        recordedBy: existing.createdById || existing.createdByPhone || existing.createdBy,
+        created: existing.createdAt ? Date.parse(existing.createdAt) : Date.now(),
+        payload: existing as unknown as Record<string, any>
+      });
+    }
     setSupportTickets((prev) => {
       const next = prev.filter((t) => t.id !== ticketId);
       try {
@@ -3828,7 +4348,7 @@ export default function App() {
       void reportCloudError(err, CloudOperationType.DELETE, `support_tickets/${ticketId}`);
     });
 
-    logAction('Deleted Support Ticket', 'সাপোর্ট টিকেট মোছা হয়েছে', `টিকেট আইডি: ${ticketId}`);
+    logAction('Deleted Support Ticket', 'সাপোর্ট টিকেট রিসাইকেল বিনে পাঠানো হয়েছে', `টিকেট আইডি: ${ticketId}`);
   };
 
   // Staff Attendance & Leave Handlers (Firestore 'staff_attendance')
@@ -3972,6 +4492,19 @@ export default function App() {
       }
     }
 
+    if (existing) {
+      await archiveToRecycleBin({
+        entityType: 'attendance',
+        originalId: existing.id,
+        title: `${existing.staffName} (${existing.date})`,
+        subtitle: `হাজিরা স্ট্যাটাস: ${existing.status}${existing.note ? ` • ${existing.note}` : ''}`,
+        deletedByUser: user,
+        recordedBy: existing.recordedBy,
+        created: existing.createdAt ? Date.parse(existing.createdAt) : Date.now(),
+        payload: existing as unknown as Record<string, any>
+      });
+    }
+
     setAttendanceRecords((prev) => {
       const next = prev.filter((r) => r.id !== recordId);
       try {
@@ -3984,7 +4517,7 @@ export default function App() {
       void reportCloudError(err, CloudOperationType.DELETE, `staff_attendance/${recordId}`);
     });
 
-    logAction('Deleted Attendance Record', 'হাজিরা/ছুটি রেকর্ড মোছা হয়েছে', `আইডি: ${recordId}`);
+    logAction('Deleted Attendance Record', 'হাজিরা/ছুটি রেকর্ড রিসাইকেল বিনে পাঠানো হয়েছে', `আইডি: ${recordId}`);
   };
 
   // In-App Popup Notice & User Consent Handlers
@@ -4094,6 +4627,18 @@ export default function App() {
   };
 
   const handleDeletePopupNotice = async (noticeId: string) => {
+    const existing = popupNotices.find((n) => n.id === noticeId);
+    if (existing) {
+      await archiveToRecycleBin({
+        entityType: 'popup_notice',
+        originalId: existing.id,
+        title: existing.title,
+        subtitle: existing.message.slice(0, 140),
+        deletedByUser: user,
+        created: existing.createdAt ? Date.parse(existing.createdAt) : Date.now(),
+        payload: existing as unknown as Record<string, any>
+      });
+    }
     setPopupNotices((prev) => {
       const next = prev.filter((n) => n.id !== noticeId);
       try {
@@ -4104,7 +4649,7 @@ export default function App() {
     await cloudDelete(['popup_notices', noticeId]).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `popup_notices/${noticeId}`);
     });
-    logAction('Deleted Popup Notice', 'পপ-আপ নোটিশ মুছে ফেলা হয়েছে', `ID: ${noticeId}`);
+    logAction('Deleted Popup Notice', 'পপ-আপ নোটিশ রিসাইকেল বিনে পাঠানো হয়েছে', `ID: ${noticeId}`);
   };
 
   const handleAcknowledgePopupNotice = async (notice: PopupNotice) => {
@@ -4180,8 +4725,10 @@ export default function App() {
   };
 
   const handleDeleteStaffTransaction = (staffId: string, txId: string) => {
-    const targetStaff = staffAccounts.find(s => String(s.id) === String(staffId));
-    const targetTx = (targetStaff?.transactions || []).find(t => {
+    const currentList = staffAccountsRef.current;
+    const targetStaff = currentList.find(s => String(s.id) === String(staffId));
+    if (!targetStaff) return;
+    const targetTx = (targetStaff.transactions || []).find(t => {
       const tid = String(t.id || '').trim();
       const tIdArg = String(txId || '').trim();
       return (tid && tIdArg && tid === tIdArg) || (!tid && String(t.created) === tIdArg);
@@ -4197,37 +4744,56 @@ export default function App() {
       }
     }
 
-    setStaffAccounts(prev => {
-      const updated = prev.map(staff => {
-        if (staff.id === staffId) {
-          const txs = staff.transactions || [];
-          const updatedTxs = txs.filter(t => {
-            const tid = String(t.id || '').trim();
-            const targetId = String(txId || '').trim();
-            if (tid && targetId && tid === targetId) return false;
-            if (!tid && String(t.created) === targetId) return false;
-            return true;
-          });
-          const newTotalDue = updatedTxs.filter(t => t.type === 'due').reduce((sum, t) => sum + (t.amount || 0), 0);
-          const newTotalCollected = updatedTxs.filter(t => t.type === 'collection').reduce((sum, t) => sum + (t.amount || 0), 0);
-          const newRemaining = newTotalDue - newTotalCollected;
-          const updatedStaff = {
-            ...staff,
-            phone: staff.phone || '',
-            totalDue: newTotalDue,
-            totalCollected: newTotalCollected,
-            remainingDue: newRemaining,
-            transactions: updatedTxs
-          };
-          cloudSet(['staff', String(staffId)], updatedStaff, undefined, true).catch(() => {});
-          return updatedStaff;
+    if (targetTx) {
+      void archiveToRecycleBin({
+        entityType: 'staff_tx',
+        originalId: String(targetTx.id || txId),
+        title: `${targetStaff.name} • ${targetTx.type === 'due' ? 'কোম্পানি পাওনা' : 'কালেকশন জমা'}`,
+        subtitle: `${targetTx.date || ''} • ${targetTx.customerName || targetTx.note || ''}`,
+        amount: Number(targetTx.amount) || 0,
+        deletedByUser: user,
+        recordedBy: targetTx.recordedBy,
+        created: Number(targetTx.created) || Date.now(),
+        payload: {
+          staffId: targetStaff.id,
+          staffName: targetStaff.name,
+          staffPhone: targetStaff.phone,
+          staffRole: targetStaff.role,
+          transaction: targetTx
         }
-        return staff;
       });
-      try {
-        safeStorage.setItem('protyasha_staff', JSON.stringify(updated));
-      } catch {}
-      return updated;
+    }
+
+    const txs = targetStaff.transactions || [];
+    const updatedTxs = txs.filter(t => {
+      const tid = String(t.id || '').trim();
+      const targetId = String(txId || '').trim();
+      if (tid && targetId && tid === targetId) return false;
+      if (!tid && String(t.created) === targetId) return false;
+      return true;
+    });
+    const newTotalDue = updatedTxs.filter(t => t.type === 'due').reduce((sum, t) => sum + (t.amount || 0), 0);
+    const newTotalCollected = updatedTxs.filter(t => t.type === 'collection').reduce((sum, t) => sum + (t.amount || 0), 0);
+    const newRemaining = newTotalDue - newTotalCollected;
+    const sanitizedUpdatedStaff = sanitizeStaffForFirestore({
+      ...targetStaff,
+      phone: targetStaff.phone || '',
+      totalDue: newTotalDue,
+      totalCollected: newTotalCollected,
+      remainingDue: newRemaining,
+      transactions: updatedTxs,
+      updatedAt: new Date().toISOString()
+    });
+
+    const nextList = currentList.map(staff =>
+      String(staff.id) === String(staffId) ? sanitizedUpdatedStaff : staff
+    );
+
+    setStaffAccounts(nextList);
+    broadcastStaffAccounts(nextList);
+
+    cloudSet(['staff', String(sanitizedUpdatedStaff.id)], sanitizedUpdatedStaff, undefined, true).catch((err) => {
+      void reportCloudError(err, CloudOperationType.WRITE, `staff/${sanitizedUpdatedStaff.id}`);
     });
   };
 
@@ -4263,7 +4829,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-white dark:bg-slate-900 flex flex-col w-full selection:bg-rose-500 selection:text-white">
       {/* Full Screen Responsive App Container for Mobile Native App & Desktop PC Full-Screen */}
-      <div className="relative w-full bg-white dark:bg-slate-900 min-h-screen flex flex-col transition-all">
+      <div className={`relative w-full bg-white dark:bg-slate-900 min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
         
         {/* If Login View is explicitly requested */}
         {isLoginOpen ? (
@@ -4796,6 +5362,7 @@ export default function App() {
                   onSubViewChange={(isSubView) => {
                     isProfileSubViewActiveRef.current = isSubView;
                   }}
+                  recycleBinCount={recycleBinCount}
                   onLogout={handleLogout}
                   onClose={() => closeOverlayViaBack(() => setActiveTab('home'))}
                 />
@@ -4851,11 +5418,18 @@ export default function App() {
           <UserManagementModal
             isOpen={isUserManagementOpen}
             lang={lang}
+            currentUser={user}
+            staffAccounts={staffAccounts}
+            staffLinks={staffLinks}
             onClose={() => closeOverlayViaBack(() => setIsUserManagementOpen(false))}
             onSubViewChange={(isSubView) => {
               isUserMgmtSubViewActiveRef.current = isSubView;
             }}
             onUserUpdated={(updatedUser) => {
+              setLoginUsers(prev => {
+                const exists = prev.some(u => u.id === updatedUser.id);
+                return exists ? prev.map(u => (u.id === updatedUser.id ? updatedUser : u)) : [updatedUser, ...prev];
+              });
               if (updatedUser.role === 'admin') {
                 if (updatedUser.avatarUrl) {
                   setAdminAvatar(updatedUser.avatarUrl);
@@ -4878,7 +5452,7 @@ export default function App() {
                     ...prev,
                     name: updatedUser.name,
                     phone: updatedUser.phone,
-                    avatarUrl: updatedUser.avatarUrl || prev.avatarUrl,
+                    avatarUrl: updatedUser.avatarUrl !== undefined ? updatedUser.avatarUrl : prev.avatarUrl,
                     role: updatedUser.role,
                     permissions: updatedUser.role === 'sub-admin' ? updatedUser.permissions : undefined
                   };
@@ -4956,6 +5530,18 @@ export default function App() {
                 });
               });
               removedIds.forEach(id => {
+                const removedChannel = channels.find(ch => String(ch.id) === id);
+                if (removedChannel) {
+                  void archiveToRecycleBin({
+                    entityType: 'channel',
+                    originalId: String(removedChannel.id),
+                    title: removedChannel.labelBn || removedChannel.name,
+                    subtitle: removedChannel.labelEn || removedChannel.name,
+                    deletedByUser: user,
+                    created: Date.now(),
+                    payload: removedChannel as unknown as Record<string, any>
+                  });
+                }
                 cloudDelete(['channels', id]).catch(() => {});
               });
               cloudSet(['settings', 'channels_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
@@ -5040,6 +5626,8 @@ export default function App() {
             isOpen={isStaffAttendanceOpen}
             staffAccounts={staffAccounts}
             attendanceRecords={attendanceRecords}
+            loginUsers={loginUsers}
+            staffLinks={staffLinks}
             lang={lang}
             user={user}
             onClose={() => closeOverlayViaBack(() => setIsStaffAttendanceOpen(false))}
@@ -5049,6 +5637,15 @@ export default function App() {
             onSaveAttendance={handleSaveAttendance}
             onSaveBulkAttendance={handleSaveBulkAttendance}
             onDeleteAttendance={handleDeleteAttendance}
+            onSaveStaffAccounts={handleSaveStaffAccounts}
+            onAttendanceRecordsUpdated={(nextRecs) => {
+              setAttendanceRecords(nextRecs);
+              try {
+                safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(nextRecs));
+              } catch {}
+            }}
+            onStaffLinksChange={(nextLinks) => setStaffLinks(nextLinks)}
+            onLoginUsersChange={(nextUsers) => setLoginUsers(nextUsers)}
             onLogAction={logAction}
           />
         )}
@@ -5229,6 +5826,7 @@ export default function App() {
             onSubViewChange={(isSubView) => {
               isProfileSubViewActiveRef.current = isSubView;
             }}
+            recycleBinCount={recycleBinCount}
             onLogout={handleLogout}
             onClose={() => closeOverlayViaBack(() => setIsProfileOpen(false))}
           />
@@ -5239,11 +5837,14 @@ export default function App() {
           <RecycleBinModal
             isOpen={isRecycleBinOpen}
             transactions={transactions}
+            recycleBinItems={recycleBinItems}
             lang={lang}
             user={user}
             onClose={() => closeOverlayViaBack(() => setIsRecycleBinOpen(false))}
             onRestore={handleRestore}
             onPermanentDelete={handlePermanentDelete}
+            onRestoreBinItem={handleRestoreBinItem}
+            onPermanentDeleteBinItem={handlePermanentDeleteBinItem}
             onEmptyTrash={handleEmptyTrash}
           />
         )}
@@ -5517,7 +6118,7 @@ export default function App() {
 
         {/* Full-screen in-app portal viewer for Bill Management Pro / Income-Expense accounts */}
         {activePortal && (
-          <div className="fixed inset-0 z-[60] bg-[#f0f4fa] dark:bg-slate-950 overflow-y-auto select-none animate-in fade-in duration-150">
+          <div id="active-portal-shell" className="fixed inset-0 z-[60] bg-[#f0f4fa] dark:bg-slate-950 overflow-y-auto select-none animate-in fade-in duration-150">
             <React.Suspense
               fallback={
                 <div className="min-h-screen flex flex-col items-center justify-center gap-3 p-6 text-slate-600 dark:text-slate-300">

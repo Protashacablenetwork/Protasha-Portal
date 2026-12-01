@@ -25,7 +25,9 @@ import { collection, getDocs, onSnapshot, doc, query, where } from 'firebase/fir
 import {
   Language,
   AppUser,
+  StaffAccount,
   UserRole,
+  UserSession,
   SubAdminPermissionKey,
   SubAdminPermissions,
   SUB_ADMIN_PERMISSION_ITEMS,
@@ -36,6 +38,7 @@ import { safeStorage } from '../utils/safeStorage';
 import { compressImage } from '../utils/imageCompressor';
 import { savePersistentImage, getPersistentImage } from '../utils/imageStorage';
 import { getStoredUsers, saveStoredUser, deleteStoredUser, findStoredUserByPhone } from '../utils/userStorage';
+import { archiveToRecycleBin } from '../utils/recycleBin';
 import {
   subscribeActiveDeviceSessions,
   getSessionAccountKey,
@@ -43,16 +46,25 @@ import {
   DeviceSessionRecord
 } from '../utils/deviceSession';
 import {
+  deduplicateStaffAccounts,
+  readCachedStaffAccounts,
+  readCachedStaffLinks,
+  resolveStaffForLoginUser,
+  syncAccountProfileEverywhere,
   syncStaffOrSubAdminUserToDirectory,
   syncStaffPinEverywhere,
   syncUsersCollectionToNonStaffRefs
 } from '../utils/staffSync';
+import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { showConfirm } from '../utils/uiFeedback';
 
 interface UserManagementModalProps {
   isOpen: boolean;
   lang: Language;
+  currentUser?: UserSession | null;
+  staffAccounts?: StaffAccount[];
+  staffLinks?: Record<string, string>;
   onClose: () => void;
   onUserUpdated?: (user: AppUser) => void;
   onSubViewChange?: (isSubView: boolean) => void;
@@ -61,11 +73,22 @@ interface UserManagementModalProps {
 export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   isOpen,
   lang,
+  currentUser,
+  staffAccounts: propStaffAccounts,
+  staffLinks: propStaffLinks,
   onClose,
   onUserUpdated,
   onSubViewChange
 }) => {
   const isBn = lang === 'bn';
+
+  const effectiveStaffList = React.useMemo(() => {
+    const raw = Array.isArray(propStaffAccounts) && propStaffAccounts.length > 0
+      ? propStaffAccounts
+      : readCachedStaffAccounts();
+    const links = propStaffLinks || readCachedStaffLinks();
+    return deduplicateStaffAccounts(raw.filter(isActualStaffAccount), links);
+  }, [propStaffAccounts, propStaffLinks, isOpen]);
 
   const [users, setUsers] = useState<AppUser[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,6 +110,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [editStatus, setEditStatus] = useState<'active' | 'suspended'>('active');
   const [editRole, setEditRole] = useState<UserRole>('user');
   const [editPermissions, setEditPermissions] = useState<SubAdminPermissions>({ ...DEFAULT_SUB_ADMIN_PERMISSIONS });
+  const [editLinkedStaffId, setEditLinkedStaffId] = useState<string>('');
   const [showEditPin, setShowEditPin] = useState(false);
 
   // New User State
@@ -220,6 +244,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
     setEditStatus(user.status);
     setEditRole(user.role);
+    const links = propStaffLinks || readCachedStaffLinks();
+    const matchedStaff = resolveStaffForLoginUser(user, effectiveStaffList, links);
+    setEditLinkedStaffId(matchedStaff?.id || links[user.id] || '');
     setEditPermissions(
       user.permissions && Object.keys(user.permissions).length > 0
         ? { ...DEFAULT_SUB_ADMIN_PERMISSIONS, ...user.permissions }
@@ -240,6 +267,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     setEditAvatar('');
     setEditStatus('active');
     setEditRole('user');
+    setEditLinkedStaffId('');
     setEditPermissions({ ...DEFAULT_SUB_ADMIN_PERMISSIONS });
     setErrorMsg('');
   };
@@ -322,20 +350,39 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       saveStoredUser(updatedUser);
       await safeSetDoc(doc(db, 'users', editingUser.id), firestorePayload, { merge: true });
 
-      // Sync only Staff accounts into unified staff directory (and clean up any legacy sub-admin staff entry)
+      // Sync only Staff accounts into unified staff directory (linking existing staff profile if chosen to prevent duplicates)
+      let syncedStaffId = editLinkedStaffId || updatedUser.id;
       if (
         updatedUser.role === 'staff' ||
         editingUser.role === 'staff' ||
         updatedUser.role === 'sub-admin' ||
         editingUser.role === 'sub-admin'
       ) {
-        await syncStaffOrSubAdminUserToDirectory(updatedUser).catch(() => {});
+        const dirRes = await syncStaffOrSubAdminUserToDirectory(updatedUser, {
+          preferredStaffId: editLinkedStaffId || undefined,
+          prevPhone: editingUser.phone
+        }).catch(() => null);
+        if (dirRes?.linkedStaffId) syncedStaffId = dirRes.linkedStaffId;
       }
+
       if (updatedUser.role === 'staff') {
         await syncStaffPinEverywhere({
-          staffId: updatedUser.id,
+          staffId: syncedStaffId,
           phone: updatedUser.phone,
           newPin: updatedUser.pin
+        }).catch(() => {});
+
+        await syncAccountProfileEverywhere({
+          userId: updatedUser.id,
+          staffId: syncedStaffId,
+          prevPhone: editingUser.phone,
+          prevName: editingUser.name,
+          name: updatedUser.name,
+          phone: updatedUser.phone,
+          avatarUrl: cleanAvatar,
+          explicitAvatar: true,
+          pin: updatedUser.pin,
+          role: 'staff'
         }).catch(() => {});
       }
 
@@ -364,15 +411,17 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
               ...cur,
               name: editName.trim(),
               phone: editPhone.trim(),
-              avatarUrl: editAvatar || cur.avatarUrl,
+              avatarUrl: cleanAvatar,
               role: editRole,
               ...(resolvedPermissions ? { permissions: resolvedPermissions } : { permissions: undefined })
             };
             safeStorage.setItem('protyasha_user', JSON.stringify(updatedSession));
-            safeStorage.setItem('protyasha_admin_name', editName.trim());
-            safeStorage.setItem('protyasha_admin_phone', editPhone.trim());
-            if (editAvatar) {
-              safeStorage.setItem('protyasha_admin_avatar', editAvatar);
+            if (editRole === 'admin') {
+              safeStorage.setItem('protyasha_admin_name', editName.trim());
+              safeStorage.setItem('protyasha_admin_phone', editPhone.trim());
+              if (cleanAvatar) {
+                safeStorage.setItem('protyasha_admin_avatar', cleanAvatar);
+              }
             }
           }
         } catch {}
@@ -472,9 +521,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
       // 3. Auto-sync only Staff role accounts into unified staff directory (never Sub-Admins)
       if (newUser.role === 'staff') {
-        await syncStaffOrSubAdminUserToDirectory(newUser).catch(() => {});
+        const dirRes = await syncStaffOrSubAdminUserToDirectory(newUser, {
+          preferredStaffId: editLinkedStaffId || undefined
+        }).catch(() => null);
         await syncStaffPinEverywhere({
-          staffId: newUser.id,
+          staffId: dirRes?.linkedStaffId || newUser.id,
           phone: newUser.phone,
           newPin: newUser.pin
         }).catch(() => {});
@@ -496,12 +547,12 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     }
   };
 
-  // Delete User from Server
+  // Delete User from Server (archives to Recycle Bin first)
   const handleDeleteUser = async (id: string, name: string) => {
     const confirmDelete = await showConfirm({
       message: isBn
-        ? `আপনি কি নিশ্চিত যে "${name}" ব্যবহারকারীকে স্থায়ীভাবে মুছে ফেলতে চান?`
-        : `Are you sure you want to delete user "${name}"?`,
+        ? `আপনি কি নিশ্চিত যে "${name}" ব্যবহারকারীকে মুছে রিসাইকেল বিনে পাঠাতে চান?`
+        : `Are you sure you want to delete user "${name}" and move to Recycle Bin?`,
       confirmLabel: isBn ? 'মুছে ফেলুন' : 'Delete',
       cancelLabel: isBn ? 'বাতিল' : 'Cancel',
       danger: true
@@ -511,6 +562,17 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     const targetUser = users.find(u => u.id === id);
     sounds.playTap();
     try {
+      if (targetUser) {
+        await archiveToRecycleBin({
+          entityType: 'user',
+          originalId: targetUser.id,
+          title: targetUser.name || name,
+          subtitle: `${targetUser.role || 'user'} • ${targetUser.phone || ''}`,
+          deletedByUser: currentUser || null,
+          created: Date.now(),
+          payload: targetUser as unknown as Record<string, any>
+        });
+      }
       deleteStoredUser(id);
       await safeDeleteDoc(doc(db, 'users', id));
       if (targetUser) {
@@ -525,7 +587,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
         }).catch(() => {});
       }
       sounds.playSuccess();
-      setSuccessMsg(isBn ? 'ব্যবহারকারী মুছে ফেলা হয়েছে!' : 'User deleted successfully!');
+      setSuccessMsg(isBn ? 'ব্যবহারকারী মুছে রিসাইকেল বিনে পাঠানো হয়েছে!' : 'User moved to Recycle Bin!');
       setUsers(prev => prev.filter(u => u.id !== id));
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {
@@ -797,20 +859,49 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
               </div>
 
               {editRole === 'staff' && (
-                <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900/50 text-[11px] text-teal-900 dark:text-teal-200 space-y-1">
-                  <p className="font-bold">
-                    {isBn ? 'স্টাফ অ্যাকাউন্ট সুবিধা (পুরো অ্যাপ দেখা ও হাজিরা):' : 'Staff Account Access (Full App View & Attendance):'}
-                  </p>
-                  <p>
-                    {isBn
-                      ? '• সাধারণ ইউজারদের মতো পুরো অ্যাপে (বিল ম্যানেজমেন্ট প্রো, আয়-ব্যয়, কুইক হিসাব, সকল লেনদেন, অডিট ও রিপোর্ট, স্টাফ কালেকশন, সাপোর্ট টিকেট ও পেমেন্ট চ্যানেল) সম্পূর্ণ ভিজিট ও দেখতে পারবেন — কোনো অপশন লক বা বন্ধ থাকবে না।'
-                      : '• Full unrestricted read-only access across the entire app (Bill Management Pro, Ay-Byay, Quick Hisab, Transactions, Reports, Staff Collection, Support Tickets, and Payment Channels) just like regular users.'}
-                  </p>
-                  <p>
-                    {isBn
-                      ? '• পাশাপাশি "স্টাফ হাজিরা ও ছুটি" অপশনে নিজের হাজিরা দিতে (৫ মিনিট পর অটো-লক) ও প্রোফাইল থেকে নিজের পিন পরিবর্তন করতে পারবেন।'
-                      : '• Can also submit own attendance in Staff Attendance & Leaves (auto-locks after 5 minutes) and change own PIN from Profile.'}
-                  </p>
+                <div className="p-3 rounded-xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900/50 text-[11px] text-teal-900 dark:text-teal-200 space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-extrabold text-teal-950 dark:text-teal-100 mb-1">
+                      {isBn
+                        ? 'হাজিরা ও স্টাফ ডিরেক্টরি প্রোফাইল সিলেক্ট / লিংক করুন (ডাবল হবে না):'
+                        : 'Link Existing Staff Directory Profile (Prevents Duplicates):'}
+                    </label>
+                    <select
+                      value={editLinkedStaffId}
+                      onChange={(e) => {
+                        const chosenId = e.target.value;
+                        setEditLinkedStaffId(chosenId);
+                        const chosen = effectiveStaffList.find((s) => String(s.id) === chosenId);
+                        if (chosen) {
+                          if (!editAvatar && chosen.avatarUrl) setEditAvatar(chosen.avatarUrl);
+                          if (!editName.trim() && chosen.name) setEditName(chosen.name);
+                          if (!editPhone.trim() && chosen.phone) setEditPhone(chosen.phone);
+                        }
+                      }}
+                      className="w-full h-10 px-3 text-xs font-bold bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-xl border border-teal-300 dark:border-teal-800"
+                    >
+                      <option value="">
+                        {isBn
+                          ? 'স্বয়ংক্রিয় ম্যাচ / নতুন স্টাফ প্রোফাইল (ফোন বা নাম মিললে লিংক হবে)'
+                          : 'Auto-match by phone/name or create new staff card'}
+                      </option>
+                      {effectiveStaffList.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name} {st.phone ? `(${st.phone})` : ''} • {st.role || 'স্টাফ'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <p className="font-bold">
+                      {isBn ? 'স্টাফ অ্যাকাউন্ট সুবিধা (পুরো অ্যাপ দেখা ও হাজিরা):' : 'Staff Account Access (Full App View & Attendance):'}
+                    </p>
+                    <p>
+                      {isBn
+                        ? '• পুরো অ্যাপ দেখার পাশাপাশি "স্টাফ হাজিরা ও ছুটি" অপশনে নিজের হাজিরা দিতে (৫ মিনিট পর অটো-লক) ও প্রোফাইল থেকে নিজের ছবি, নাম বা পিন পরিবর্তন করলে সব জায়গায় সিংক হবে।'
+                        : '• Full read-only access plus self-attendance (auto-locks after 5 mins). Profile photo/name/PIN edits sync everywhere.'}
+                    </p>
+                  </div>
                 </div>
               )}
 

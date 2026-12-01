@@ -271,6 +271,7 @@ export interface StaffAccount {
   remainingDue: number;    // অবশিষ্ট পাওনা (totalDue - totalCollected)
   notes?: string;
   createdAt: string;
+  updatedAt?: string;
   baseSalary?: number;
   isActive?: boolean;
   recordedBy?: string;
@@ -424,3 +425,34 @@ export interface PopupNoticeAcknowledgement {
   acknowledgedAt: string;
 }
 
+export type RecycleBinEntityType =
+  | 'transaction'
+  | 'ay_byay_tx'
+  | 'staff'
+  | 'staff_tx'
+  | 'support_ticket'
+  | 'attendance'
+  | 'owner'
+  | 'user'
+  | 'banner'
+  | 'channel'
+  | 'popup_notice'
+  | 'notification'
+  | 'salary'
+  | 'inventory_item'
+  | 'inventory_log';
+
+export interface RecycleBinItem {
+  id: string;
+  entityType: RecycleBinEntityType;
+  originalId: string;
+  title: string;
+  subtitle?: string;
+  amount?: number;
+  deletedBy?: string;
+  deletedByName?: string;
+  deletedAt: string;
+  created?: number;
+  recordedBy?: string;
+  payload: Record<string, any>;
+}

@@ -17,8 +17,13 @@ import {
   FileText,
   Trash2,
   ExternalLink,
-  BookOpen
+  BookOpen,
+  Printer,
+  Download,
+  Loader2
 } from 'lucide-react';
+import { generateAyByayReportPdf, AyByayReportKind } from '../utils/ayByayReportPdf';
+import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
 
 interface CardDetailPageProps {
   type: DashboardCardType | null;
@@ -63,6 +68,8 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
   const [timeFilter, setTimeFilter] = useState<'month' | 'all'>('month');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
 
   const currencySymbol = config?.currencySymbol || '৳';
 
@@ -312,56 +319,175 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     }
   };
 
+  const reportPayload = useMemo<AyByayReportPrintData | null>(() => {
+    if (!type) return null;
+    const reportKind: AyByayReportKind =
+      type === 'income' || type === 'expense' || type === 'bandwidth_ops' || type === 'net_profit' || type === 'staff_salary'
+        ? type
+        : 'ledger';
+    const periodLabel =
+      timeFilter === 'month' && selectedMonth
+        ? getMonthBengaliName(selectedMonth)
+        : 'সব সময়ের রেকর্ড';
+
+    const filteredIncome = displayedTxns
+      .filter(t => isIncomeTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+    const filteredExpense = displayedTxns
+      .filter(t => isExpenseTransaction(t))
+      .reduce((acc, t) => acc + parseNumber(t.amount), 0);
+
+    const displayedTotal =
+      reportKind === 'income'
+        ? filteredIncome
+        : reportKind === 'expense' || reportKind === 'bandwidth_ops'
+          ? filteredExpense
+          : filteredIncome - filteredExpense;
+
+    const displayedCats =
+      reportKind === 'staff_salary'
+        ? []
+        : getCategoryBreakdown(
+            displayedTxns,
+            reportKind === 'net_profit' ? filteredIncome + filteredExpense : Math.abs(displayedTotal)
+          );
+
+    return {
+      kind: reportKind,
+      title,
+      subtitle,
+      companyName: config?.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+      periodLabel,
+      currencySymbol,
+      transactions: displayedTxns,
+      salaries: monthSalaries,
+      categoryBreakdown: displayedCats,
+      totals: {
+        income: filteredIncome,
+        expense: filteredExpense,
+        net: filteredIncome - filteredExpense,
+        paidSalary: paidSalariesTotal,
+        pendingSalary: pendingSalariesTotal
+      },
+      categoryFilter,
+      searchQuery
+    };
+  }, [
+    type,
+    timeFilter,
+    selectedMonth,
+    displayedTxns,
+    monthSalaries,
+    title,
+    subtitle,
+    config?.companyName,
+    currencySymbol,
+    paidSalariesTotal,
+    pendingSalariesTotal,
+    categoryFilter,
+    searchQuery
+  ]);
+
+  const handleDownloadPdf = async () => {
+    if (!reportPayload || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await generateAyByayReportPdf({
+        ...reportPayload,
+        fileNamePrefix: `${reportPayload.kind}-${timeFilter === 'month' && selectedMonth ? selectedMonth : 'all'}`
+      });
+    } catch (err) {
+      console.error('AyByay PDF generation error:', err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200 pb-12">
       {/* Compact Clean Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
-            {icon}
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap mb-1">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 shadow-2xs">
+              {icon}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                 {title}
               </h2>
-              {/* Time Scope Toggle Buttons */}
-              <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setTimeFilter('month')}
-                  className={`px-2.5 py-0.5 rounded-lg font-bold transition cursor-pointer ${
-                    timeFilter === 'month' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                  }`}
-                >
-                  চলতি মাস
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTimeFilter('all')}
-                  className={`px-2.5 py-0.5 rounded-lg font-bold transition cursor-pointer ${
-                    timeFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                  }`}
-                >
-                  সব রেকর্ড
-                </button>
-              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {subtitle} • <span className="font-bold text-slate-900 dark:text-slate-200 tabular-nums">মোট: {formatCurrency(mainAmount, currencySymbol)}</span>
+              </p>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {subtitle} • <span className="font-bold text-slate-900 dark:text-slate-200">মোট পরিমাণ: {formatCurrency(mainAmount, currencySymbol)}</span>
-            </p>
+          </div>
+
+          {/* Time Scope Toggle Buttons */}
+          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-xs self-start sm:self-auto shrink-0 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setTimeFilter('month')}
+              className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
+                timeFilter === 'month' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              চলতি মাস
+            </button>
+            <button
+              type="button"
+              onClick={() => setTimeFilter('all')}
+              className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
+                timeFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              }`}
+            >
+              সব রেকর্ড
+            </button>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenInLedger}
-          className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0 border border-slate-200/80 dark:border-slate-700"
-        >
-          <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-          <span>পূর্ণাঙ্গ খতিয়ানে দেখুন</span>
-        </button>
+        {/* Action Buttons Row */}
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setIsPrinting(true)}
+            className="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-2xs"
+          >
+            <Printer className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+            <span className="truncate">প্রিন্ট</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadPdf}
+            disabled={isDownloadingPdf}
+            className={`py-2.5 px-2 rounded-xl text-white text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60 ${
+              type === 'income'
+                ? 'bg-emerald-600 hover:bg-emerald-700'
+                : type === 'expense'
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+            }`}
+          >
+            {isDownloadingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Download className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">{isDownloadingPdf ? 'তৈரி হচ্ছে...' : 'PDF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenInLedger}
+            className="py-2.5 px-2 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200 dark:border-slate-700 shadow-2xs"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span className="truncate">খতিয়ান</span>
+          </button>
+        </div>
       </div>
+
+
 
       {/* Staff Salary Specific View if staff_salary */}
       {type === 'staff_salary' ? (
@@ -560,6 +686,12 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
           }
         }}
         onCancel={() => setDeleteTargetId(null)}
+      />
+
+      <AyByayReportPrintPortal
+        isOpen={isPrinting}
+        data={reportPayload}
+        onAfterPrint={() => setIsPrinting(false)}
       />
     </div>
   );

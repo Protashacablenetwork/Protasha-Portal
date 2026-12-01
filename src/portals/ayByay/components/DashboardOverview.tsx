@@ -27,8 +27,13 @@ import {
   PlusCircle,
   RefreshCw,
   AlertCircle,
-  X
+  X,
+  Printer,
+  Download,
+  Loader2
 } from 'lucide-react';
+import { generateAyByayReportPdf } from '../utils/ayByayReportPdf';
+import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
 
 interface DashboardOverviewProps {
   transactions: Transaction[];
@@ -61,6 +66,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   availableMonths = [],
   isAdminLoggedIn = false
 }) => {
+  const [downloadingKind, setDownloadingKind] = useState<'income' | 'expense' | null>(null);
+  const [printData, setPrintData] = useState<AyByayReportPrintData | null>(null);
 
   // Filter transactions for this month safely
   const monthTxns = useMemo(() => {
@@ -130,6 +137,57 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const now = new Date();
   const currentCalendarMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const isCurrentMonth = selectedMonth === currentCalendarMonth;
+
+  const buildOverviewPayload = (kind: 'income' | 'expense'): AyByayReportPrintData => {
+    const filtered = monthTxns
+      .filter(t => (kind === 'income' ? isIncomeTransaction(t) : isExpenseTransaction(t)))
+      .sort((a, b) => {
+        const dA = new Date(a.date).getTime() || 0;
+        const dB = new Date(b.date).getTime() || 0;
+        if (dA !== dB) return dA - dB;
+        const tA = new Date(a.createdAt || 0).getTime() || 0;
+        const tB = new Date(b.createdAt || 0).getTime() || 0;
+        return tA - tB;
+      });
+    const monthLabel = getMonthBengaliName(selectedMonth);
+    const totalIncome = kind === 'income' ? incomeCategoryData.total : 0;
+    const totalExpense = kind === 'expense' ? expenseCategoryData.total : 0;
+
+    return {
+      kind,
+      title: kind === 'income' ? 'ইন্টারনেট বিল ও মোট আয় বিবরণী' : 'কোম্পানি ব্যয় ও খরচ বিবরণী',
+      subtitle:
+        kind === 'income'
+          ? `${monthLabel} মাসের রাজস্ব ও আয়ের নির্দিষ্ট খতিয়ান`
+          : `${monthLabel} মাসের আপস্ট্রিম, বেতন ও ব্যয়ের খতিয়ান`,
+      companyName: config?.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+      periodLabel: monthLabel,
+      currencySymbol: config?.currencySymbol || '৳',
+      transactions: filtered,
+      categoryBreakdown: kind === 'income' ? incomeCategoryData.items : expenseCategoryData.items,
+      totals: {
+        income: totalIncome,
+        expense: totalExpense,
+        net: totalIncome - totalExpense
+      }
+    };
+  };
+
+  const handleQuickDownload = async (kind: 'income' | 'expense') => {
+    if (downloadingKind) return;
+    setDownloadingKind(kind);
+    try {
+      const payload = buildOverviewPayload(kind);
+      await generateAyByayReportPdf({
+        ...payload,
+        fileNamePrefix: `${kind}-${selectedMonth || 'report'}`
+      });
+    } catch (err) {
+      console.error('Overview PDF error:', err);
+    } finally {
+      setDownloadingKind(null);
+    }
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -296,11 +354,38 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
 
-          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-slate-500 dark:text-slate-400">চলতি মাসের মোট আয়:</span>
-            <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm">
-              {formatCurrency(incomeCategoryData.total, config.currencySymbol)}
-            </span>
+          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <div>
+              <span className="text-slate-500 dark:text-slate-400 mr-1.5">চলতি মাসের মোট আয়:</span>
+              <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">
+                {formatCurrency(incomeCategoryData.total, config.currencySymbol)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPrintData(buildOverviewPayload('income'))}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="মোট আয় প্রিন্ট করুন"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>প্রিন্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickDownload('income')}
+                disabled={downloadingKind === 'income'}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="মোট আয় PDF ডাউনলোড"
+              >
+                {downloadingKind === 'income' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>PDF</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -337,7 +422,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       <span className="font-medium text-slate-700 dark:text-slate-300 truncate pr-2">
                         {item.category}
                       </span>
-                      <span className="font-bold text-slate-900 dark:text-slate-100 shrink-0">
+                      <span className="font-bold text-slate-900 dark:text-slate-100 shrink-0 tabular-nums">
                         {formatCurrency(item.amount, config.currencySymbol)}
                       </span>
                     </div>
@@ -356,11 +441,38 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
 
-          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-slate-500 dark:text-slate-400">চলতি মাসের মোট ব্যয়:</span>
-            <span className="font-black text-rose-700 dark:text-rose-400 text-sm">
-              {formatCurrency(expenseCategoryData.total, config.currencySymbol)}
-            </span>
+          <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap text-xs">
+            <div>
+              <span className="text-slate-500 dark:text-slate-400 mr-1.5">চলতি মাসের মোট ব্যয়:</span>
+              <span className="font-black text-rose-700 dark:text-rose-400 text-sm tabular-nums">
+                {formatCurrency(expenseCategoryData.total, config.currencySymbol)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPrintData(buildOverviewPayload('expense'))}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                title="মোট ব্যয় প্রিন্ট করুন"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>প্রিন্ট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickDownload('expense')}
+                disabled={downloadingKind === 'expense'}
+                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="মোট ব্যয় PDF ডাউনলোড"
+              >
+                {downloadingKind === 'expense' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>PDF</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -468,6 +580,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         </div>
       </div>
 
+      <AyByayReportPrintPortal
+        isOpen={Boolean(printData)}
+        data={printData}
+        onAfterPrint={() => setPrintData(null)}
+      />
     </div>
   );
 };

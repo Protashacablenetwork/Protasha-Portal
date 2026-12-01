@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Transaction, AppConfig } from '../types';
 import { formatCurrency, getMonthBengaliName, isIncomeTransaction, isExpenseTransaction, parseNumber, getTransactionMonth } from '../data/categories';
+import { getLocalYearMonth } from '../../../utils/formatters';
 import { 
   X, 
   Printer, 
@@ -12,8 +13,12 @@ import {
   AlertCircle,
   BarChart,
   CheckCircle2,
-  ArrowLeft
+  ArrowLeft,
+  Loader2,
+  FileText
 } from 'lucide-react';
+import { generateAyByayReportPdf } from '../utils/ayByayReportPdf';
+import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
 
 interface MonthlyReportModalProps {
   isOpen: boolean;
@@ -41,7 +46,7 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   // Available months extracted from props, config (managedMonths, monthSheetLinks, activeMonth) + transaction dates
   const availableMonths = useMemo(() => {
     const set = new Set<string>(propAvailableMonths);
-    const currentYM = new Date().toISOString().substring(0, 7);
+    const currentYM = getLocalYearMonth();
     set.add(currentYM);
 
     if (config?.activeMonth) set.add(config.activeMonth);
@@ -64,13 +69,13 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   }, [propAvailableMonths, config, transactions]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(
-    () => initialSelectedMonth || config?.activeMonth || availableMonths[0] || new Date().toISOString().substring(0, 7)
+    () => initialSelectedMonth || config?.activeMonth || availableMonths[0] || getLocalYearMonth()
   );
 
   // Sync selectedMonth when modal opens or initialSelectedMonth/activeMonth changes
   React.useEffect(() => {
     if (isOpen) {
-      setSelectedMonth(initialSelectedMonth || config?.activeMonth || availableMonths[0] || new Date().toISOString().substring(0, 7));
+      setSelectedMonth(initialSelectedMonth || config?.activeMonth || availableMonths[0] || getLocalYearMonth());
     }
   }, [isOpen, initialSelectedMonth, config?.activeMonth]);
 
@@ -141,11 +146,59 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
     };
   }, [monthTransactions]);
 
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  const monthLabel = getMonthBengaliName(selectedMonth);
+
+  const monthlyPrintPayload = useMemo<AyByayReportPrintData>(() => {
+    const combinedCats = [...stats.sortedIncomeCats, ...stats.sortedExpenseCats]
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 6)
+      .map(c => ({
+        category: c.category,
+        amount: c.amount,
+        percentage: Math.min(100, Math.round(c.percentage))
+      }));
+
+    return {
+      kind: 'net_profit',
+      title: `মাসিক আয়-ব্যয় আর্থিক বিবরণী (${monthLabel})`,
+      subtitle: `${monthLabel} মাসের বিস্তারিত লেনদেন, মোট আয়, মোট ব্যয় ও নিট ব্যালেন্স`,
+      companyName: config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+      periodLabel: monthLabel,
+      currencySymbol,
+      transactions: monthTransactions,
+      categoryBreakdown: combinedCats,
+      totals: {
+        income: stats.totalIncome,
+        expense: stats.totalExpense,
+        net: stats.netBalance
+      }
+    };
+  }, [monthLabel, config.companyName, currencySymbol, monthTransactions, stats]);
+
   if (!isOpen && !isFullPage) return null;
 
-  // Print as PDF
+  // Print via isolated multi-page portal
   const handlePrint = () => {
-    window.print();
+    setIsPrinting(true);
+  };
+
+  // Download crisp multi-page A4 PDF
+  const handleDownloadPdf = async () => {
+    if (isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      await generateAyByayReportPdf({
+        ...monthlyPrintPayload,
+        fileNamePrefix: `monthly-statement-${selectedMonth || 'report'}`
+      });
+    } catch (err) {
+      console.error('Monthly PDF generation error:', err);
+    } finally {
+      setIsDownloadingPdf(false);
+    }
   };
 
   // Export CSV for this month
@@ -174,17 +227,15 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const monthLabel = getMonthBengaliName(selectedMonth);
-
   const content = (
     <div
       id="monthlyReportContainer"
       onClick={(e) => e.stopPropagation()}
-      className={`bg-white dark:bg-slate-900 w-full ${
+      className={`aybyay-printable-area bg-white dark:bg-slate-900 w-full ${
         isFullPage
           ? 'rounded-3xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs'
           : 'max-w-4xl mx-auto rounded-[32px] p-5 sm:p-8 shadow-2xl border border-slate-100 dark:border-slate-800 my-auto'
-      } overflow-y-auto print-page text-slate-900 dark:text-slate-100`}
+      } overflow-y-auto print-page text-slate-900 dark:text-slate-100` }
     >
       {/* Modal Top Bar (Hidden on print) */}
       <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800 no-print">
@@ -201,6 +252,16 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
             </p>
           </div>
         </div>
+        {!isFullPage && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer shrink-0"
+            title="বন্ধ করুন"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Month Selector & Action Controls (Hidden on print) */}
@@ -224,20 +285,35 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
+              type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold transition shadow-xs active:scale-95 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 text-white text-xs sm:text-sm font-bold transition shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Printer className="w-4 h-4" />
-              <span>পিডিএফ ডাউনলোড / প্রিন্ট</span>
+              <span>প্রিন্ট</span>
             </button>
             <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={isDownloadingPdf}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-bold transition shadow-xs active:scale-95 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              {isDownloadingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileText className="w-4 h-4" />
+              )}
+              <span>{isDownloadingPdf ? 'তৈরি হচ্ছে...' : 'PDF ডাউনলোড'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportMonthCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs sm:text-sm font-medium transition active:scale-95 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs sm:text-sm font-medium transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>এক্সেল / CSV</span>
+              <span>CSV</span>
             </button>
           </div>
         </div>
@@ -352,16 +428,30 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   );
 
   if (isFullPage) {
-    return content;
+    return (
+      <>
+        {content}
+        <AyByayReportPrintPortal
+          isOpen={isPrinting}
+          data={monthlyPrintPayload}
+          onAfterPrint={() => setIsPrinting(false)}
+        />
+      </>
+    );
   }
 
   return (
     <div
       id="monthlyReportModal"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
+      className="aybyay-print-modal-root fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
     >
       {content}
+      <AyByayReportPrintPortal
+        isOpen={isPrinting}
+        data={monthlyPrintPayload}
+        onAfterPrint={() => setIsPrinting(false)}
+      />
     </div>
   );
 };

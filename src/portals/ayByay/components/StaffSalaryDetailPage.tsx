@@ -200,9 +200,17 @@ export const StaffSalaryDetailPage: React.FC<StaffSalaryDetailPageProps> = ({
       <div className="bg-gradient-to-br from-indigo-950 via-slate-900 to-teal-950 text-white rounded-3xl p-5 sm:p-6 shadow-md no-print">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5">
-            <div className="w-14 h-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl font-black text-white shrink-0">
-              {staff.name.charAt(0)}
-            </div>
+            {staff.avatarUrl ? (
+              <img
+                src={staff.avatarUrl}
+                alt={staff.name}
+                className="w-14 h-14 rounded-2xl object-cover border border-white/25 shrink-0"
+              />
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center text-2xl font-black text-white shrink-0">
+                {staff.name.charAt(0)}
+              </div>
+            )}
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-lg sm:text-xl font-black">{staff.name}</h3>
@@ -301,7 +309,7 @@ export const StaffSalaryDetailPage: React.FC<StaffSalaryDetailPageProps> = ({
       </div>
 
       {/* Official Salary Receipt Paper (Printable + Mirror of PDF Receipt) */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden print:border-slate-300 print:shadow-none">
+      <div id="aybyay-salary-detail" className="aybyay-printable-area bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden print:border-slate-300 print:shadow-none">
         <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between no-print">
           <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
             <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />

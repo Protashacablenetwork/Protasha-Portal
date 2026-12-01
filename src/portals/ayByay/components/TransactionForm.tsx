@@ -252,7 +252,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
         if (sheetUrl) {
           const recs = await fetchSheetRecordsFast(sheetUrl, sheetService, { forceFresh: isManual });
           if (reqId !== fetchRequestIdRef.current) return;
-          if (recs && recs.length > 0) {
+          if (recs) {
             const totalPay = recs.reduce((s, r) => s + (r.pay || 0), 0);
             const totalDue = recs.reduce((s, r) => s + (r.due || 0), 0);
             const grandTotal = totalPay + totalDue;
@@ -274,7 +274,12 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
 
             applyBillTotals(grandTotal, totalDue, recs.length, 'live', totalPay);
             if (isManual) {
-              showToast(`✅ ${targetBnMonth} মাসের ${sheetService} (${recs.length} জন) অটো আপডেট হয়েছে`, 'success');
+              showToast(
+                recs.length > 0
+                  ? `✅ ${targetBnMonth} মাসের ${sheetService} (${recs.length} জন) অটো আপডেট হয়েছে`
+                  : `ℹ️ ${targetBnMonth} মাসের ${sheetService} শিট সংযুক্ত (০ জন গ্রাহক)`,
+                recs.length > 0 ? 'success' : 'info'
+              );
             }
             return;
           }

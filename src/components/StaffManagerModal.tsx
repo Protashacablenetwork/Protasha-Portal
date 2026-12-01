@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   ArrowLeft, 
   Plus, 
@@ -17,8 +18,14 @@ import {
   Edit2,
   AlertTriangle,
   Download,
-  CheckCircle2
+  CheckCircle2,
+  Calendar,
+  ChevronDown,
+  FileSpreadsheet,
+  History,
+  Sparkles
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import { Language, QuickHisabOwner, StaffAccount, StaffTransaction, UserSession } from '../types';
 import { initialQuickHisabOwners } from '../data/initialData';
 import { formatCurrency, toBengaliNumber, toEnglishNumber } from '../utils/formatters';
@@ -65,6 +72,15 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
   const [isAddStaffOpen, setIsAddStaffOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffAccount | null>(null);
   const [selectedStaff, setSelectedStaff] = useState<StaffAccount | null>(null);
+
+  // Month Selection & Historical Ledger State (defaults to latest active/running month)
+  const getCurrentYearMonth = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  };
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
+  const [staffDetailMonth, setStaffDetailMonth] = useState<string>(() => getCurrentYearMonth());
+  const [printingMonth, setPrintingMonth] = useState<string>(() => getCurrentYearMonth());
 
   // Custom Confirmation & Toast States
   const [deletingStaff, setDeletingStaff] = useState<StaffAccount | null>(null);
@@ -133,9 +149,116 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     });
   }, [quickHisabOwners]);
 
+  // Format YYYY-MM into friendly Bengali/English label (e.g. '2026-10' -> 'অক্টোবর ২০২৬')
+  const formatMonthLabelBn = (ym: string): string => {
+    if (!ym || ym === 'all') return isBn ? 'সকল মাস (সর্বমোট)' : 'All Time (Total)';
+    const parts = ym.split('-');
+    if (parts.length < 2) return ym;
+    const year = parseInt(parts[0], 10);
+    const monthIdx = parseInt(parts[1], 10) - 1;
+    const monthNamesBn = [
+      'জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন',
+      'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'
+    ];
+    const monthNamesEn = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    if (isBn) {
+      const monthName = monthNamesBn[monthIdx] || parts[1];
+      return `${monthName} ${toBengaliNumber(year)}`;
+    }
+    const monthName = monthNamesEn[monthIdx] || parts[1];
+    return `${monthName} ${year}`;
+  };
+
+  // Compute all available months from all historical transactions across all accounts
+  const availableMonths = useMemo(() => {
+    const monthsSet = new Set<string>();
+    const now = new Date();
+    const currentYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    monthsSet.add(currentYM);
+
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const prevYM = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, '0')}`;
+    monthsSet.add(prevYM);
+
+    (accounts || []).forEach((acc) => {
+      (acc.transactions || []).forEach((tx) => {
+        if (tx.date && tx.date.length >= 7) {
+          const ym = tx.date.substring(0, 7);
+          if (/^\d{4}-\d{2}$/.test(ym)) {
+            monthsSet.add(ym);
+          }
+        }
+      });
+    });
+
+    return Array.from(monthsSet).sort().reverse();
+  }, [accounts]);
+
+  // Compute accounting metrics for an account for a given month ('all' or 'YYYY-MM')
+  const getAccountMonthlyMetrics = (acc: StaffAccount, monthKey: string) => {
+    const allTxs = acc.transactions || [];
+    if (monthKey === 'all') {
+      const txDue = allTxs.filter((t) => t.type === 'due').reduce((s, t) => s + (t.amount || 0), 0);
+      const txCollected = allTxs.filter((t) => t.type === 'collection').reduce((s, t) => s + (t.amount || 0), 0);
+      const periodDue = allTxs.length === 0 && (acc.totalDue || 0) > 0 ? (acc.totalDue || 0) : txDue;
+      const periodCollected = allTxs.length === 0 && (acc.totalCollected || 0) > 0 ? (acc.totalCollected || 0) : txCollected;
+      const closingDue = Math.max(0, periodDue - periodCollected);
+      return {
+        openingBalance: 0,
+        periodDue,
+        periodCollected,
+        closingDue,
+        transactions: allTxs,
+        allTransactionsCount: allTxs.length
+      };
+    }
+
+    // Specific month YYYY-MM (e.g. 2026-10 or 2026-11)
+    const startDate = `${monthKey}-01`;
+    const pastTxs = allTxs.filter((t) => (t.date || '') < startDate);
+    const pastDue = pastTxs.filter((t) => t.type === 'due').reduce((s, t) => s + (t.amount || 0), 0);
+    const pastColl = pastTxs.filter((t) => t.type === 'collection').reduce((s, t) => s + (t.amount || 0), 0);
+    const openingBalance = Math.max(0, pastDue - pastColl);
+
+    const monthTxs = allTxs.filter((t) => (t.date || '').startsWith(monthKey));
+    const periodDue = monthTxs.filter((t) => t.type === 'due').reduce((s, t) => s + (t.amount || 0), 0);
+    const periodCollected = monthTxs.filter((t) => t.type === 'collection').reduce((s, t) => s + (t.amount || 0), 0);
+    const closingDue = Math.max(0, openingBalance + periodDue - periodCollected);
+
+    return {
+      openingBalance,
+      periodDue,
+      periodCollected,
+      closingDue,
+      transactions: monthTxs,
+      allTransactionsCount: allTxs.length
+    };
+  };
+
   // Printable Report Mode State
   const [isPrintingReport, setIsPrintingReport] = useState(false);
   const [printingStaff, setPrintingStaff] = useState<StaffAccount | null>(null);
+
+  // Mark document.body during active modal so @media print isolates #staff-print-portal-root for multi-page output
+  useEffect(() => {
+    if (!isOpen) return;
+    document.body.classList.add('has-staff-print-portal');
+    return () => {
+      document.body.classList.remove('has-staff-print-portal');
+    };
+  }, [isOpen]);
+
+  // Reset selected month to current running local month whenever modal opens
+  useEffect(() => {
+    if (isOpen) {
+      const currentYM = getCurrentYearMonth();
+      setSelectedMonth(currentYM);
+      setStaffDetailMonth(currentYM);
+    }
+  }, [isOpen]);
 
   // Synchronize with props
   useEffect(() => {
@@ -154,7 +277,11 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
   useEffect(() => {
     if (selectedStaff) {
       const updated = accounts.find(a => a.id === selectedStaff.id);
-      if (updated) setSelectedStaff(updated);
+      if (updated) {
+        setSelectedStaff(updated);
+      } else {
+        setSelectedStaff(null);
+      }
     }
   }, [accounts]);
 
@@ -234,40 +361,64 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     };
   }, [isOpen, isAddStaffOpen, entryStaff, editingTx, selectedStaff, isPrintingReport, deletingStaff, deletingTx, onClose]);
 
-  // Accounts with active company due vs settled accounts (0-due idle staff are excluded from main list)
-  const accountsWithDue = React.useMemo(
-    () => accounts.filter((a) => (a.remainingDue || 0) > 0),
-    [accounts]
+  // Accounts with active company due vs settled accounts (based on selectedMonth or all-time)
+  const accountsWithDue = useMemo(
+    () => accounts.filter((a) => {
+      const m = getAccountMonthlyMetrics(a, selectedMonth);
+      return m.closingDue > 0;
+    }),
+    [accounts, selectedMonth]
   );
 
-  const settledAccounts = React.useMemo(
+  const settledAccounts = useMemo(
     () =>
-      accounts.filter(
-        (a) =>
-          (a.remainingDue || 0) <= 0 &&
-          ((a.totalDue || 0) > 0 || (a.totalCollected || 0) > 0 || (a.transactions && a.transactions.length > 0))
-      ),
-    [accounts]
+      accounts.filter((a) => {
+        const m = getAccountMonthlyMetrics(a, selectedMonth);
+        return m.closingDue <= 0 && (m.periodDue > 0 || m.periodCollected > 0 || m.openingBalance > 0);
+      }),
+    [accounts, selectedMonth]
   );
 
-  const reportAccounts = React.useMemo(
-    () =>
-      accounts.filter(
-        (a) =>
-          (a.remainingDue || 0) > 0 ||
-          (a.totalDue || 0) > 0 ||
-          (a.totalCollected || 0) > 0 ||
-          (a.transactions && a.transactions.length > 0)
-      ),
-    [accounts]
+  const getReportAccountsForMonth = (monthKey: string) =>
+    accounts.filter((a) => {
+      const m = getAccountMonthlyMetrics(a, monthKey);
+      return (
+        m.closingDue !== 0 ||
+        m.periodDue > 0 ||
+        m.periodCollected > 0 ||
+        m.openingBalance !== 0 ||
+        (monthKey === 'all' && ((a.totalDue || 0) > 0 || (a.totalCollected || 0) > 0 || (a.transactions || []).length > 0))
+      );
+    });
+
+  const reportAccounts = useMemo(
+    () => getReportAccountsForMonth(selectedMonth),
+    [accounts, selectedMonth]
   );
+
+  // Aggregate totals across company due accounts for the selected month or all time
+  const periodTotals = useMemo(() => {
+    let dueSum = 0;
+    let collSum = 0;
+    let remainingSum = 0;
+    accounts.forEach((a) => {
+      const m = getAccountMonthlyMetrics(a, selectedMonth);
+      dueSum += (m.periodDue + m.openingBalance);
+      collSum += m.periodCollected;
+      remainingSum += m.closingDue;
+    });
+    return {
+      totalDues: dueSum,
+      totalCollected: collSum,
+      netRemainingDue: remainingSum,
+    };
+  }, [accounts, selectedMonth]);
 
   if (!isOpen) return null;
 
-  // Aggregate totals across company due accounts
-  const totalDues = accounts.reduce((sum, a) => sum + (a.totalDue || 0), 0);
-  const totalCollected = accounts.reduce((sum, a) => sum + (a.totalCollected || 0), 0);
-  const netRemainingDue = accounts.reduce((sum, a) => sum + (a.remainingDue || 0), 0);
+  const totalDues = periodTotals.totalDues;
+  const totalCollected = periodTotals.totalCollected;
+  const netRemainingDue = periodTotals.netRemainingDue;
 
   // Filter visible due accounts by search query
   const activeTabAccounts = dueViewMode === 'settled' ? settledAccounts : accountsWithDue;
@@ -588,9 +739,10 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     const staffName = deletingStaff.name;
     const updated = accounts.filter(a => a.id !== staffId);
     setAccounts(updated);
-    onSaveStaffAccounts(updated);
     if (onDeleteStaffAccount) {
       onDeleteStaffAccount(staffId);
+    } else {
+      onSaveStaffAccounts(updated);
     }
     if (selectedStaff?.id === staffId) setSelectedStaff(null);
     if (onLogAction) {
@@ -868,9 +1020,10 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     setDeletingTx(null);
 
     // Synchronize to Cloud & Server
-    onSaveStaffAccounts(sanitizedList);
     if (onDeleteStaffTransaction) {
       onDeleteStaffTransaction(staffId, txId);
+    } else {
+      onSaveStaffAccounts(sanitizedList);
     }
     if (onLogAction) {
       onLogAction('Staff Transaction Deleted', 'স্টাফ লেনদেন এন্ট্রি বাতিল', `Staff: ${staffId}, Entry: ${txId}`);
@@ -878,12 +1031,14 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     showToast('লেনদেন রেকর্ড সফলভাবে মুছে ফেলা হয়েছে এবং ক্লাউডে সংরক্ষিত হয়েছে!');
   };
 
-  // Print & PDF Export Handler
-  const handlePrintPDF = (staffArg?: StaffAccount | null | any) => {
+  // Print & PDF Export Handler (Supports selected month)
+  const handlePrintPDF = (staffArg?: StaffAccount | null | any, monthArg?: string) => {
     try {
       sounds.playSuccess();
       const validStaff = (staffArg && typeof staffArg === 'object' && 'id' in staffArg && 'name' in staffArg && !('nativeEvent' in staffArg)) ? staffArg : null;
       setPrintingStaff(validStaff);
+      const targetMonth = monthArg || (validStaff ? staffDetailMonth : selectedMonth);
+      setPrintingMonth(targetMonth);
       setIsPrintingReport(true);
       window.history.pushState({ staffModal: 'print' }, '');
       setTimeout(() => {
@@ -899,12 +1054,29 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
     }
   };
 
-  // Direct File Download Handler
-  const handleDownloadDirectFile = () => {
+  // Direct File Download Handler (Supports selected month & multi-page print)
+  const handleDownloadDirectFile = (staffArg?: StaffAccount | null, monthArg?: string) => {
     sounds.playSuccess();
-    const docTitle = printingStaff ? `${printingStaff.name}_স্টাফ_হিসাব_রিপোর্ট` : 'স্টাফ_কালেকশন_ও_কোম্পানি_পাওনা_রিপোর্ট';
+    const targetStaff = staffArg || printingStaff;
+    const targetMonth = monthArg || (targetStaff ? staffDetailMonth : selectedMonth);
+    const monthLabel = formatMonthLabelBn(targetMonth);
+    const docTitle = targetStaff ? `${targetStaff.name}_হিসাব_রিপোর্ট_${targetMonth}` : `কোম্পানি_পাওনা_রিপোর্ট_${targetMonth}`;
     const filename = `${docTitle}_${new Date().toISOString().split('T')[0]}.html`;
-    const currentMonth = new Intl.DateTimeFormat('bn-BD', { month: 'long' }).format(new Date());
+
+    const staffMetrics = targetStaff ? getAccountMonthlyMetrics(targetStaff, targetMonth) : null;
+    const sortedTxs = targetStaff && staffMetrics ? getSortedTransactions(staffMetrics.transactions) : [];
+    const targetAccounts = !targetStaff ? getReportAccountsForMonth(targetMonth) : [];
+    const overallTotals = targetAccounts.reduce(
+      (acc, st) => {
+        const m = getAccountMonthlyMetrics(st, targetMonth);
+        acc.opening += m.openingBalance;
+        acc.due += m.periodDue;
+        acc.collected += m.periodCollected;
+        acc.closing += m.closingDue;
+        return acc;
+      },
+      { opening: 0, due: 0, collected: 0, closing: 0 }
+    );
 
     const htmlContent = `<!DOCTYPE html>
 <html lang="bn">
@@ -913,36 +1085,80 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
   <title>${docTitle}</title>
   <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
   <style>
+    @page { size: A4 portrait; margin: 10mm 12mm; }
     body { font-family: 'Hind Siliguri', sans-serif; background-color: #ffffff; color: #000; margin: 0; padding: 24px; }
     .report-wrapper { max-width: 820px; margin: 0 auto; }
     
-    .ledger-top { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; font-weight: bold; font-size: 16px; }
-    .staff-title { font-size: 18px; font-weight: 700; text-decoration: none; text-align: center; flex: 1; }
-    .month-title { font-size: 15px; font-weight: 700; white-space: nowrap; }
+    .no-print-bar { display: flex; justify-content: flex-end; gap: 10px; margin-bottom: 14px; }
+    .no-print-btn { background: #E52E2E; color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-weight: 700; font-size: 13px; cursor: pointer; font-family: inherit; }
 
-    table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 13px; }
+    .ledger-top { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; font-weight: bold; font-size: 16px; border-bottom: 2px solid #000; padding-bottom: 8px; page-break-inside: avoid; break-inside: avoid; }
+    .staff-title { font-size: 18px; font-weight: 700; text-align: left; }
+    .month-title { font-size: 14px; font-weight: 700; background: #f1f5f9; padding: 4px 10px; border-radius: 6px; border: 1px solid #cbd5e1; }
+
+    .summary-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; background: #f8fafc; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+    .summary-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px; background: #f8fafc; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+    .summary-box p { margin: 0; }
+    .summary-box .title { font-size: 11px; font-weight: bold; color: #64748b; }
+    .summary-box .val { font-size: 16px; font-weight: 900; color: #0f172a; }
+
+    table { width: 100%; border-collapse: collapse; margin-bottom: 24px; font-size: 12px; page-break-inside: auto; break-inside: auto; }
+    thead { display: table-header-group; }
+    tfoot { display: table-footer-group; }
+    tr { page-break-inside: avoid; break-inside: avoid; }
     th { background-color: #cbd5e1; border: 1.5px solid #000; padding: 7px 4px; text-align: center; font-weight: 700; color: #000; }
     td { border: 1.5px solid #000; padding: 6px 6px; text-align: center; color: #000; height: 26px; }
     .text-left { text-align: left; }
     .text-right { text-align: right; }
     .font-bold { font-weight: 700; }
 
-    .sig-section { display: flex; justify-content: space-between; margin-top: 60px; padding: 0 40px; }
+    .sig-section { display: flex; justify-content: space-between; margin-top: 48px; padding: 0 40px; page-break-inside: avoid; break-inside: avoid; }
     .sig-box { border-top: 1.5px solid #000; width: 160px; text-align: center; font-size: 13px; font-weight: bold; padding-top: 6px; }
 
     @media print {
-      body { padding: 0; }
+      html, body { height: auto !important; overflow: visible !important; padding: 0 !important; }
+      .report-wrapper { max-width: 100% !important; width: 100% !important; margin: 0 !important; }
       .no-print { display: none !important; }
     }
   </style>
 </head>
 <body>
   <div class="report-wrapper">
-    ${printingStaff ? `
+    <div class="no-print no-print-bar">
+      <button type="button" class="no-print-btn" onclick="window.print()">প্রিন্ট / PDF সেভ করুন</button>
+    </div>
+
+    <div style="text-align: center; margin-bottom: 16px; border-bottom: 2px solid #000; padding-bottom: 10px; page-break-inside: avoid; break-inside: avoid;">
+      <h1 style="margin: 0; font-size: 22px; font-weight: 900;">প্রত্যাশা ক্যাবল নেটওয়ার্ক</h1>
+      <p style="margin: 4px 0 0 0; font-size: 13px; font-weight: bold; color: #334155;">
+        ${targetStaff ? `ব্যক্তিগত হিসাব খাতা অডিট রিপোর্ট - ${targetStaff.name} (${targetStaff.role})` : 'কালেকশন ও কোম্পানি পাওনা সার্বিক অডিট রিপোর্ট'}
+      </p>
+      <p style="margin: 2px 0 0 0; font-size: 11px; color: #64748b;">হেড অফিস: ইসলামপুর ও জামালপুর অঞ্চল | হেল্পলাইন: ০১৭৭৭-৮৭৭২০৭</p>
+    </div>
+
+    ${targetStaff && staffMetrics ? `
       <div class="ledger-top">
-        <div style="width: 100px;"></div>
-        <div class="staff-title">${printingStaff.name} হিসাব</div>
-        <div class="month-title">মাস ঃ ${currentMonth}</div>
+        <div class="staff-title">${targetStaff.name} হিসাব (${targetStaff.phone || '-'})</div>
+        <div class="month-title">মাস ঃ ${monthLabel}</div>
+      </div>
+
+      <div class="summary-grid">
+        <div class="summary-box">
+          <p class="title">পূর্ববর্তী জের</p>
+          <p class="val" style="color: #b45309;">৳ ${toBengaliNumber(staffMetrics.openingBalance)}</p>
+        </div>
+        <div class="summary-box">
+          <p class="title">মাসের পাওনা</p>
+          <p class="val" style="color: #be123c;">৳ ${toBengaliNumber(staffMetrics.periodDue)}</p>
+        </div>
+        <div class="summary-box">
+          <p class="title">কালেকশন জমা</p>
+          <p class="val" style="color: #047857;">৳ ${toBengaliNumber(staffMetrics.periodCollected)}</p>
+        </div>
+        <div class="summary-box">
+          <p class="title">অবশিষ্ট পাওনা</p>
+          <p class="val">৳ ${toBengaliNumber(staffMetrics.closingDue)}</p>
+        </div>
       </div>
 
       <table>
@@ -959,42 +1175,58 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
           </tr>
         </thead>
         <tbody>
-          ${getSortedTransactions(printingStaff.transactions || []).map((tx, idx) => `
+          ${staffMetrics.openingBalance > 0 ? `
+            <tr style="background-color: #fef3c7; font-weight: bold;">
+              <td>১</td>
+              <td>${targetMonth !== 'all' ? `${targetMonth}-01` : '-'}</td>
+              <td>-</td>
+              <td class="text-left font-bold" style="color: #92400e;">পূর্ববর্তী মাসের জের / বকেয়া স্থানান্তর</td>
+              <td class="text-left">-</td>
+              <td class="text-right font-bold" style="color: #92400e;">${toBengaliNumber(staffMetrics.openingBalance)}</td>
+              <td>পূর্বের হিসাব</td>
+              <td class="font-bold" style="color: #b45309;">জের</td>
+            </tr>
+          ` : ''}
+          ${sortedTxs.map((tx, idx) => `
             <tr>
-              <td>${toBengaliNumber(idx + 1)}</td>
+              <td>${toBengaliNumber(idx + 1 + (staffMetrics.openingBalance > 0 ? 1 : 0))}</td>
               <td>${tx.date || '-'}</td>
               <td>${tx.userName || '-'}</td>
               <td class="text-left font-bold">${tx.customerName || tx.note || '-'}</td>
               <td class="text-left">${tx.customerAddress || '-'}</td>
               <td class="text-right font-bold">${toBengaliNumber(tx.amount)}</td>
               <td>${tx.reference || '-'}</td>
-              <td class="font-bold">${tx.type === 'due' ? 'পাওনা' : 'জমা'}</td>
+              <td class="font-bold" style="color: ${tx.type === 'due' ? '#be123c' : '#047857'};">${tx.type === 'due' ? 'পাওনা' : 'জমা'}</td>
             </tr>
           `).join('')}
-          ${Array.from({ length: Math.max(0, 16 - (printingStaff.transactions || []).length) }).map(() => `
-            <tr>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-              <td></td>
-            </tr>
-          `).join('')}
-          <tr class="font-bold">
-            <td colspan="5" class="text-right" style="padding-right: 15px;">মোট</td>
-            <td class="text-right font-bold">${toBengaliNumber(printingStaff.totalDue || 0)}</td>
-            <td></td>
-            <td></td>
+          <tr class="font-bold" style="background-color: #f1f5f9;">
+            <td colspan="5" class="text-right" style="padding-right: 15px;">
+              ${staffMetrics.openingBalance > 0 ? `মোট (জের ${toBengaliNumber(staffMetrics.openingBalance)} + পাওনা ${toBengaliNumber(staffMetrics.periodDue)} - জমা ${toBengaliNumber(staffMetrics.periodCollected)}) =` : 'মোট সমাপনী বকেয়া পাওনা :'}
+            </td>
+            <td class="text-right font-bold">${toBengaliNumber(staffMetrics.closingDue)}</td>
+            <td colspan="2">${staffMetrics.closingDue > 0 ? 'বকেয়া রয়েছে' : 'পরিশোধিত'}</td>
           </tr>
         </tbody>
       </table>
     ` : `
-      <div style="text-align: center; margin-bottom: 20px;">
-        <h2 style="margin: 0; font-size: 20px;">প্রত্যাশা ক্যাবল নেটওয়ার্ক</h2>
-        <p style="margin: 4px 0; font-size: 13px;">কালেকশন ও কোম্পানি পাওনা সার্বিক অডিট রিপোর্ট</p>
+      <div class="ledger-top">
+        <div class="staff-title">কালেকশন ও কোম্পানি পাওনা তালিকা (মোট ${toBengaliNumber(targetAccounts.length)} জন)</div>
+        <div class="month-title">মাস ঃ ${monthLabel}</div>
+      </div>
+
+      <div class="summary-grid-3">
+        <div class="summary-box">
+          <p class="title">মোট কোম্পানি পাওনা (জের সহ)</p>
+          <p class="val" style="color: #be123c;">৳ ${toBengaliNumber(overallTotals.opening + overallTotals.due)}</p>
+        </div>
+        <div class="summary-box">
+          <p class="title">মোট কালেকশন জমা</p>
+          <p class="val" style="color: #047857;">৳ ${toBengaliNumber(overallTotals.collected)}</p>
+        </div>
+        <div class="summary-box">
+          <p class="title">নীট অবশিষ্ট পাওনা</p>
+          <p class="val">৳ ${toBengaliNumber(overallTotals.closing)}</p>
+        </div>
       </div>
 
       <table>
@@ -1003,22 +1235,34 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
             <th>ক্রমিক</th>
             <th>নাম ও পরিচয় / পদবী</th>
             <th>ফোন নম্বর</th>
-            <th>মোট পাওনা</th>
+            <th>পূর্বের জের</th>
+            <th>নতুন পাওনা</th>
             <th>কালেকশন জমা</th>
             <th>অবশিষ্ট পাওনা</th>
           </tr>
         </thead>
         <tbody>
-          ${reportAccounts.map((st, idx) => `
-            <tr>
-              <td>${toBengaliNumber(idx + 1)}</td>
-              <td class="text-left font-bold">${st.name} (${st.role})</td>
-              <td>${st.phone}</td>
-              <td class="text-right font-bold">${toBengaliNumber(st.totalDue)}</td>
-              <td class="text-right font-bold">${toBengaliNumber(st.totalCollected)}</td>
-              <td class="text-right font-bold">${toBengaliNumber(st.remainingDue)}</td>
-            </tr>
-          `).join('')}
+          ${targetAccounts.map((st, idx) => {
+            const m = getAccountMonthlyMetrics(st, targetMonth);
+            return `
+              <tr>
+                <td>${toBengaliNumber(idx + 1)}</td>
+                <td class="text-left font-bold">${st.name} (${st.role})</td>
+                <td>${st.phone || '-'}</td>
+                <td class="text-right font-bold">${toBengaliNumber(m.openingBalance)}</td>
+                <td class="text-right font-bold">${toBengaliNumber(m.periodDue)}</td>
+                <td class="text-right font-bold">${toBengaliNumber(m.periodCollected)}</td>
+                <td class="text-right font-bold">${toBengaliNumber(m.closingDue)}</td>
+              </tr>
+            `;
+          }).join('')}
+          <tr class="font-bold" style="background-color: #f1f5f9;">
+            <td colspan="3" class="text-right" style="padding-right: 12px;">সর্বমোট (${toBengaliNumber(targetAccounts.length)} জন) =</td>
+            <td class="text-right font-bold" style="color: #b45309;">${toBengaliNumber(overallTotals.opening)}</td>
+            <td class="text-right font-bold" style="color: #be123c;">${toBengaliNumber(overallTotals.due)}</td>
+            <td class="text-right font-bold" style="color: #047857;">${toBengaliNumber(overallTotals.collected)}</td>
+            <td class="text-right font-bold">${toBengaliNumber(overallTotals.closing)}</td>
+          </tr>
         </tbody>
       </table>
     `}
@@ -1042,81 +1286,214 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     }, 250);
-    showToast('রিপোর্ট ফাইলটি সরাসরি আপনার ডিভাইসে সেভ হয়েছে!');
+    showToast(isBn ? 'রিপোর্ট ফাইলটি সরাসরি ডিভাইসে সেভ হয়েছে!' : 'Report saved to device!');
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 flex flex-col select-none animate-in slide-in-from-bottom duration-200">
-      
-      {/* Printable Report View Sheet (Invisible during normal view, rendered during window.print()) */}
-      <div className={`print:block ${isPrintingReport ? 'block' : 'hidden'} fixed inset-0 z-[100] bg-white text-slate-900 p-4 sm:p-8 overflow-y-auto`}>
-        <div id="printable-staff-report" className="max-w-3xl mx-auto space-y-6 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
-          
-          {/* Company Printable Header */}
-          <div className="flex items-center justify-between border-b-2 border-slate-900 pb-4">
-            <div>
-              <h1 className="text-2xl font-black uppercase text-slate-900 tracking-tight">
-                প্রত্যাশা ক্যাবল নেটওয়ার্ক
-              </h1>
-              <p className="text-xs font-bold text-slate-600 mt-1">
-                {printingStaff ? `ব্যক্তিগত হিসাব খাতা অডিট রিপোর্ট - ${printingStaff.name}` : 'কালেকশন ও কোম্পানি পাওনা খাতা অডিট রিপোর্ট'}
-              </p>
-              <p className="text-[11px] text-slate-500">
-                হেড অফিস: ইসলামপুর ও জামালপুর অঞ্চল | হেল্পলাইন: ০১৭৭৭-৮৭৭২০৭
-              </p>
-            </div>
-            <div className="text-right">
-              <span className="px-3 py-1 bg-slate-900 text-white font-extrabold text-xs rounded-md inline-block">
-                অফিসিয়াল রিপোর্ট
-              </span>
-              <p className="text-[11px] font-bold text-slate-600 mt-2">
-                তারিখ: {new Date().toLocaleDateString('bn-BD')}
-              </p>
-              <p className="text-[10px] text-slate-500">
-                প্রিন্ট সময়: {new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true })}
-              </p>
-            </div>
-          </div>
+  // Export Individual Staff Ledger to Excel (.xlsx)
+  const handleExportStaffExcel = (staff: StaffAccount, monthKey?: string) => {
+    sounds.playSuccess();
+    const targetMonth = monthKey || staffDetailMonth || 'all';
+    const metrics = getAccountMonthlyMetrics(staff, targetMonth);
+    const monthLabel = formatMonthLabelBn(targetMonth);
+    
+    const rows: any[] = [];
+    rows.push(['প্রত্যাশা ক্যাবল নেটওয়ার্ক - স্টাফ লেনদেন হিসাব খাতা']);
+    rows.push([`নাম: ${staff.name}`, `পদবী: ${staff.role}`, `ফোন: ${staff.phone || '-'}`]);
+    rows.push([`হিসাবের মাস / সময়কাল: ${monthLabel}`, `ডাউনলোড তারিখ: ${new Date().toLocaleDateString('bn-BD')}`]);
+    rows.push([]);
+    rows.push(['ক্রমিক', 'তারিখ', 'ইউজার কোড', 'নাম / বিবরণ', 'ঠিকানা', 'টাকা (৳)', 'রেফারেন্স', 'ধরণ']);
 
-          {printingStaff ? (
+    let serial = 1;
+    if (metrics.openingBalance > 0) {
+      rows.push([
+        serial++,
+        targetMonth !== 'all' ? `${targetMonth}-01` : '-',
+        '-',
+        'পূর্ববর্তী মাসের জের / বকেয়া স্থানান্তর',
+        '-',
+        metrics.openingBalance,
+        'পূর্বের হিসাব',
+        'প্রারম্ভিক জের'
+      ]);
+    }
+
+    const sortedTxs = getSortedTransactions(metrics.transactions);
+    sortedTxs.forEach((tx) => {
+      rows.push([
+        serial++,
+        tx.date || '-',
+        tx.userName || '-',
+        tx.customerName || tx.note || '-',
+        tx.customerAddress || '-',
+        tx.amount || 0,
+        tx.reference || '-',
+        tx.type === 'due' ? 'কোম্পানি পাওনা' : 'কালেকশন জমা'
+      ]);
+    });
+
+    rows.push([]);
+    rows.push(['সারসংক্ষেপ হিসাব:']);
+    if (metrics.openingBalance > 0) {
+      rows.push(['পূর্ববর্তী মাসের জের', '', '', '', '', metrics.openingBalance]);
+    }
+    rows.push(['এই মাসের নতুন পাওনা', '', '', '', '', metrics.periodDue]);
+    rows.push(['এই মাসের কালেকশন জমা', '', '', '', '', metrics.periodCollected]);
+    rows.push(['সমাপনী অবশিষ্ট পাওনা', '', '', '', '', metrics.closingDue]);
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'হিসাব খাতা');
+    
+    const cleanName = staff.name.replace(/[^a-zA-Z0-9\u0980-\u09FF]/g, '_');
+    XLSX.writeFile(wb, `Protyasha_Ledger_${cleanName}_${targetMonth}.xlsx`);
+    showToast(isBn ? 'এক্সেল ফাইল ডাউনলোড সম্পন্ন হয়েছে!' : 'Excel file downloaded successfully!');
+  };
+
+  // Export Overall Company Dues to Excel (.xlsx)
+  const handleExportOverallExcel = (monthKey?: string) => {
+    sounds.playSuccess();
+    const targetMonth = monthKey || selectedMonth || 'all';
+    const monthLabel = formatMonthLabelBn(targetMonth);
+    const targetAccounts = getReportAccountsForMonth(targetMonth);
+    const rows: any[] = [];
+    rows.push(['প্রত্যাশা ক্যাবল নেটওয়ার্ক - কালেকশন ও কোম্পানি পাওনা সার্বিক হিসাব']);
+    rows.push([`হিসাবের মাস / সময়কাল: ${monthLabel}`, `ডাউনলোড তারিখ: ${new Date().toLocaleDateString('bn-BD')}`]);
+    rows.push([]);
+    rows.push(['ক্রমিক', 'নাম ও পদবী', 'ফোন নম্বর', 'পূর্বের জের (৳)', 'নতুন পাওনা (৳)', 'কালেকশন জমা (৳)', 'অবশিষ্ট পাওনা (৳)']);
+
+    let sumOpen = 0;
+    let sumDue = 0;
+    let sumColl = 0;
+    let sumClose = 0;
+
+    targetAccounts.forEach((st, idx) => {
+      const m = getAccountMonthlyMetrics(st, targetMonth);
+      sumOpen += m.openingBalance;
+      sumDue += m.periodDue;
+      sumColl += m.periodCollected;
+      sumClose += m.closingDue;
+      rows.push([
+        idx + 1,
+        `${st.name} (${st.role})`,
+        st.phone || '-',
+        m.openingBalance,
+        m.periodDue,
+        m.periodCollected,
+        m.closingDue
+      ]);
+    });
+
+    rows.push(['', `সর্বমোট (${targetAccounts.length} জন)`, '', sumOpen, sumDue, sumColl, sumClose]);
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'সার্বিক পাওনা');
+    XLSX.writeFile(wb, `Protyasha_Company_Dues_${targetMonth}.xlsx`);
+    showToast(isBn ? 'সার্বিক এক্সেল ফাইল ডাউনলোড সম্পন্ন হয়েছে!' : 'Overall Excel file downloaded!');
+  };
+
+  const printOverallAccounts = getReportAccountsForMonth(printingMonth);
+  const printOverallTotals = printOverallAccounts.reduce(
+    (acc, st) => {
+      const m = getAccountMonthlyMetrics(st, printingMonth);
+      acc.opening += m.openingBalance;
+      acc.due += m.periodDue;
+      acc.collected += m.periodCollected;
+      acc.closing += m.closingDue;
+      return acc;
+    },
+    { opening: 0, due: 0, collected: 0, closing: 0 }
+  );
+
+  const printablePortalSheet = (
+    <div
+      id="staff-print-portal-root"
+      className={`${
+        isPrintingReport
+          ? 'fixed inset-0 z-[100] bg-white text-slate-900 p-4 sm:p-8 overflow-y-auto'
+          : 'hidden'
+      } print:block print:static print:inset-auto print:z-auto print:bg-white print:text-slate-900 print:p-0 print:m-0 print:overflow-visible print:h-auto print:max-h-none`}
+    >
+      <div
+        id="printable-staff-report"
+        className="max-w-3xl mx-auto space-y-6 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs print:max-w-none print:w-full print:p-0 print:border-0 print:rounded-none print:shadow-none"
+      >
+        {/* Company Printable Header */}
+        <div className="staff-print-keep-together flex items-center justify-between border-b-2 border-slate-900 pb-4">
+          <div>
+            <h1 className="text-2xl font-black uppercase text-slate-900 tracking-tight">
+              প্রত্যাশা ক্যাবল নেটওয়ার্ক
+            </h1>
+            <p className="text-xs font-bold text-slate-600 mt-1">
+              {printingStaff ? `ব্যক্তিগত হিসাব খাতা অডিট রিপোর্ট - ${printingStaff.name}` : 'কালেকশন ও কোম্পানি পাওনা খাতা অডিট রিপোর্ট'}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              হেড অফিস: ইসলামপুর ও জামালপুর অঞ্চল | হেল্পলাইন: ০১৭৭৭-৮৭৭২০৭
+            </p>
+          </div>
+          <div className="text-right">
+            <span className="px-3 py-1 bg-slate-900 text-white font-extrabold text-xs rounded-md inline-block">
+              অফিসিয়াল রিপোর্ট
+            </span>
+            <p className="text-[11px] font-bold text-slate-600 mt-2">
+              তারিখ: {new Date().toLocaleDateString('bn-BD')}
+            </p>
+            <p className="text-[10px] text-slate-500">
+              প্রিন্ট সময়: {new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true })}
+            </p>
+          </div>
+        </div>
+
+        {printingStaff ? (() => {
+          const printingStaffMetrics = getAccountMonthlyMetrics(printingStaff, printingMonth);
+          const sortedPrintingTxs = getSortedTransactions(printingStaffMetrics.transactions || []);
+          return (
             /* INDIVIDUAL STAFF PDF REPORT SHEET */
             <div className="space-y-6">
               {/* Individual Profile Header */}
-              <div className="flex items-center gap-4 bg-slate-50 p-4 rounded-xl border border-slate-300">
+              <div className="staff-print-keep-together flex items-center gap-4 bg-slate-50 p-4 rounded-xl border border-slate-300">
                 {printingStaff.avatarUrl && (
                   <img src={printingStaff.avatarUrl} alt={printingStaff.name} className="w-14 h-14 rounded-xl object-cover border border-slate-300" />
                 )}
                 <div className="flex-1">
                   <h2 className="text-lg font-black text-slate-900">{printingStaff.name}</h2>
-                  <p className="text-xs text-slate-600 font-bold">{printingStaff.role} • ফোন: {printingStaff.phone}</p>
+                  <p className="text-xs text-slate-600 font-bold">{printingStaff.role} • ফোন: {printingStaff.phone || '-'}</p>
                   {printingStaff.notes && <p className="text-xs text-slate-500 mt-0.5">নোট: {printingStaff.notes}</p>}
                 </div>
               </div>
 
               {/* Individual Summary Box */}
-              <div className="grid grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-300 text-center">
+              <div className="staff-print-keep-together grid grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-300 text-center">
                 <div>
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">মোট কোম্পানি পাওনা</p>
-                  <p className="text-lg font-black text-rose-700">{formatCurrency(printingStaff.totalDue, lang)}</p>
-                </div>
-                <div className="border-x border-slate-300">
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">মোট কালেকশন জমা</p>
-                  <p className="text-lg font-black text-emerald-700">{formatCurrency(printingStaff.totalCollected, lang)}</p>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase">পূর্ববর্তী জের</p>
+                  <p className="text-base font-black text-amber-700">{formatCurrency(printingStaffMetrics.openingBalance, lang)}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">নীট অবশিষ্ট পাওনা</p>
-                  <p className="text-lg font-black text-slate-900">{formatCurrency(printingStaff.remainingDue, lang)}</p>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase">মাসের পাওনা</p>
+                  <p className="text-base font-black text-rose-700">{formatCurrency(printingStaffMetrics.periodDue, lang)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase">কালেকশন জমা</p>
+                  <p className="text-base font-black text-emerald-700">{formatCurrency(printingStaffMetrics.periodCollected, lang)}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase">অবশিষ্ট পাওনা</p>
+                  <p className="text-base font-black text-slate-900">{formatCurrency(printingStaffMetrics.closingDue, lang)}</p>
                 </div>
               </div>
 
-              {/* Individual Transaction Ledger Table (Matching User's Reference Format) */}
+              {/* Individual Transaction Ledger Table */}
               <div className="space-y-3">
-                <div className="flex justify-between items-center border-b-2 border-black pb-2 text-sm font-bold text-slate-900">
-                  <span className="text-base font-black">{printingStaff.name} হিসাব</span>
-                  <span>মাস : {new Intl.DateTimeFormat('bn-BD', { month: 'long' }).format(new Date())}</span>
+                <div className="staff-print-keep-together flex justify-between items-center border-b-2 border-black pb-2 text-sm font-bold text-slate-900">
+                  <span className="text-base font-black">
+                    {printingStaff.name} হিসাব ({toBengaliNumber(sortedPrintingTxs.length)}টি এন্ট্রি)
+                  </span>
+                  <span className="bg-slate-100 px-3 py-1 rounded-md border border-slate-300">
+                    মাস : {formatMonthLabelBn(printingMonth)}
+                  </span>
                 </div>
 
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto print:overflow-visible">
                   <table className="w-full border-collapse border border-black text-xs text-slate-900">
                     <thead>
                       <tr className="bg-slate-200 text-slate-900 font-bold">
@@ -1131,23 +1508,37 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {getSortedTransactions(printingStaff.transactions || []).map((tx, idx) => (
+                      {printingStaffMetrics.openingBalance > 0 && (
+                        <tr className="bg-amber-50/80 font-bold">
+                          <td className="border border-black p-2 text-center">১</td>
+                          <td className="border border-black p-2 text-center">{printingMonth !== 'all' ? `${printingMonth}-01` : '-'}</td>
+                          <td className="border border-black p-2 text-center">-</td>
+                          <td className="border border-black p-2 text-left text-amber-900 font-bold">পূর্ববর্তী মাসের জের / বকেয়া স্থানান্তর</td>
+                          <td className="border border-black p-2 text-left">-</td>
+                          <td className="border border-black p-2 text-right font-black text-amber-900">{toBengaliNumber(printingStaffMetrics.openingBalance)}</td>
+                          <td className="border border-black p-2 text-center">পূর্বের হিসাব</td>
+                          <td className="border border-black p-2 text-center font-bold text-amber-800">জের</td>
+                        </tr>
+                      )}
+                      {sortedPrintingTxs.map((tx, idx) => (
                         <tr key={tx.id || idx} className="hover:bg-slate-50">
-                          <td className="border border-black p-2 text-center font-bold">{toBengaliNumber(idx + 1)}</td>
+                          <td className="border border-black p-2 text-center font-bold">
+                            {toBengaliNumber(idx + 1 + (printingStaffMetrics.openingBalance > 0 ? 1 : 0))}
+                          </td>
                           <td className="border border-black p-2 text-center">{tx.date || '-'}</td>
                           <td className="border border-black p-2 text-center">{tx.userName || '-'}</td>
                           <td className="border border-black p-2 text-left font-medium">{tx.customerName || tx.note || '-'}</td>
                           <td className="border border-black p-2 text-left">{tx.customerAddress || '-'}</td>
                           <td className="border border-black p-2 text-right font-black">{toBengaliNumber(tx.amount)}</td>
                           <td className="border border-black p-2 text-center">{tx.reference || '-'}</td>
-                          <td className="border border-black p-2 text-center font-bold text-rose-600">
+                          <td className={`border border-black p-2 text-center font-bold ${tx.type === 'due' ? 'text-rose-600' : 'text-emerald-700'}`}>
                             {tx.type === 'due' ? 'পাওনা' : 'জমা'}
                           </td>
                         </tr>
                       ))}
 
-                      {/* Empty rows to complete ledger page look like notebook */}
-                      {Array.from({ length: Math.max(0, 10 - (printingStaff.transactions || []).length) }).map((_, emptyIdx) => (
+                      {/* Empty rows only when entries are few to keep notebook format */}
+                      {Array.from({ length: Math.max(0, 8 - sortedPrintingTxs.length) }).map((_, emptyIdx) => (
                         <tr key={`empty-${emptyIdx}`}>
                           <td className="border border-black p-2 h-7 text-center"></td>
                           <td className="border border-black p-2 text-center"></td>
@@ -1161,118 +1552,153 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                       ))}
 
                       <tr className="font-bold bg-slate-100 text-slate-900">
-                        <td colSpan={5} className="border border-black p-2 text-right pr-4 font-black">মোট</td>
-                        <td className="border border-black p-2 text-right font-black">{toBengaliNumber(printingStaff.totalDue || 0)}</td>
-                        <td className="border border-black p-2 text-center"></td>
-                        <td className="border border-black p-2 text-center"></td>
+                        <td colSpan={5} className="border border-black p-2 text-right pr-4 font-black">
+                          {printingStaffMetrics.openingBalance > 0 
+                            ? `মোট (জের ${toBengaliNumber(printingStaffMetrics.openingBalance)} + পাওনা ${toBengaliNumber(printingStaffMetrics.periodDue)} - জমা ${toBengaliNumber(printingStaffMetrics.periodCollected)}) =` 
+                            : 'মোট সমাপনী বকেয়া পাওনা :'}
+                        </td>
+                        <td className="border border-black p-2 text-right font-black">
+                          {toBengaliNumber(printingStaffMetrics.closingDue)}
+                        </td>
+                        <td className="border border-black p-2 text-center" colSpan={2}>
+                          {printingStaffMetrics.closingDue > 0 ? 'বকেয়া রয়েছে' : 'পরিশোধিত'}
+                        </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
               </div>
             </div>
-          ) : (
-            /* ALL STAFF OVERALL REPORT SHEET */
-            <div className="space-y-6">
-              {/* Report Summary Cards */}
-              <div className="grid grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-300">
-                <div className="text-center">
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">মোট কোম্পানি পাওনা</p>
-                  <p className="text-lg font-black text-rose-700">{formatCurrency(totalDues, lang)}</p>
-                </div>
-                <div className="text-center border-x border-slate-300">
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">মোট সংগৃহীত / জমা</p>
-                  <p className="text-lg font-black text-emerald-700">{formatCurrency(totalCollected, lang)}</p>
-                </div>
-                <div className="text-center">
-                  <p className="text-[11px] font-bold text-slate-500 uppercase">নীট অবশিষ্ট পাওনা</p>
-                  <p className="text-lg font-black text-indigo-900">{formatCurrency(netRemainingDue, lang)}</p>
-                </div>
-              </div>
+          );
+        })() : (
+          /* ALL STAFF OVERALL REPORT SHEET */
+          <div className="space-y-6">
+            {/* Header Title for Month */}
+            <div className="staff-print-keep-together flex justify-between items-center border-b border-slate-300 pb-2">
+              <h2 className="text-sm font-bold text-slate-700 uppercase">কালেকশন ও কোম্পানি পাওনা সার্বিক হিসাব</h2>
+              <span className="text-xs font-bold bg-slate-100 px-3 py-1 rounded-md border border-slate-300">
+                মাস : {formatMonthLabelBn(printingMonth)}
+              </span>
+            </div>
 
-              {/* Printable Company Due Table */}
-              <div>
-                <h3 className="text-xs font-bold uppercase text-slate-700 mb-2">
-                  কোম্পানি পাওনা হিসাব বিবরণী টেবিল (মোট {reportAccounts.length} জন)
-                </h3>
+            {/* Report Summary Cards */}
+            <div className="staff-print-keep-together grid grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-300">
+              <div className="text-center">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">মোট কোম্পানি পাওনা (জের সহ)</p>
+                <p className="text-lg font-black text-rose-700">{formatCurrency(printOverallTotals.opening + printOverallTotals.due, lang)}</p>
+              </div>
+              <div className="text-center border-x border-slate-300">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">মোট সংগৃহীত / জমা</p>
+                <p className="text-lg font-black text-emerald-700">{formatCurrency(printOverallTotals.collected, lang)}</p>
+              </div>
+              <div className="text-center">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">নীট অবশিষ্ট পাওনা</p>
+                <p className="text-lg font-black text-indigo-900">{formatCurrency(printOverallTotals.closing, lang)}</p>
+              </div>
+            </div>
+
+            {/* Printable Company Due Table */}
+            <div>
+              <h3 className="staff-print-keep-together text-xs font-bold uppercase text-slate-700 mb-2">
+                কোম্পানি পাওনা হিসাব বিবরণী টেবিল (মোট {toBengaliNumber(printOverallAccounts.length)} জন)
+              </h3>
+              <div className="overflow-x-auto print:overflow-visible">
                 <table className="w-full text-left border-collapse border border-slate-300 text-xs">
                   <thead>
                     <tr className="bg-slate-200 text-slate-800 font-bold border-b border-slate-300">
                       <th className="p-2 border border-slate-300">ক্রমিক</th>
                       <th className="p-2 border border-slate-300">নাম ও পরিচয় / পদবী</th>
                       <th className="p-2 border border-slate-300">ফোন নম্বর</th>
-                      <th className="p-2 border border-slate-300 text-right">মোট পাওনা</th>
+                      <th className="p-2 border border-slate-300 text-right">পূর্বের জের</th>
+                      <th className="p-2 border border-slate-300 text-right">নতুন পাওনা</th>
                       <th className="p-2 border border-slate-300 text-right">কালেকশন জমা</th>
                       <th className="p-2 border border-slate-300 text-right">অবশিষ্ট পাওনা</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {reportAccounts.map((st, idx) => (
-                      <tr key={st.id} className="border-b border-slate-200">
-                        <td className="p-2 border border-slate-300 font-bold">{toBengaliNumber(idx + 1)}</td>
-                        <td className="p-2 border border-slate-300">
-                          <p className="font-bold text-slate-900">{st.name}</p>
-                          <p className="text-[10px] text-slate-500">{st.role}</p>
-                        </td>
-                        <td className="p-2 border border-slate-300 font-medium">{st.phone}</td>
-                        <td className="p-2 border border-slate-300 text-right font-bold text-rose-700">{formatCurrency(st.totalDue, lang)}</td>
-                        <td className="p-2 border border-slate-300 text-right font-bold text-emerald-700">{formatCurrency(st.totalCollected, lang)}</td>
-                        <td className="p-2 border border-slate-300 text-right font-bold text-slate-900">{formatCurrency(st.remainingDue, lang)}</td>
-                      </tr>
-                    ))}
+                    {printOverallAccounts.map((st, idx) => {
+                      const m = getAccountMonthlyMetrics(st, printingMonth);
+                      return (
+                        <tr key={st.id} className="border-b border-slate-200">
+                          <td className="p-2 border border-slate-300 font-bold">{toBengaliNumber(idx + 1)}</td>
+                          <td className="p-2 border border-slate-300">
+                            <p className="font-bold text-slate-900">{st.name}</p>
+                            <p className="text-[10px] text-slate-500">{st.role}</p>
+                          </td>
+                          <td className="p-2 border border-slate-300 font-medium">{st.phone || '-'}</td>
+                          <td className="p-2 border border-slate-300 text-right font-bold text-amber-700">{formatCurrency(m.openingBalance, lang)}</td>
+                          <td className="p-2 border border-slate-300 text-right font-bold text-rose-700">{formatCurrency(m.periodDue, lang)}</td>
+                          <td className="p-2 border border-slate-300 text-right font-bold text-emerald-700">{formatCurrency(m.periodCollected, lang)}</td>
+                          <td className="p-2 border border-slate-300 text-right font-bold text-slate-900">{formatCurrency(m.closingDue, lang)}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-slate-100 font-black text-slate-900">
+                      <td colSpan={3} className="p-2 border border-slate-300 text-right">
+                        সর্বমোট ({toBengaliNumber(printOverallAccounts.length)} জন) =
+                      </td>
+                      <td className="p-2 border border-slate-300 text-right text-amber-800">{formatCurrency(printOverallTotals.opening, lang)}</td>
+                      <td className="p-2 border border-slate-300 text-right text-rose-700">{formatCurrency(printOverallTotals.due, lang)}</td>
+                      <td className="p-2 border border-slate-300 text-right text-emerald-700">{formatCurrency(printOverallTotals.collected, lang)}</td>
+                      <td className="p-2 border border-slate-300 text-right text-slate-900">{formatCurrency(printOverallTotals.closing, lang)}</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          {/* Signature & Approval Block */}
-          <div className="pt-12 flex items-center justify-between text-xs font-bold text-slate-700">
-            <div className="text-center border-t border-slate-400 pt-2 w-40">
-              হিসাবরক্ষক স্বাক্ষর
-            </div>
-            <div className="text-center border-t border-slate-400 pt-2 w-40">
-              অ্যাডমিন অনুমোদন
-            </div>
+        {/* Signature & Approval Block */}
+        <div className="staff-print-keep-together pt-12 flex items-center justify-between text-xs font-bold text-slate-700">
+          <div className="text-center border-t border-slate-400 pt-2 w-40">
+            হিসাবরক্ষক স্বাক্ষর
+          </div>
+          <div className="text-center border-t border-slate-400 pt-2 w-40">
+            অ্যাডমিন অনুমোদন
+          </div>
+        </div>
+
+        {/* Action buttons for preview screen */}
+        <div className="print:hidden flex flex-col gap-3 pt-6 border-t border-slate-200 mt-6">
+          {/* Primary Download & Print Buttons */}
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              onClick={() => handleDownloadDirectFile(printingStaff, printingMonth)}
+              className="h-14 rounded-2xl bg-[#00A86B] hover:bg-[#008f5a] text-white font-black text-xs flex items-center justify-center shadow-md active:scale-95 transition-all"
+            >
+              <span>ডিভাইসে সরাসরি ফাইল সেভ</span>
+            </button>
+
+            <button
+              onClick={() => window.print()}
+              className="h-14 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-black text-xs flex items-center justify-center shadow-md active:scale-95 transition-all"
+            >
+              <span>প্রিন্ট / PDF সেভ করুন</span>
+            </button>
           </div>
 
-            {/* Action buttons for preview screen */}
-            <div className="print:hidden flex flex-col gap-3 pt-6 border-t border-slate-200 mt-6">
-              
-              {/* Primary Download & Print Buttons */}
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={handleDownloadDirectFile}
-                  className="h-14 rounded-2xl bg-[#00A86B] hover:bg-[#008f5a] text-white font-black text-xs flex items-center justify-center shadow-md active:scale-95 transition-all"
-                >
-                  <span>ডিভাইসে সরাসরি ফাইল সেভ</span>
-                </button>
-
-                <button
-                  onClick={() => window.print()}
-                  className="h-14 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-black text-xs flex items-center justify-center shadow-md active:scale-95 transition-all"
-                >
-                  <span>প্রিন্ট / PDF সেভ করুন</span>
-                </button>
-              </div>
-
-              {/* Back Button */}
-              <button
-                onClick={() => {
-                  setIsPrintingReport(false);
-                  setPrintingStaff(null);
-                }}
-                className="w-full h-12 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center transition-all active:scale-95 border border-slate-200"
-              >
-                <span>বন্ধ করুন (পিছনে যান)</span>
-              </button>
-            </div>
-
+          {/* Back Button */}
+          <button
+            onClick={() => {
+              setIsPrintingReport(false);
+              setPrintingStaff(null);
+            }}
+            className="w-full h-12 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center transition-all active:scale-95 border border-slate-200"
+          >
+            <span>বন্ধ করুন (পিছনে যান)</span>
+          </button>
         </div>
       </div>
+    </div>
+  );
 
-      {/* Main Top Header */}
-      <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
+  return (
+    <>
+      {typeof document !== 'undefined' && createPortal(printablePortalSheet, document.body)}
+      <div className="print:hidden fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 flex flex-col select-none animate-in slide-in-from-bottom duration-200">
+        {/* Main Top Header */}
+        <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-rose-500/15 flex items-center justify-center text-[#E52E2E]">
@@ -1289,18 +1715,28 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           {/* Cloud Sync Status Indicator */}
           <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold border border-emerald-200 dark:border-emerald-800">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span>ক্লাউড সিঙ্ক সক্রিয়</span>
           </div>
 
+          {/* Export to Excel Button */}
+          <button
+            onClick={() => handleExportOverallExcel(selectedMonth)}
+            className="h-9 px-2.5 sm:px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 border border-emerald-200 dark:border-emerald-800 active:scale-95 transition-all cursor-pointer"
+            title={isBn ? 'সার্বিক এক্সেল ফাইল ডাউনলোড' : 'Export Excel'}
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span className="hidden md:inline">{isBn ? 'এক্সেল' : 'Excel'}</span>
+          </button>
+
           {/* PDF Report Download Button */}
           <button
-            onClick={() => handlePrintPDF()}
-            className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 active:scale-95 transition-all"
-            title={isBn ? 'পিডিএফ রিপোর্ট ডাউনলোড' : 'Download PDF Report'}
+            onClick={() => handlePrintPDF(null, selectedMonth)}
+            className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 active:scale-95 transition-all cursor-pointer"
+            title={isBn ? 'পিডিএফ রিপোর্ট ও প্রিন্ট' : 'Download PDF Report'}
           >
             <FileText className="w-4 h-4 text-rose-500" />
             <span className="hidden sm:inline">{isBn ? 'পিডিএফ রিপোর্ট' : 'PDF Report'}</span>
@@ -1338,6 +1774,61 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
       {/* Body Area */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 pb-28">
         
+        {/* Month History & Navigation Filter Toolbar */}
+        <div className="bg-white dark:bg-slate-900 p-3 sm:p-3.5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-2xl bg-rose-500/10 text-[#E52E2E] flex items-center justify-center font-bold shrink-0">
+                <Calendar className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  {isBn ? 'হিসাবের মাস ও হিস্টোরি খাতা' : 'Accounting Month & History'}
+                </h4>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {isBn 
+                    ? selectedMonth === 'all'
+                      ? 'সকল মাসের সর্বমোট পাওনা ও কালেকশন হিসাব প্রদর্শিত হচ্ছে'
+                      : 'পূর্ববর্তী মাসের জের সহ এই মাসের সকল হিসাব, হিস্টোরি ও সমাপনী বকেয়া'
+                    : 'Monthly ledger with carried opening dues & collections'}
+                </p>
+              </div>
+            </div>
+
+            {/* Single Unified Month Selector & HTML Download */}
+            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <select
+                value={selectedMonth}
+                onChange={(e) => {
+                  sounds.playTap();
+                  setSelectedMonth(e.target.value);
+                }}
+                className="text-xs font-bold bg-rose-50 dark:bg-slate-800 border border-rose-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-rose-800 dark:text-slate-100 focus:outline-none focus:border-rose-500 cursor-pointer"
+              >
+                {availableMonths.map((ym) => (
+                  <option key={ym} value={ym} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                    {formatMonthLabelBn(ym)}
+                    {ym === getCurrentYearMonth() ? (isBn ? ' (চলতি মাস)' : ' (Current)') : ''}
+                  </option>
+                ))}
+                <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
+                  {isBn ? 'সকল মাস (সর্বমোট)' : 'All Time (Total)'}
+                </option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadDirectFile(null, selectedMonth)}
+                className="h-8 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                title={isBn ? 'এইচটিএমএল রিপোর্ট ফাইল ডাউনলোড' : 'Download HTML File'}
+              >
+                <Download className="w-3.5 h-3.5 text-blue-600" />
+                <span className="hidden md:inline">{isBn ? 'ফাইল' : 'HTML'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Total Summary Cards Banner */}
         <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
           
@@ -1350,7 +1841,9 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
               {formatCurrency(totalDues, lang)}
             </h3>
             <p className="text-[10px] text-slate-400 mt-0.5">
-              {isBn ? 'মোট কোম্পানি পাওনা' : 'Total Outstanding'}
+              {selectedMonth === 'all'
+                ? isBn ? 'সর্বমোট কোম্পানি পাওনা' : 'All-time Due'
+                : isBn ? `${formatMonthLabelBn(selectedMonth)} এর পাওনা` : 'Selected Month Due'}
             </p>
           </div>
 
@@ -1363,7 +1856,9 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
               {formatCurrency(totalCollected, lang)}
             </h3>
             <p className="text-[10px] text-slate-400 mt-0.5">
-              {isBn ? 'মোট জমা হয়েছে' : 'Total Received'}
+              {selectedMonth === 'all'
+                ? isBn ? 'সর্বমোট আদায় হয়েছে' : 'All-time Collected'
+                : isBn ? `${formatMonthLabelBn(selectedMonth)} এ আদায়` : 'Month Collected'}
             </p>
           </div>
 
@@ -1376,7 +1871,9 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
               {formatCurrency(netRemainingDue, lang)}
             </h3>
             <p className="text-[10px] text-slate-400 mt-0.5">
-              {isBn ? 'পাওনা বাকি রয়েছে' : 'Balance Due'}
+              {selectedMonth === 'all'
+                ? isBn ? 'সর্বমোট অবশিষ্ট পাওনা' : 'Current Balance'
+                : isBn ? 'মাসের সমাপনী বকেয়া' : 'Closing Balance'}
             </p>
           </div>
         </div>
@@ -1484,7 +1981,19 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredAccounts.map((staff) => {
-                const duePercent = staff.totalDue > 0 ? Math.min(100, Math.round((staff.totalCollected / staff.totalDue) * 100)) : 100;
+                const cardMetrics = getAccountMonthlyMetrics(staff, selectedMonth);
+                const cardTotalDue = selectedMonth === 'all' 
+                  ? (staff.totalDue || 0) 
+                  : (cardMetrics.openingBalance + cardMetrics.periodDue);
+                const cardCollected = selectedMonth === 'all' 
+                  ? (staff.totalCollected || 0) 
+                  : cardMetrics.periodCollected;
+                const cardRemaining = selectedMonth === 'all' 
+                  ? (staff.remainingDue || 0) 
+                  : cardMetrics.closingDue;
+                const duePercent = cardTotalDue > 0 
+                  ? Math.min(100, Math.round((cardCollected / cardTotalDue) * 100)) 
+                  : 100;
                 const isOwnerAcc = isOwnerRoleAccount(staff);
                 const isNonStaffAcc = isNonStaffRoleAccount(staff);
 
@@ -1500,6 +2009,7 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                         <div 
                           onClick={() => {
                             sounds.playTap();
+                            setStaffDetailMonth(selectedMonth);
                             setSelectedStaff(staff);
                             window.history.pushState({ staffModal: 'detail' }, '');
                           }}
@@ -1547,7 +2057,7 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              handlePrintPDF(staff);
+                              handlePrintPDF(staff, selectedMonth);
                             }}
                             className="w-7 h-7 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-900/60 flex items-center justify-center active:scale-95"
                             title={isBn ? 'পিডিএফ রিপোর্ট ডাউনলোড' : 'PDF Report'}
@@ -1578,16 +2088,23 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                       {/* Amounts Bar */}
                       <div className="grid grid-cols-3 gap-2 my-3 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-center">
                         <div>
-                          <p className="text-[10px] font-medium text-slate-400">{isBn ? 'কোম্পানি পাওনা' : 'Due'}</p>
-                          <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums">{formatCurrency(staff.totalDue, lang)}</p>
+                          <p className="text-[10px] font-medium text-slate-400">
+                            {isBn ? 'কোম্পানি পাওনা' : 'Due'}
+                            {selectedMonth !== 'all' && cardMetrics.openingBalance > 0 && (
+                              <span className="block text-[9px] text-amber-600 dark:text-amber-400 font-bold">
+                                (জের ৳{cardMetrics.openingBalance})
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-xs font-bold text-rose-600 dark:text-rose-400 tabular-nums">{formatCurrency(cardTotalDue, lang)}</p>
                         </div>
                         <div className="border-x border-slate-200 dark:border-slate-700">
                           <p className="text-[10px] font-medium text-slate-400">{isBn ? 'কালেকশন জমা' : 'Collected'}</p>
-                          <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{formatCurrency(staff.totalCollected, lang)}</p>
+                          <p className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{formatCurrency(cardCollected, lang)}</p>
                         </div>
                         <div>
                           <p className="text-[10px] font-medium text-slate-400">{isBn ? 'অবশিষ্ট পাওনা' : 'Remaining'}</p>
-                          <p className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">{formatCurrency(staff.remainingDue, lang)}</p>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">{formatCurrency(cardRemaining, lang)}</p>
                         </div>
                       </div>
 
@@ -1631,6 +2148,7 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                       <button
                         onClick={() => {
                           sounds.playTap();
+                          setStaffDetailMonth(selectedMonth);
                           setSelectedStaff(staff);
                           window.history.pushState({ staffModal: 'detail' }, '');
                         }}
@@ -1651,199 +2169,323 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
       </div>
 
       {/* Modal 1: Individual Staff Ledger History View */}
-      {selectedStaff && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-t-[32px] sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            
-            {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-rose-500 text-white flex items-center justify-center font-bold text-base overflow-hidden">
-                  {selectedStaff.avatarUrl ? (
-                    <img src={selectedStaff.avatarUrl} alt={selectedStaff.name} className="w-full h-full object-cover" />
-                  ) : (
-                    selectedStaff.name.substring(0, 1)
+      {selectedStaff && (() => {
+        const detailMetrics = getAccountMonthlyMetrics(selectedStaff, staffDetailMonth);
+        const sortedDetailTxs = getSortedTransactions(detailMetrics.transactions);
+        const showTxActionCol =
+          isAdmin ||
+          (isSubAdmin &&
+            hasSubAdminPermission(user, 'staffManager') &&
+            sortedDetailTxs.some((t) => canModifyTx(t)));
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 select-none animate-in fade-in duration-200">
+            <div className="bg-white dark:bg-slate-900 w-full max-w-xl rounded-t-[32px] sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+              
+              {/* Header */}
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-rose-500 to-amber-500 p-0.5 text-white flex items-center justify-center font-bold text-base overflow-hidden shrink-0 shadow-xs">
+                    {selectedStaff.avatarUrl ? (
+                      <img src={selectedStaff.avatarUrl} alt={selectedStaff.name} className="w-full h-full object-cover rounded-[14px]" />
+                    ) : (
+                      <span className="text-lg font-black text-white">{selectedStaff.name.substring(0, 1)}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                      {selectedStaff.name}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">
+                      {selectedStaff.role} • {selectedStaff.phone || '-'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="hidden sm:flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold border border-emerald-200 dark:border-emerald-800">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span>ক্লাউড সিঙ্ক</span>
+                  </div>
+
+                  {/* Print / PDF Button */}
+                  <button
+                    onClick={() => handlePrintPDF(selectedStaff, staffDetailMonth)}
+                    className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1 border border-rose-200/60 dark:border-rose-900/40 active:scale-95 transition-all cursor-pointer"
+                    title={isBn ? 'এই স্টাফের পিডিএফ প্রিন্ট' : 'Print PDF'}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'প্রিন্ট' : 'Print'}</span>
+                  </button>
+
+                  {/* Excel Export Button */}
+                  <button
+                    onClick={() => handleExportStaffExcel(selectedStaff, staffDetailMonth)}
+                    className="h-8 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 border border-emerald-200/60 dark:border-emerald-900/40 active:scale-95 transition-all cursor-pointer"
+                    title={isBn ? 'এক্সেল ফাইল ডাউনলোড' : 'Download Excel'}
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                    <span className="hidden sm:inline">{isBn ? 'এক্সেল' : 'Excel'}</span>
+                  </button>
+
+                  {/* Close Button */}
+                  <button
+                    onClick={() => setSelectedStaff(null)}
+                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Single Clean Month History Selector Bar inside Ledger */}
+              <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-2xl border border-slate-200/80 dark:border-slate-700/80">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <History className="w-3.5 h-3.5 text-rose-500" />
+                    <span>{isBn ? 'হিসাবের মাস নির্বাচন:' : 'Select Month:'}</span>
+                  </div>
+                  <select
+                    value={staffDetailMonth}
+                    onChange={(e) => {
+                      sounds.playTap();
+                      setStaffDetailMonth(e.target.value);
+                    }}
+                    className="text-xs font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-xl px-2.5 py-1 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-rose-500 cursor-pointer"
+                  >
+                    {availableMonths.map((ym) => (
+                      <option key={ym} value={ym}>
+                        {formatMonthLabelBn(ym)}
+                        {ym === getCurrentYearMonth() ? (isBn ? ' (চলতি মাস)' : ' (Current)') : ''}
+                      </option>
+                    ))}
+                    <option value="all">{isBn ? 'সকল রেকর্ড (সর্বমোট)' : 'All Records (Total)'}</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Individual Totals Banner */}
+              <div className="grid grid-cols-3 gap-2 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-center">
+                <div>
+                  <p className="text-[10px] text-slate-400 font-bold">
+                    {staffDetailMonth === 'all' ? (isBn ? 'মোট পাওনা' : 'Total Due') : (isBn ? 'মোট পাওনা' : 'Period Due')}
+                  </p>
+                  <p className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 tabular-nums">
+                    {formatCurrency(detailMetrics.openingBalance + detailMetrics.periodDue, lang)}
+                  </p>
+                  {staffDetailMonth !== 'all' && detailMetrics.openingBalance > 0 && (
+                    <p className="text-[9px] text-amber-600 dark:text-amber-400 font-bold truncate mt-0.5">
+                      {isBn ? `(জের ৳${toBengaliNumber(detailMetrics.openingBalance)} + নতুন ৳${toBengaliNumber(detailMetrics.periodDue)})` : `(Carried ৳${detailMetrics.openingBalance})`}
+                    </p>
                   )}
                 </div>
+                <div className="border-x border-slate-200 dark:border-slate-700">
+                  <p className="text-[10px] text-slate-400 font-bold">{isBn ? 'কালেকশন জমা' : 'Collected'}</p>
+                  <p className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {formatCurrency(detailMetrics.periodCollected, lang)}
+                  </p>
+                  <p className="text-[9px] text-slate-400 mt-0.5">
+                    {staffDetailMonth === 'all' ? (isBn ? 'মোট আদায়' : 'All Collected') : (isBn ? 'এই মাসে জমা' : 'Month Received')}
+                  </p>
+                </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    {selectedStaff.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 font-medium">
-                    {selectedStaff.role} • {selectedStaff.phone}
+                  <p className="text-[10px] text-slate-400 font-bold">{isBn ? 'অবশিষ্ট পাওনা' : 'Remaining'}</p>
+                  <p className="text-xs sm:text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                    {formatCurrency(detailMetrics.closingDue, lang)}
+                  </p>
+                  <p className="text-[9px] text-slate-400 mt-0.5">
+                    {detailMetrics.closingDue > 0 ? (isBn ? 'বকেয়া রয়েছে' : 'Balance Due') : (isBn ? 'পরিশোধিত' : 'Settled')}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold border border-emerald-200 dark:border-emerald-800">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>ক্লাউড সিঙ্ক</span>
-                </div>
-                <button
-                  onClick={() => handlePrintPDF(selectedStaff)}
-                  className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center gap-1 border border-rose-200/60 dark:border-rose-900/40 active:scale-95 transition-all"
-                  title={isBn ? 'এই স্টাফের পিডিএফ রিপোর্ট ডাউনলোড' : 'Download PDF Report'}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>{isBn ? 'পিডিএফ' : 'PDF'}</span>
-                </button>
-                <button
-                  onClick={() => setSelectedStaff(null)}
-                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-800"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Individual Totals Banner */}
-            <div className="grid grid-cols-3 gap-2 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-center">
+              {/* Transaction Ledger Table */}
               <div>
-                <p className="text-[10px] text-slate-400 font-bold">{isBn ? 'মোট পাওনা' : 'Total Due'}</p>
-                <p className="text-xs font-black text-rose-600 dark:text-rose-400 tabular-nums">{formatCurrency(selectedStaff.totalDue, lang)}</p>
-              </div>
-              <div className="border-x border-slate-200 dark:border-slate-700">
-                <p className="text-[10px] text-slate-400 font-bold">{isBn ? 'কালেকশন জমা' : 'Collected'}</p>
-                <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums">{formatCurrency(selectedStaff.totalCollected, lang)}</p>
-              </div>
-              <div>
-                <p className="text-[10px] text-slate-400 font-bold">{isBn ? 'অবশিষ্ট পাওনা' : 'Remaining'}</p>
-                <p className="text-xs font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(selectedStaff.remainingDue, lang)}</p>
-              </div>
-            </div>
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 mb-2 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <span>{isBn ? 'লেনদেন ইতিহাস খাতা' : 'Ledger Transactions'}</span>
+                    <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded-md border border-rose-200/60 dark:border-rose-900/40">
+                      {formatMonthLabelBn(staffDetailMonth)}
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {toBengaliNumber(sortedDetailTxs.length + (detailMetrics.openingBalance > 0 ? 1 : 0))} টি এন্ট্রি
+                  </span>
+                </h4>
 
-            {/* Transaction Ledger Table */}
-            <div>
-              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 mb-2 flex items-center justify-between">
-                <span>{isBn ? 'লেনদেন ইতিহাস খাতা' : 'Ledger Transactions'}</span>
-                <span className="text-[10px] text-slate-400">{toBengaliNumber((selectedStaff.transactions || []).length)} টি এন্ট্রি</span>
-              </h4>
-
-              {(selectedStaff.transactions || []).length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  {isBn ? 'কোনো লেনদেন রেকর্ড পাওয়া যায়নি' : 'No transactions recorded yet'}
-                </p>
-              ) : (() => {
-                const showTxActionCol =
-                  isAdmin ||
-                  (isSubAdmin &&
-                    hasSubAdminPermission(user, 'staffManager') &&
-                    (selectedStaff.transactions || []).some((t) => canModifyTx(t)));
-                return (
-                <div className="overflow-x-auto max-h-60">
-                  <table className="w-full text-left border-collapse text-[10px]">
-                    <thead>
-                      <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">ক্রমিক</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">তারিখ</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">ইউজার</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">নাম</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">ঠিকানা</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">টাকা</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">রেফারেন্স</th>
-                        <th className="p-2 border border-slate-200 dark:border-slate-700">স্টাটাস</th>
-                        {showTxActionCol && (
-                          <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">অ্যাকশন</th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {getSortedTransactions(selectedStaff.transactions).map((tx, idx) => {
-                        const txMod = canModifyOwnedRecord(tx, user, 'staffManager', nowMs);
-                        const allowRowAction = isAdmin || txMod.allowed;
-                        return (
-                        <tr key={tx.id} className="border-b border-slate-100 dark:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold">{toBengaliNumber(idx + 1)}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap">{tx.date}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 font-medium">{tx.userName || '-'}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 font-medium">{tx.customerName || tx.note || '-'}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700">{tx.customerAddress || '-'}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold whitespace-nowrap">
-                            {formatCurrency(tx.amount, lang)}
-                          </td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700">{tx.reference || '-'}</td>
-                          <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold whitespace-nowrap">
-                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                              tx.type === 'due' 
-                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-400' 
-                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400'
-                            }`}>
-                              {tx.type === 'due' ? 'পাওনা' : 'জমা'}
-                            </span>
-                          </td>
+                {sortedDetailTxs.length === 0 && detailMetrics.openingBalance === 0 ? (
+                  <div className="py-8 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
+                    <p className="text-xs text-slate-400">
+                      {isBn ? `${formatMonthLabelBn(staffDetailMonth)} এ কোনো লেনদেন রেকর্ড নেই` : 'No transactions recorded for this period'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-64 rounded-xl border border-slate-200 dark:border-slate-700">
+                    <table className="w-full text-left border-collapse text-[10px]">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">ক্রমিক</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">তারিখ</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">ইউজার</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">নাম</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">ঠিকানা</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">টাকা</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">রেফারেন্স</th>
+                          <th className="p-2 border border-slate-200 dark:border-slate-700">স্টাটাস</th>
                           {showTxActionCol && (
-                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-center whitespace-nowrap">
-                              {allowRowAction ? (
-                                <div className="flex flex-col items-center gap-1">
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleOpenEditTx(selectedStaff, tx);
-                                      }}
-                                      className="h-7 px-2 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center gap-1 font-bold text-[11px] transition-all active:scale-95 shadow-2xs"
-                                      title="লেনদেন এডিট করুন"
-                                    >
-                                      <Edit2 className="w-3 h-3" />
-                                      <span>এডিট</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleRequestDeleteTx(selectedStaff.id, tx);
-                                      }}
-                                      className="h-7 px-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center gap-1 font-bold text-[11px] transition-all active:scale-95 shadow-2xs"
-                                      title="লেনদেন ডিলিট করুন"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>ডিলিট</span>
-                                    </button>
-                                  </div>
-                                  {isSubAdmin && (
-                                    <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                                      {formatRemainingCountdown(txMod.remainingMs, true)}
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-slate-400">—</span>
-                              )}
-                            </td>
+                            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">অ্যাকশন</th>
                           )}
                         </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                );
-              })()}
-            </div>
+                      </thead>
+                      <tbody>
+                        {/* Opening Balance Row if prior month due exists */}
+                        {detailMetrics.openingBalance > 0 && (
+                          <tr className="bg-amber-50/90 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 font-bold">
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-amber-900 dark:text-amber-200">১</td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap text-amber-900 dark:text-amber-200">
+                              {staffDetailMonth !== 'all' ? `${staffDetailMonth}-01` : '-'}
+                            </td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-amber-800 dark:text-amber-300">-</td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-amber-900 dark:text-amber-200 font-extrabold">
+                              পূর্ববর্তী মাসের জের / বকেয়া স্থানান্তর
+                            </td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-amber-800 dark:text-amber-300">-</td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 font-black text-amber-900 dark:text-amber-200 whitespace-nowrap">
+                              {formatCurrency(detailMetrics.openingBalance, lang)}
+                            </td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 text-amber-800 dark:text-amber-300">পূর্বের হিসাব</td>
+                            <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300">
+                                জের
+                              </span>
+                            </td>
+                            {showTxActionCol && (
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 text-center text-slate-400">
+                                —
+                              </td>
+                            )}
+                          </tr>
+                        )}
 
-            {/* Modal Bottom Actions (Admin & permitted Sub-Admin) */}
-            {canAddDues && (
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={() => handleOpenEntry(selectedStaff, 'due')}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-xs font-bold active:scale-95 transition-all"
-                >
-                  + পাওনা যোগ
-                </button>
-                <button
-                  onClick={() => handleOpenEntry(selectedStaff, 'collection')}
-                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold active:scale-95 transition-all"
-                >
-                  + কালেকশন জমা
-                </button>
+                        {sortedDetailTxs.map((tx, idx) => {
+                          const txMod = canModifyOwnedRecord(tx, user, 'staffManager', nowMs);
+                          const allowRowAction = isAdmin || txMod.allowed;
+                          const serialNo = idx + 1 + (detailMetrics.openingBalance > 0 ? 1 : 0);
+                          return (
+                            <tr key={tx.id} className="border-b border-slate-100 dark:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold">{toBengaliNumber(serialNo)}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap">{tx.date}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 font-medium">{tx.userName || '-'}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 font-medium">{tx.customerName || tx.note || '-'}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700">{tx.customerAddress || '-'}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold whitespace-nowrap">
+                                {formatCurrency(tx.amount, lang)}
+                              </td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700">{tx.reference || '-'}</td>
+                              <td className="p-2 border border-slate-200 dark:border-slate-700 font-bold whitespace-nowrap">
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  tx.type === 'due' 
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-400' 
+                                    : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400'
+                                }`}>
+                                  {tx.type === 'due' ? 'পাওনা' : 'জমা'}
+                                </span>
+                              </td>
+                              {showTxActionCol && (
+                                <td className="p-2 border border-slate-200 dark:border-slate-700 text-center whitespace-nowrap">
+                                  {allowRowAction ? (
+                                    <div className="flex flex-col items-center gap-1">
+                                      <div className="flex items-center justify-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleOpenEditTx(selectedStaff, tx);
+                                          }}
+                                          className="h-7 px-2 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center gap-1 font-bold text-[11px] transition-all active:scale-95 shadow-2xs"
+                                          title="লেনদেন এডিট করুন"
+                                        >
+                                          <Edit2 className="w-3 h-3" />
+                                          <span>এডিট</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleRequestDeleteTx(selectedStaff.id, tx);
+                                          }}
+                                          className="h-7 px-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center gap-1 font-bold text-[11px] transition-all active:scale-95 shadow-2xs"
+                                          title="লেনদেন ডিলিট করুন"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>ডিলিট</span>
+                                        </button>
+                                      </div>
+                                      {isSubAdmin && (
+                                        <span className="text-[9px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                                          {formatRemainingCountdown(txMod.remainingMs, true)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">—</span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+
+                        {/* Summary Total Row */}
+                        <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2 border-slate-300 dark:border-slate-600">
+                          <td colSpan={5} className="p-2 text-right pr-3 text-slate-800 dark:text-slate-200">
+                            {detailMetrics.openingBalance > 0 ? (
+                              <span>
+                                মোট (জের {toBengaliNumber(detailMetrics.openingBalance)} + পাওনা {toBengaliNumber(detailMetrics.periodDue)} - জমা {toBengaliNumber(detailMetrics.periodCollected)}) =
+                              </span>
+                            ) : (
+                              <span>মোট অবশিষ্ট পাওনা :</span>
+                            )}
+                          </td>
+                          <td className="p-2 font-black text-slate-900 dark:text-white whitespace-nowrap">
+                            {formatCurrency(detailMetrics.closingDue, lang)}
+                          </td>
+                          <td colSpan={showTxActionCol ? 3 : 2} className="p-2 text-center">
+                            <span className={`text-[10px] font-bold ${
+                              detailMetrics.closingDue > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                            }`}>
+                              {detailMetrics.closingDue > 0 ? 'বকেয়া রয়েছে' : 'সম্পূর্ণ পরিশোধিত'}
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
 
+              {/* Modal Bottom Actions (Admin & permitted Sub-Admin) */}
+              {canAddDues && (
+                <div className="flex gap-2 pt-2">
+                  <button
+                    onClick={() => handleOpenEntry(selectedStaff, 'due')}
+                    className="flex-1 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 text-xs font-bold active:scale-95 transition-all cursor-pointer"
+                  >
+                    + পাওনা যোগ
+                  </button>
+                  <button
+                    onClick={() => handleOpenEntry(selectedStaff, 'collection')}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold active:scale-95 transition-all cursor-pointer shadow-xs"
+                  >
+                    + কালেকশন জমা
+                  </button>
+                </div>
+              )}
+
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal 2: Add Due / Record Collection Entry */}
       {entryStaff && (
@@ -2481,5 +3123,6 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
       )}
 
     </div>
+    </>
   );
 };

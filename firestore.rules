@@ -384,6 +384,30 @@ service cloud.firestore {
         (!('deviceLabel' in data) || data.deviceLabel == null || (data.deviceLabel is string && data.deviceLabel.size() <= 150));
     }
 
+    function isValidRecycleBinItem(data) {
+      return data.keys().hasAll(['id', 'entityType', 'originalId', 'title', 'deletedAt', 'payload']) &&
+        data.keys().hasOnly([
+          'id', 'entityType', 'originalId', 'title', 'subtitle', 'amount',
+          'deletedBy', 'deletedByName', 'deletedAt', 'created', 'recordedBy', 'payload'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.entityType in [
+          'transaction', 'ay_byay_tx', 'staff', 'staff_tx', 'support_ticket',
+          'attendance', 'owner', 'user', 'banner', 'channel', 'popup_notice',
+          'notification', 'salary', 'inventory_item', 'inventory_log'
+        ] &&
+        data.originalId is string && data.originalId.size() >= 1 && data.originalId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+        data.deletedAt is string && data.deletedAt.size() >= 1 && data.deletedAt.size() <= 64 &&
+        data.payload is map &&
+        (!('subtitle' in data) || data.subtitle == null || (data.subtitle is string && data.subtitle.size() <= 500)) &&
+        (!('amount' in data) || data.amount == null || data.amount is number) &&
+        (!('deletedBy' in data) || data.deletedBy == null || (data.deletedBy is string && data.deletedBy.size() <= 128)) &&
+        (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 150)) &&
+        (!('created' in data) || data.created == null || data.created is number) &&
+        (!('recordedBy' in data) || data.recordedBy == null || (data.recordedBy is string && data.recordedBy.size() <= 128));
+    }
+
     match /transactions/{txId} {
       allow get: if isValidId(txId);
       allow list: if isActiveRequest();
@@ -512,6 +536,13 @@ service cloud.firestore {
         allow create, update: if isValidId(noticeId) && isValidId(ackId) && isValidPopupAcknowledgement(incoming());
         allow delete: if isValidId(noticeId) && isValidId(ackId);
       }
+    }
+
+    match /recycle_bin/{binId} {
+      allow get: if isValidId(binId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(binId) && isValidRecycleBinItem(incoming());
+      allow delete: if isValidId(binId);
     }
   }
 }

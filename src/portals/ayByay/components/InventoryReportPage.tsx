@@ -132,7 +132,7 @@ export const InventoryReportPage: React.FC<InventoryReportPageProps> = ({
     <div className="animate-in fade-in duration-200 space-y-5 pb-12 print:pb-0">
       
       {/* Top Header & Back Button - Screen Only */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs print:hidden">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs no-print print:hidden">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -168,7 +168,7 @@ export const InventoryReportPage: React.FC<InventoryReportPageProps> = ({
       </div>
 
       {/* Tabs & Month Selector Bar - Screen Only */}
-      <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-3 print:hidden">
+      <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-3 no-print print:hidden">
         <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl">
           <button
             type="button"
@@ -215,7 +215,7 @@ export const InventoryReportPage: React.FC<InventoryReportPageProps> = ({
       </div>
 
       {/* FULL PAGE REPORT CONTAINER */}
-      <div className="bg-white dark:bg-slate-900 p-6 sm:p-8 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-6 print:border-none print:shadow-none print:p-0">
+      <div id="aybyay-inventory-report" className="aybyay-printable-area bg-white dark:bg-slate-900 p-6 sm:p-8 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-6 print:border-none print:shadow-none print:p-0">
         
         {/* Printable Official Header */}
         <div className="text-center border-b-2 border-slate-800 pb-5 mb-6">
