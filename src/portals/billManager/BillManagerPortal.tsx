@@ -34,6 +34,14 @@ import {
 import { PromoCarousel } from './PromoCarousel';
 import { BillCharts } from './BillCharts';
 import { safeStorage } from '../../utils/safeStorage';
+import {
+  APPEARANCE_CHANGED_EVENT,
+  loadAppearanceSettings,
+  resolveEffectiveDark,
+  saveAndApplyAppearance
+} from '../../utils/appTheme';
+import { AppearanceModal } from '../../components/AppearanceModal';
+import { AboutAppModal } from '../../components/AboutAppModal';
 
 interface BillManagerPortalProps {
   onExit: () => void;
@@ -67,7 +75,11 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [isDark, setIsDark] = useState<boolean>(() => safeStorage.getItem('bill_theme') === 'dark');
+  const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
+  const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    resolveEffectiveDark(loadAppearanceSettings().style)
+  );
   const [colorTheme, setColorTheme] = useState<ColorTheme>(
     () => (safeStorage.getItem('bill_color') as ColorTheme) || 'orange'
   );
@@ -113,17 +125,30 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
     []
   );
 
+  // Sync global Appearance updates into Bill Manager Pro
+  useEffect(() => {
+    const syncTheme = () => {
+      setIsDark(resolveEffectiveDark(loadAppearanceSettings().style));
+    };
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
+    return () => window.removeEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
+  }, []);
+
   // Live state ref for hardware/browser Back button popstate handling
   const backStateRef = useRef({
     selectedRecord,
     isDuplicateModalOpen,
     isSidebarOpen,
+    isAppearanceModalOpen,
+    isAboutAppModalOpen,
     currentView
   });
   backStateRef.current = {
     selectedRecord,
     isDuplicateModalOpen,
     isSidebarOpen,
+    isAppearanceModalOpen,
+    isAboutAppModalOpen,
     currentView
   };
 
@@ -142,17 +167,26 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
       const s = backStateRef.current;
       const hState = e.state || window.history.state || {};
 
-      // Layer 1: Customer Details Modal
+      // Layer 1: Appearance / About Modals
+      if (s.isAboutAppModalOpen) {
+        setIsAboutAppModalOpen(false);
+        return;
+      }
+      if (s.isAppearanceModalOpen) {
+        setIsAppearanceModalOpen(false);
+        return;
+      }
+      // Layer 2: Customer Details Modal
       if (s.selectedRecord) {
         setSelectedRecord(null);
         return;
       }
-      // Layer 2: Duplicate Check Modal
+      // Layer 3: Duplicate Check Modal
       if (s.isDuplicateModalOpen) {
         setIsDuplicateModalOpen(false);
         return;
       }
-      // Layer 3: Mobile Sidebar Drawer
+      // Layer 4: Mobile Sidebar Drawer
       if (s.isSidebarOpen) {
         setIsSidebarOpen(false);
         return;
@@ -607,9 +641,10 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
   };
 
   const handleToggleDark = () => {
-    const next = !isDark;
-    setIsDark(next);
-    safeStorage.setItem('bill_theme', next ? 'dark' : 'light');
+    saveAndApplyAppearance((prev) => ({
+      ...prev,
+      style: resolveEffectiveDark(prev.style) ? 'light' : 'dark'
+    }));
   };
 
   const handleColorTheme = (theme: ColorTheme) => {
@@ -895,9 +930,50 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
               />
             ))}
           </div>
-          <div className="bm-sidebar-developer">
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              setIsAppearanceModalOpen(true);
+            }}
+            className="bm-sidebar-item"
+            title={lang === 'bn' ? 'থিম ও কালার' : 'Appearance'}
+          >
+            <svg className="bm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+              <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+              <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+              <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+            </svg>
+            <span className="bm-side-label">{lang === 'bn' ? 'থিম ও কালার' : 'Appearance'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              setIsAboutAppModalOpen(true);
+            }}
+            className="bm-sidebar-item"
+            title={lang === 'bn' ? 'অ্যাপ সম্পর্কে — Md Riad Mia' : 'About App — Md Riad Mia'}
+          >
+            <svg className="bm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 16v-4" />
+              <path d="M12 8h.01" />
+            </svg>
+            <span className="bm-side-label">{lang === 'bn' ? 'অ্যাপ সম্পর্কে' : 'About App'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsSidebarOpen(false);
+              setIsAboutAppModalOpen(true);
+            }}
+            className="bm-sidebar-developer cursor-pointer hover:opacity-80"
+          >
             Dev: <strong>Md Riad Mia</strong>
-          </div>
+          </button>
         </div>
       </aside>
 
@@ -1931,6 +2007,17 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
           </div>
         )}
       </div>
+
+      <AppearanceModal
+        isOpen={isAppearanceModalOpen}
+        lang={lang}
+        onClose={() => setIsAppearanceModalOpen(false)}
+      />
+      <AboutAppModal
+        isOpen={isAboutAppModalOpen}
+        lang={lang}
+        onClose={() => setIsAboutAppModalOpen(false)}
+      />
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, ShieldCheck, Sun, CloudRain, Cloud, CloudLightning } from 'lucide-react';
+import { Bell, ShieldCheck, Sun, Moon, CloudMoon, CloudRain, Cloud, CloudLightning } from 'lucide-react';
 import { Language, UserSession } from '../types';
 import { getGreeting, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
@@ -156,8 +156,11 @@ export const Header: React.FC<HeaderProps> = ({
             >
               {/* Avatar Ring */}
               <div
-                className={`relative w-10 h-10 shrink-0 rounded-full bg-gradient-to-tr from-[#D32F2F] via-[#E52E2E] to-[#FF9800] p-0.5 flex items-center justify-center overflow-hidden transition-shadow duration-300 ${
-                  isScrolled ? 'shadow-sm shadow-rose-500/20' : 'shadow-md shadow-black/25'
+                style={{
+                  background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))'
+                }}
+                className={`relative w-10 h-10 shrink-0 rounded-full p-0.5 flex items-center justify-center overflow-hidden transition-shadow duration-300 ${
+                  isScrolled ? 'shadow-sm' : 'shadow-md shadow-black/25'
                 }`}
               >
                 {displayAvatar && !avatarFailed ? (
@@ -272,23 +275,35 @@ export const Header: React.FC<HeaderProps> = ({
                 }`}
               >
                 <span className="flex items-center justify-center shrink-0">
-                  {weatherData?.conditionType === 'rain' ? (
-                    <CloudRain className={`w-4 h-4 ${isScrolled ? 'text-sky-600 dark:text-sky-400' : 'text-sky-300'}`} />
-                  ) : weatherData?.conditionType === 'thunder' ? (
-                    <CloudLightning className={`w-4 h-4 ${isScrolled ? 'text-amber-600 dark:text-amber-400' : 'text-amber-300'}`} />
-                  ) : weatherData?.conditionType === 'cloud' ? (
-                    <Cloud className={`w-4 h-4 ${isScrolled ? 'text-slate-600 dark:text-slate-300' : 'text-slate-100'}`} />
-                  ) : (
-                    <Sun className={`w-4 h-4 ${isScrolled ? 'text-amber-500 dark:text-amber-400' : 'text-amber-300'}`} />
-                  )}
+                  {(() => {
+                    const hr = new Date().getHours();
+                    const isDayNow = weatherData?.isDay !== undefined ? weatherData.isDay : (hr >= 6 && hr < 18);
+                    if (weatherData?.conditionType === 'rain') {
+                      return <CloudRain className={`w-4 h-4 ${isScrolled ? 'text-sky-600 dark:text-sky-400' : 'text-sky-300'}`} />;
+                    }
+                    if (weatherData?.conditionType === 'thunder') {
+                      return <CloudLightning className={`w-4 h-4 ${isScrolled ? 'text-amber-600 dark:text-amber-400' : 'text-amber-300'}`} />;
+                    }
+                    if (weatherData?.conditionType === 'cloud') {
+                      if (!isDayNow) {
+                        return <CloudMoon className={`w-4 h-4 ${isScrolled ? 'text-indigo-600 dark:text-indigo-300' : 'text-indigo-200'}`} />;
+                      }
+                      return <Cloud className={`w-4 h-4 ${isScrolled ? 'text-slate-600 dark:text-slate-300' : 'text-slate-100'}`} />;
+                    }
+                    if (!isDayNow) {
+                      return <Moon className={`w-4 h-4 ${isScrolled ? 'text-indigo-600 dark:text-indigo-300' : 'text-indigo-200'}`} />;
+                    }
+                    return <Sun className={`w-4 h-4 ${isScrolled ? 'text-amber-500 dark:text-amber-400' : 'text-amber-300'}`} />;
+                  })()}
                 </span>
                 <div className="flex flex-col text-left leading-none">
                   <span className="text-[11px] font-black tabular-nums whitespace-nowrap">
                     {weatherData ? `${toBengaliNumber(weatherData.currentTemp)}°C` : '২৮°C'}
                   </span>
                   <span
+                    style={isScrolled ? { color: 'var(--brand-text)' } : undefined}
                     className={`text-[9px] font-bold truncate max-w-[72px] whitespace-nowrap transition-colors ${
-                      isScrolled ? 'text-rose-600 dark:text-rose-400' : 'text-white/95'
+                      isScrolled ? '' : 'text-white/95'
                     }`}
                   >
                     {weatherData?.cityBn || 'জামালপুর'}
@@ -334,14 +349,19 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Dynamic Night Overlay */}
           <div
             className={`absolute inset-0 transition-opacity duration-1000 pointer-events-none ${
-              new Date().getHours() >= 18 || new Date().getHours() < 6
-                ? 'bg-indigo-900/25 opacity-100'
+              (weatherData?.isDay !== undefined ? !weatherData.isDay : (new Date().getHours() >= 18 || new Date().getHours() < 6))
+                ? 'bg-slate-950/45 opacity-100'
                 : 'bg-transparent opacity-0'
             }`}
           />
 
-          {/* Bottom Gradient Fade to merge cleanly into Balance Card */}
-          <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-white via-white/55 to-transparent dark:from-slate-900 dark:via-slate-900/55 pointer-events-none" />
+          {/* Bottom Gradient Fade to merge cleanly into active page theme (Light / Dark / OLED / Wallpaper) */}
+          <div
+            style={{
+              background: 'linear-gradient(to top, var(--brand-page-bg) 10%, transparent 100%)'
+            }}
+            className="absolute inset-x-0 bottom-0 h-24 pointer-events-none"
+          />
         </div>
       </div>
     </div>

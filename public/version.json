@@ -1,19 +1,19 @@
 {
-  "version": "2.6.7",
-  "buildNumber": 267,
-  "releaseDate": "2026-12-01",
-  "titleBn": "স্টাফ বেতন রশিদ PDF, রিয়েল-টাইম বিল সিঙ্ক ও পারফরম্যান্স আপডেট",
-  "titleEn": "Staff Salary PDF Receipt, Real-Time Bill Sync & Performance Update",
+  "version": "2.7.0",
+  "buildNumber": 270,
+  "releaseDate": "2026-12-06",
+  "titleBn": "লাইভ ইউজার, আইপি লগ ও নোটিফিকেশন ছবি আপলোড আপডেট",
+  "titleEn": "Live Users, IP Logging & Notification Image Upload Update",
   "featuresBn": [
-    "স্টাফ বেতনে পূর্ণ বেতন খরচ অটো এন্ট্রি ও অতিরিক্ত কোম্পানি পাওনা পরের মাসে স্বয়ংক্রিয় স্থানান্তর",
-    "বিল ম্যানেজার প্রো থেকে নেট সংযোগ ও পূর্ববর্তী মাসের বকেয়া বিল রিয়েল-টাইম অটো আয় এন্ট্রি",
-    "নির্দিষ্ট স্টাফে চাপ দিয়ে পূর্ণাঙ্গ বেতন রশিদ পেজ ও PDF ডাউনলোডের সুবিধা",
-    "রিয়েল-টাইম অ্যাপ আপডেট বার্তা ও উন্নত ইউজার ইন্টারফেস"
+    "অ্যাপ চালু করলেই নিবন্ধিত ও অনিবন্ধিত ভিজিটরের অটো আইপি (IP) লগ সংগ্রহ",
+    "অ্যাডমিন প্যানেলে রিয়েল-টাইম অনলাইন/অফলাইন স্ট্যাটাস ও মোট সক্রিয় ইউজার কাউন্টার",
+    "নতুন নোটিফিকেশন তৈরির সময় ডিভাইস গ্যালারি থেকে সরাসরি ছবি আপলোড সুবিধা",
+    "রিসাইকেল বিন অটো ৩০-দিন পরিচ্ছন্নতা ও আয়-ব্যয় কার্ড লেআউট উন্নয়ন"
   ],
   "featuresEn": [
-    "Full gross salary auto-expense & excess company due automatic next-month rollover",
-    "Real-time Net Connection & previous-month Due Bill auto-income sync from Bill Manager Pro",
-    "Dedicated full-page Staff Salary Receipt & history with crisp PDF download",
-    "True real-time app update notifications and polished UI experience"
+    "Automatic IP logging on app launch for both registered members and unregistered visitors",
+    "Real-time online/offline member status and live active user counter in Admin Panel",
+    "Direct image upload from device gallery inside the Admin Notification composer",
+    "30-day automatic recycle bin retention & improved Ay-Byay mobile layout"
   ]
 }

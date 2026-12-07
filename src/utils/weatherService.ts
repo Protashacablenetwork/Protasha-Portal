@@ -502,6 +502,52 @@ export async function detectPreciseLocation(forceRealGPS = false): Promise<{
   return { district: DEFAULT_HEADQUARTERS_DISTRICT, isAutoDetected: false, isGPS: false, source: 'default' };
 }
 
+function parseFormatted12hToMinutes(str?: string): number | null {
+  if (!str) return null;
+  const bnToEn: Record<string, string> = {
+    '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+    '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+  };
+  const normalized = str.replace(/[০-৯]/g, ch => bnToEn[ch] || ch).trim().toUpperCase();
+  const match = normalized.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (!match) return null;
+  let hh = parseInt(match[1], 10);
+  const mm = parseInt(match[2], 10);
+  const period = match[3];
+  if (period === 'PM' && hh < 12) hh += 12;
+  if (period === 'AM' && hh === 12) hh = 0;
+  return hh * 60 + mm;
+}
+
+export function getBangladeshMinutesNow(): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit'
+    }).formatToParts(new Date());
+    const hPart = Number(parts.find(p => p.type === 'hour')?.value ?? '0');
+    const mPart = Number(parts.find(p => p.type === 'minute')?.value ?? '0');
+    const h = hPart === 24 ? 0 : hPart;
+    if (Number.isFinite(h) && Number.isFinite(mPart)) {
+      return h * 60 + mPart;
+    }
+  } catch {}
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+export function resolveIsDayNow(todayForecast?: DailyForecast): boolean {
+  const nowMins = getBangladeshMinutesNow();
+  const srMins = parseFormatted12hToMinutes(todayForecast?.sunrise);
+  const ssMins = parseFormatted12hToMinutes(todayForecast?.sunset);
+  if (srMins !== null && ssMins !== null && ssMins > srMins) {
+    return nowMins >= srMins && nowMins < ssMins;
+  }
+  return nowMins >= 6 * 60 && nowMins < 18 * 60;
+}
+
 /**
  * Fetch real-time weather using Open-Meteo free API
  */
@@ -521,6 +567,17 @@ export async function fetchLiveWeather(forceRefresh = false, ignorePreferred = f
         if (age < 10 * 60 * 1000) {
           const parsed: WeatherData = JSON.parse(cached);
           if (parsed && (parsed.cityBn === district.nameBn || parsed.cityEn?.toLowerCase() === district.nameEn.toLowerCase())) {
+            const liveIsDay = resolveIsDayNow(parsed.daily?.[0]);
+            if (parsed.isDay !== liveIsDay) {
+              const updatedCond = interpretWeatherCode(parsed.weatherCode ?? 1, liveIsDay);
+              return {
+                ...parsed,
+                isDay: liveIsDay,
+                conditionBn: updatedCond.conditionBn,
+                conditionEn: updatedCond.conditionEn,
+                conditionType: updatedCond.conditionType
+              };
+            }
             return parsed;
           }
         }
@@ -539,7 +596,7 @@ export async function fetchLiveWeather(forceRefresh = false, ignorePreferred = f
     const current = data.current || {};
     const daily = data.daily || {};
 
-    const nowHour = new Date().getHours();
+    const nowHour = Math.floor(getBangladeshMinutesNow() / 60);
     const isDay = current.is_day !== undefined ? Boolean(current.is_day) : (nowHour >= 6 && nowHour < 18);
     const currentWeatherCode = current.weather_code ?? 1;
     const { conditionBn, conditionEn, conditionType } = interpretWeatherCode(currentWeatherCode, isDay);

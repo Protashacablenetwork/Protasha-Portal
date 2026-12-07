@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Transaction, SalaryPayment, Staff, AppConfig, DashboardCardType } from '../types';
 import { formatCurrency, getMonthBengaliName, isIncomeTransaction, isExpenseTransaction, parseNumber, getTransactionMonth } from '../data/categories';
+import { getLocalYearMonth } from '../../../utils/formatters';
 import { ConfirmModal } from './ConfirmModal';
 import {
   ArrowUpRight,
@@ -63,9 +64,9 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
   canModifyTransaction
 }) => {
   const canCreate = canCreateEntry ?? isAdminLoggedIn;
+  const activeMonth = getLocalYearMonth();
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [timeFilter, setTimeFilter] = useState<'month' | 'all'>('month');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -73,17 +74,14 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
 
   const currencySymbol = config?.currencySymbol || '৳';
 
-  // Base list of transactions based on timeFilter
+  // Strictly scoped to current month only
   const baseTxns = useMemo(() => {
     if (!Array.isArray(transactions)) return [];
-    if (timeFilter === 'all') {
-      return transactions.filter(t => Boolean(t));
-    }
     return transactions.filter(t => {
       if (!t || typeof t.date !== 'string') return false;
-      return getTransactionMonth(t.date) === selectedMonth;
+      return getTransactionMonth(t.date) === activeMonth;
     });
-  }, [transactions, selectedMonth, timeFilter]);
+  }, [transactions, activeMonth]);
 
   // Income transactions
   const incomeTxns = useMemo(() => {
@@ -138,12 +136,11 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     return bandwidthOpsTxns.reduce((acc, t) => acc + (Number(t?.amount) || 0), 0);
   }, [bandwidthOpsTxns]);
 
-  // Staff Salary Specific Data
+  // Staff Salary Specific Data (Current Month only)
   const monthSalaries = useMemo(() => {
     if (!Array.isArray(salaries)) return [];
-    if (timeFilter === 'all') return salaries.filter(s => Boolean(s));
-    return salaries.filter(s => s && String(s.month || '') === selectedMonth);
-  }, [salaries, selectedMonth, timeFilter]);
+    return salaries.filter(s => s && String(s.month || '') === activeMonth);
+  }, [salaries, activeMonth]);
 
   const paidSalariesTotal = useMemo(() => {
     return monthSalaries
@@ -175,10 +172,11 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
       .sort((a, b) => b.amount - a.amount);
   };
 
-  // Memoize activeTxnList and categoryList based on type
+  // Memoize activeTxnList and categoryList based on type (strictly activeMonth)
   const { title, subtitle, mainAmount, headerBg, badgeColor, icon, activeTxnList, categoryList, targetLedgerFilter } = useMemo(() => {
+    const activeMonthName = getMonthBengaliName(activeMonth);
     let t = 'হিসাব ও আর্থিক বিবরণী';
-    let sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth || '')} মাসের নির্দিষ্ট খতিয়ান` : 'কোম্পানির সর্বমোট লেনদেন খতিয়ান';
+    let sub = `${activeMonthName} মাসের নির্দিষ্ট খতিয়ান`;
     let amt = 0;
     let bg = 'bg-gradient-to-r from-indigo-600 to-blue-700 text-white';
     let badge = 'bg-indigo-500/20 text-indigo-100 border border-indigo-300/30';
@@ -189,7 +187,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
 
     if (type === 'income') {
       t = 'ইন্টারনেট বিল ও মোট আয় বিবরণী';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের রাজস্ব ও আয়ের নির্দিষ্ট খতিয়ান` : 'সর্বমোট গ্রাহক বিল ও আয়ের খতিয়ান';
+      sub = `${activeMonthName} মাসের রাজস্ব ও আয়ের খতিয়ান`;
       amt = totalIncome;
       bg = 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white';
       badge = 'bg-emerald-500/20 text-emerald-100 border border-emerald-300/30';
@@ -199,7 +197,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
       filter = 'income';
     } else if (type === 'expense') {
       t = 'কোম্পানি ব্যয় ও খরচ বিবরণী';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের আপস্ট্রিম, বেতন ও ব্যয়ের খতিয়ান` : 'সর্বমোট অপারেশন ও কোম্পানি ব্যয়ের খতিয়ান';
+      sub = `${activeMonthName} মাসের আপস্ট্রিম, বেতন ও ব্যয়ের খতিয়ান`;
       amt = totalExpense;
       bg = 'bg-gradient-to-r from-rose-600 to-red-700 text-white';
       badge = 'bg-rose-500/20 text-rose-100 border border-rose-300/30';
@@ -209,14 +207,14 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
       filter = 'expense';
     } else if (type === 'staff_salary') {
       t = 'স্টাফ বেতন ও পে-রোল হিসাব সারাংশ';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের কর্মচারীদের বেতন ও পারিশ্রমিক তথ্য` : 'সকল মাসের স্টাফ পে-রোল ও বেতন সারাংশ';
+      sub = `${activeMonthName} মাসের কর্মচারীদের বেতন ও পারিশ্রমিক তথ্য`;
       amt = paidSalariesTotal;
       bg = 'bg-gradient-to-r from-blue-600 to-indigo-700 text-white';
       badge = 'bg-blue-500/20 text-blue-100 border border-blue-300/30';
       ic = <Users className="w-6 h-6 text-white" />;
     } else if (type === 'bandwidth_ops') {
       t = 'আপস্ট্রিম ব্যান্ডউইথ ও নেটওয়ার্ক অপারেশন খরচ';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের IIG ব্যান্ডউইথ, ফাইবার ও বিদ্যুৎ খরচ` : 'সর্বমোট নেটওয়ার্ক অবকাঠামো ও আপস্ট্রিম বিল';
+      sub = `${activeMonthName} মাসের IIG ব্যান্ডউইথ, ফাইবার ও বিদ্যুৎ খরচ`;
       amt = totalBandwidthOps;
       bg = 'bg-gradient-to-r from-cyan-600 to-blue-700 text-white';
       badge = 'bg-cyan-500/20 text-cyan-100 border border-cyan-300/30';
@@ -227,7 +225,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     } else if (type === 'net_profit') {
       const net = totalIncome - totalExpense;
       t = 'চলতি নিট লাভ ও নগদ ব্যালেন্স স্টেটমেন্ট';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের আয় বনাম ব্যয়ের নিট উদ্বৃত্ত` : 'সর্বমোট আয় বনাম মোট ব্যয়ের নিট ব্যালেন্স';
+      sub = `${activeMonthName} মাসের আয় বনাম ব্যয়ের নিট উদ্বৃত্ত`;
       amt = net;
       bg = 'bg-gradient-to-r from-purple-600 to-violet-800 text-white';
       badge = 'bg-purple-500/20 text-purple-100 border border-purple-300/30';
@@ -250,8 +248,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     };
   }, [
     type,
-    selectedMonth,
-    timeFilter,
+    activeMonth,
     totalIncome,
     totalExpense,
     paidSalariesTotal,
@@ -325,10 +322,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
       type === 'income' || type === 'expense' || type === 'bandwidth_ops' || type === 'net_profit' || type === 'staff_salary'
         ? type
         : 'ledger';
-    const periodLabel =
-      timeFilter === 'month' && selectedMonth
-        ? getMonthBengaliName(selectedMonth)
-        : 'সব সময়ের রেকর্ড';
+    const periodLabel = getMonthBengaliName(activeMonth);
 
     const filteredIncome = displayedTxns
       .filter(t => isIncomeTransaction(t))
@@ -374,8 +368,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     };
   }, [
     type,
-    timeFilter,
-    selectedMonth,
+    activeMonth,
     displayedTxns,
     monthSalaries,
     title,
@@ -394,7 +387,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
     try {
       await generateAyByayReportPdf({
         ...reportPayload,
-        fileNamePrefix: `${reportPayload.kind}-${timeFilter === 'month' && selectedMonth ? selectedMonth : 'all'}`
+        fileNamePrefix: `${reportPayload.kind}-${activeMonth}`
       });
     } catch (err) {
       console.error('AyByay PDF generation error:', err);
@@ -422,26 +415,10 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
             </div>
           </div>
 
-          {/* Time Scope Toggle Buttons */}
-          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-xs self-start sm:self-auto shrink-0 border border-slate-200 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setTimeFilter('month')}
-              className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
-                timeFilter === 'month' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-              }`}
-            >
-              চলতি মাস
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimeFilter('all')}
-              className={`px-3 py-1 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
-                timeFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-              }`}
-            >
-              সব রেকর্ড
-            </button>
+          {/* Current Month Badge (Locked to current month) */}
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold self-start sm:self-auto shrink-0 border border-indigo-200/70 dark:border-indigo-800/60">
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">{getMonthBengaliName(activeMonth)}</span>
           </div>
         </div>
 
@@ -495,7 +472,7 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                {getMonthBengaliName(selectedMonth)} মাসের স্টাফ বেতন ও পে-রোল বিবরণী
+                {getMonthBengaliName(activeMonth)} মাসের স্টাফ বেতন ও পে-রোল বিবরণী
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 পরিশোধিত মোট: <strong className="text-emerald-600 dark:text-emerald-400">{formatCurrency(paidSalariesTotal, currencySymbol)}</strong> | বকেয়া: <strong className="text-rose-600 dark:text-rose-400">{formatCurrency(pendingSalariesTotal, currencySymbol)}</strong>
@@ -549,40 +526,51 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
         </div>
       ) : (
         /* Standard Transactions View without Category Breakdown */
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>লেনদেন তালিকা ({displayedTxns.length} টি)</span>
-            </h3>
-
-            {/* Search & Category Filter & New Entry */}
-            <div className="flex items-center gap-2 flex-wrap">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="tabular-nums">লেনদেন তালিকা ({displayedTxns.length} টি)</span>
+              </h3>
               {canCreate && onOpenNewTransaction && (
                 <button
                   type="button"
                   onClick={() => onOpenNewTransaction(type === 'income' ? 'income' : 'expense')}
-                  className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                  className="sm:hidden px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+                >
+                  + নতুন এন্ট্রি
+                </button>
+              )}
+            </div>
+
+            {/* Search & Category Filter & New Entry */}
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
+              {canCreate && onOpenNewTransaction && (
+                <button
+                  type="button"
+                  onClick={() => onOpenNewTransaction(type === 'income' ? 'income' : 'expense')}
+                  className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-xs whitespace-nowrap shrink-0"
                 >
                   + নতুন এন্ট্রি
                 </button>
               )}
 
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   placeholder="খুঁজুন..."
-                  className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20 w-36 sm:w-44"
+                  className="w-full sm:w-44 pl-8 pr-3 h-9 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500/20"
                 />
               </div>
 
               <select
                 value={categoryFilter}
                 onChange={e => setCategoryFilter(e.target.value)}
-                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:outline-hidden"
+                className="w-full sm:w-auto px-3 h-9 rounded-xl border border-slate-300 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:outline-hidden"
               >
                 <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">সকল ক্যাটাগরি</option>
                 {categoryList.map(c => (
@@ -595,17 +583,8 @@ export const CardDetailPage: React.FC<CardDetailPageProps> = ({
             {/* Transactions List */}
             <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
               {txnsWithRunningBalance.length === 0 ? (
-                <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs space-y-2">
-                  <p>কোনো লেনদেন পাওয়া যায়নি।</p>
-                  {timeFilter === 'month' && (
-                    <button
-                      type="button"
-                      onClick={() => setTimeFilter('all')}
-                      className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/80 transition cursor-pointer"
-                    >
-                      সব সময়ের রেকর্ড দেখুন
-                    </button>
-                  )}
+                <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
+                  <p>{getMonthBengaliName(activeMonth)} মাসে কোনো লেনদেন পাওয়া যায়নি।</p>
                 </div>
               ) : (
                 txnsWithRunningBalance.map(({ txn, serialNo, runningBalance }) => {

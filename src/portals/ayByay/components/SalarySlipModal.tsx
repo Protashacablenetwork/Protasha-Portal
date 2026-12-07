@@ -93,10 +93,12 @@ export const SalarySlipModal: React.FC<SalarySlipModalProps> = ({
           {/* Company Header */}
           <div className="text-center pb-5 border-b-2 border-slate-800 dark:border-slate-700 print:border-slate-800">
             <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white print:text-slate-900 tracking-tight">
-              {config.companyName || 'আয়-ব্যয়'}
+              {config.companyName && config.companyName.trim() && config.companyName.trim() !== 'স্মার্ট ব্যবস্থাপনা'
+                ? config.companyName.trim()
+                : 'প্রত্যাশা ক্যাবল নেটওয়ার্ক'}
             </h2>
             <div className="text-xs font-medium text-slate-600 dark:text-slate-300 print:text-slate-700 mt-1 space-y-0.5">
-              <p>ইন্টারনেট সার্ভিস প্রোভাইডার</p>
+              <p className="font-semibold text-slate-700 dark:text-slate-200 print:text-slate-800">ব্রডব্যান্ড ইন্টারনেট সার্ভিস প্রোভাইডার</p>
               <p className="font-semibold text-slate-800 dark:text-slate-200 print:text-slate-900">মাসিক বেতন ও পারিশ্রমিক ভাউচার</p>
             </div>
             <div className="inline-block mt-2.5 px-3 py-0.5 bg-slate-100 dark:bg-slate-800 print:bg-slate-100 rounded-full text-xs font-semibold text-slate-700 dark:text-slate-300 print:text-slate-800 border border-slate-300 dark:border-slate-700 print:border-slate-300">

@@ -498,11 +498,19 @@ export const StaffSalaryManager: React.FC<StaffSalaryManagerProps> = ({
               <Briefcase className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              <p className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight leading-tight">
+                {config.companyName && config.companyName.trim() && config.companyName.trim() !== 'স্মার্ট ব্যবস্থাপনা'
+                  ? config.companyName.trim()
+                  : 'প্রত্যাশা ক্যাবল নেটওয়ার্ক'}
+              </p>
+              <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5">
+                ব্রডব্যান্ড ইন্টারনেট সার্ভিস প্রোভাইডার
+              </p>
+              <h2 className="text-sm sm:text-base font-bold text-slate-700 dark:text-slate-200 tracking-tight mt-1">
                 স্টাফ ও কর্মচারীদের বেতন হিসাব (Payroll)
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                ইন্টারনেট কোম্পানির ইঞ্জিনিয়ার, টেকনিশিয়ান ও কর্মচারীদের মাসিক বেতন ও পে-স্লিপ
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                ইঞ্জিনিয়ার, টেকনিশিয়ান ও কর্মচারীদের মাসিক বেতন ও পে-স্লিপ
               </p>
             </div>
           </div>

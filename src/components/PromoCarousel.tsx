@@ -211,10 +211,17 @@ export const PromoCarousel: React.FC<PromoCarouselProps> = ({
       {/* Admin Quick Control Badge */}
       {user?.role === 'admin' && (
         <div className="flex items-center justify-between mb-1.5 px-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-200">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
             <Sparkles className="w-3.5 h-3.5 text-[#E52E2E]" />
             <span>{lang === 'bn' ? 'মেইন পেইজ বিজ্ঞাপন' : 'Homepage Featured Ads'}</span>
-            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-md bg-rose-100 dark:bg-rose-950 text-[#E52E2E] dark:text-rose-400">
+            <span
+              style={{
+                backgroundColor: 'var(--brand-soft-bg)',
+                color: 'var(--brand-text)',
+                borderColor: 'var(--brand-border)'
+              }}
+              className="text-[10px] font-bold px-1.5 py-0.2 rounded-md border"
+            >
               {activeBanners.length}টি
             </span>
           </div>
@@ -225,7 +232,12 @@ export const PromoCarousel: React.FC<PromoCarouselProps> = ({
                 sounds.playTap();
                 onOpenBannerManager();
               }}
-              className="flex items-center gap-1 text-[10px] font-bold text-[#E52E2E] dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 border border-rose-200/80 dark:border-rose-900/60 px-2 py-0.5 rounded-full transition-all active:scale-95 shadow-2xs cursor-pointer"
+              style={{
+                backgroundColor: 'var(--brand-soft-bg)',
+                color: 'var(--brand-text)',
+                borderColor: 'var(--brand-border)'
+              }}
+              className="flex items-center gap-1 text-[10px] font-bold border px-2.5 py-0.5 rounded-full transition-all active:scale-95 shadow-2xs cursor-pointer"
             >
               <Settings2 className="w-3 h-3" />
               <span>{lang === 'bn' ? 'বিজ্ঞাপন নিয়ন্ত্রণ' : 'Manage Ads'}</span>

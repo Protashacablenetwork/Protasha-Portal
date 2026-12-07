@@ -34,10 +34,324 @@ const isExplicitDev = process.env.NODE_ENV === 'development' || process.env.npm_
 const isProd = !isExplicitDev && resolvedBuildDir !== null;
 const buildDir = resolvedBuildDir || 'dist';
 
+app.disable('x-powered-by');
+app.set('trust proxy', true);
 app.use(cors());
 app.use(compression());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json({ limit: '16mb' }));
+app.use(express.urlencoded({ extended: true, limit: '16mb' }));
+
+// Safe browser security headers (iFrame-compatible for AI Studio preview)
+app.use((_req: express.Request, res: express.Response, next: express.NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    next();
+});
+
+const normalizeIp = (raw: string): string => {
+    let clean = String(raw || '').trim();
+    if (!clean) return '';
+    if (clean.includes(',')) {
+        clean = clean.split(',')[0].trim();
+    }
+    if (clean.startsWith('::ffff:')) {
+        clean = clean.slice(7);
+    }
+    return clean;
+};
+
+const isPrivateOrLoopbackIp = (ip: string): boolean => {
+    if (!ip || ip === '::1' || ip === 'localhost') return true;
+    if (ip.startsWith('127.') || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) {
+        return true;
+    }
+    if (ip.startsWith('172.')) {
+        const second = Number(ip.split('.')[1]);
+        if (!Number.isNaN(second) && second >= 16 && second <= 31) return true;
+    }
+    const lower = ip.toLowerCase();
+    return lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:');
+};
+
+// API: Resolve caller's client IP safely from proxy/socket headers
+app.get('/api/client-ip', (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const candidates = [
+        req.headers['cf-connecting-ip'],
+        req.headers['true-client-ip'],
+        req.headers['x-forwarded-for'],
+        req.headers['x-real-ip'],
+        req.ip,
+        req.socket?.remoteAddress
+    ];
+
+    let resolvedIp = '';
+    for (const c of candidates) {
+        const val = Array.isArray(c) ? c[0] : c;
+        const normalized = normalizeIp(String(val || ''));
+        if (normalized) {
+            resolvedIp = normalized;
+            break;
+        }
+    }
+
+    return res.json({
+        success: true,
+        ip: resolvedIp || 'unknown',
+        isPrivate: isPrivateOrLoopbackIp(resolvedIp),
+        userAgent: String(req.get('user-agent') || '').slice(0, 240)
+    });
+});
+
+// ============================================================
+// CYBER & BOT FIREWALL + RATE LIMITER + SERVER THREAT LOGS
+// ============================================================
+interface ServerThreatEntry {
+    id: string;
+    threatType: string;
+    severity: 'critical' | 'high' | 'medium';
+    titleBn: string;
+    titleEn: string;
+    details: string;
+    ip: string;
+    deviceId: string;
+    deviceLabel: string;
+    userAgent: string;
+    target: string;
+    blocked: boolean;
+    actionTaken: string;
+    source: 'client' | 'server';
+    createdAt: string;
+    timestamp: number;
+}
+
+const serverThreatLogs: ServerThreatEntry[] = [];
+const blockedIpSet = new Set<string>();
+const autoJailedIps = new Map<string, number>(); // ip -> blockedUntilMs
+const apiRateWindows = new Map<string, number[]>(); // ip -> request timestamps
+
+const resolveRequestIp = (req: express.Request): string => {
+    const candidates = [
+        req.headers['cf-connecting-ip'],
+        req.headers['true-client-ip'],
+        req.headers['x-forwarded-for'],
+        req.headers['x-real-ip'],
+        req.ip,
+        req.socket?.remoteAddress
+    ];
+    for (const c of candidates) {
+        const val = Array.isArray(c) ? c[0] : c;
+        const normalized = normalizeIp(String(val || ''));
+        if (normalized) return normalized;
+    }
+    return 'unknown';
+};
+
+const pushServerThreat = (entry: Omit<ServerThreatEntry, 'id' | 'createdAt' | 'timestamp'>) => {
+    const now = Date.now();
+    // Deduplicate bursts from same IP & threatType within 15 seconds
+    const recentDup = serverThreatLogs.find(
+        (item) =>
+            item.ip === entry.ip &&
+            item.threatType === entry.threatType &&
+            item.target === entry.target &&
+            now - item.timestamp < 15_000
+    );
+    if (recentDup) return;
+
+    const fullEntry: ServerThreatEntry = {
+        ...entry,
+        id: `srv_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        createdAt: new Date(now).toISOString(),
+        timestamp: now
+    };
+    serverThreatLogs.unshift(fullEntry);
+    if (serverThreatLogs.length > 160) {
+        serverThreatLogs.length = 160;
+    }
+};
+
+const SCANNER_PATH_RE = /(\/\.env|\/\.git|\/wp-admin|\/wp-login\.php|\/phpmyadmin|\/etc\/passwd|\/xmlrpc\.php|\/cgi-bin|\.\.\/|\.\.\\|<\s*script|union(\s|%20|\+)+select|\$where|\$ne)/i;
+const MALICIOUS_BOT_UA_RE = /(sqlmap|nikto|nmap|acunetix|masscan|zgrab|gobuster|dirbuster|nuclei|python-requests|python-urllib|curl\/|wget\/|scrapy|headlesschrome|phantomjs|selenium|puppeteer|playwright)/i;
+
+app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const clientIp = resolveRequestIp(req);
+    const ua = String(req.get('user-agent') || '').slice(0, 220);
+    const fullTarget = String(req.originalUrl || req.url || req.path || '').slice(0, 200);
+    const isSecurityEndpoint = req.path.startsWith('/api/security/');
+    const now = Date.now();
+
+    // 1. Admin Blocked IP Enforcement (never lock out local loopback dev/health)
+    if (!isPrivateOrLoopbackIp(clientIp) && blockedIpSet.has(clientIp) && !isSecurityEndpoint) {
+        pushServerThreat({
+            threatType: 'blocked_ip_access',
+            severity: 'high',
+            titleBn: 'ব্লক করা আইপি থেকে প্রবেশের চেষ্টা ব্যর্থ হয়েছে',
+            titleEn: 'Access Blocked for Blacklisted IP',
+            details: `অ্যাডমিন কর্তৃক ব্লক করা আইপি (${clientIp}) থেকে পুনরায় প্রবেশের চেষ্টা প্রতিরোধ করা হয়েছে।`,
+            ip: clientIp,
+            deviceId: 'server-firewall',
+            deviceLabel: 'Server HTTP Firewall',
+            userAgent: ua,
+            target: fullTarget,
+            blocked: true,
+            actionTaken: 'HTTP 403 ব্লক',
+            source: 'server'
+        });
+        return res.status(403).json({
+            success: false,
+            blocked: true,
+            message: 'Access denied by network security firewall.'
+        });
+    }
+
+    // 2. Temporary Auto-Jail Enforcement (rate flooders & scanner hits)
+    const jailedUntil = autoJailedIps.get(clientIp) || 0;
+    if (jailedUntil > now && !isSecurityEndpoint && req.path.startsWith('/api/')) {
+        return res.status(429).json({
+            success: false,
+            blocked: true,
+            retryAfterSec: Math.ceil((jailedUntil - now) / 1000),
+            message: 'Too many suspicious requests. Temporarily blocked.'
+        });
+    } else if (jailedUntil > 0 && jailedUntil <= now) {
+        autoJailedIps.delete(clientIp);
+    }
+
+    // 3. Vulnerability Scanner / Traversal / Injection URL Probe Protection
+    let decodedTarget = fullTarget;
+    try {
+        decodedTarget = decodeURIComponent(fullTarget);
+    } catch {}
+    if (SCANNER_PATH_RE.test(fullTarget) || SCANNER_PATH_RE.test(decodedTarget)) {
+        autoJailedIps.set(clientIp, now + 3 * 60 * 1000);
+        pushServerThreat({
+            threatType: 'automated_scanner',
+            severity: 'critical',
+            titleBn: 'সাইবার স্ক্যানার / অনুপ্রবেশ প্রোব ব্লক করা হয়েছে',
+            titleEn: 'Vulnerability Scanner / Exploit Probe Blocked',
+            details: `সন্দেহজনক রুট বা পেলোড প্রোব শনাক্ত: ${decodedTarget.slice(0, 120)}`,
+            ip: clientIp,
+            deviceId: 'server-firewall',
+            deviceLabel: 'Server HTTP Firewall',
+            userAgent: ua,
+            target: fullTarget,
+            blocked: true,
+            actionTaken: 'HTTP 403 + ৩ মি. অটো-ব্লক',
+            source: 'server'
+        });
+        return res.status(403).json({ success: false, message: 'Forbidden security probe blocked.' });
+    }
+
+    // 4. Malicious Bot / Scripted Scanner UA Filter on sensitive API endpoints
+    if (req.path.startsWith('/api/') && !isSecurityEndpoint && req.path !== '/api/app-version' && MALICIOUS_BOT_UA_RE.test(ua)) {
+        pushServerThreat({
+            threatType: 'bot_detected',
+            severity: 'high',
+            titleBn: 'বট / স্ক্রিপ্ট API হামলা প্রতিরোধ করা হয়েছে',
+            titleEn: 'Automated Bot API Request Blocked',
+            details: `অস্বীকৃত বট User-Agent দিয়ে API এক্সেসের চেষ্টা: ${ua.slice(0, 120)}`,
+            ip: clientIp,
+            deviceId: 'server-firewall',
+            deviceLabel: 'Server HTTP Firewall',
+            userAgent: ua,
+            target: fullTarget,
+            blocked: true,
+            actionTaken: 'বট রিকোয়েস্ট ব্লক (HTTP 403)',
+            source: 'server'
+        });
+        return res.status(403).json({ success: false, message: 'Automated bot access is not permitted.' });
+    }
+
+    // 5. Per-IP API Sliding-Window Rate Limiter (prevents DDoS / burst flooding)
+    if (req.path.startsWith('/api/') && !isSecurityEndpoint) {
+        const bucket = (apiRateWindows.get(clientIp) || []).filter((ts) => now - ts < 60_000);
+        bucket.push(now);
+        apiRateWindows.set(clientIp, bucket);
+
+        const maxPerMinute = req.path === '/api/upload' || req.path === '/api/fetch-sheet' ? 25 : 90;
+        if (bucket.length > maxPerMinute) {
+            autoJailedIps.set(clientIp, now + 3 * 60 * 1000);
+            pushServerThreat({
+                threatType: 'rate_limit_flood',
+                severity: 'high',
+                titleBn: 'অতিরিক্ত API রিকোয়েস্ট (DDoS/ফ্লাড) ব্লক করা হয়েছে',
+                titleEn: 'API Rate-Limit Flood Blocked',
+                details: `১ মিনিটে ${bucket.length}টি রিকোয়েস্ট পাঠানোয় অটো-রেট-লিমিটার সক্রিয় হয়েছে (${req.path})।`,
+                ip: clientIp,
+                deviceId: 'server-firewall',
+                deviceLabel: 'Server Rate Limiter',
+                userAgent: ua,
+                target: fullTarget,
+                blocked: true,
+                actionTaken: 'HTTP 429 রেট-লিমিট ব্লক',
+                source: 'server'
+            });
+            return res.status(429).json({ success: false, message: 'Rate limit exceeded. Please try again shortly.' });
+        }
+    }
+
+    next();
+});
+
+// API: Fetch server-captured security threats & blocked IPs
+app.get('/api/security/threats', (_req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+        success: true,
+        threats: serverThreatLogs,
+        blockedIps: Array.from(blockedIpSet)
+    });
+});
+
+// API: Mirror client-detected cyber/bot attack to server memory log
+app.post('/api/security/report', (req: express.Request, res: express.Response) => {
+    try {
+        const body = req.body || {};
+        const clientIp = resolveRequestIp(req);
+        const safeIp = String(body.ip && body.ip !== 'unknown' ? body.ip : clientIp).slice(0, 64);
+        pushServerThreat({
+            threatType: String(body.threatType || 'bot_detected').slice(0, 64),
+            severity: body.severity === 'critical' || body.severity === 'medium' ? body.severity : 'high',
+            titleBn: String(body.titleBn || 'সিকিউরিটি সতর্কতা').slice(0, 160),
+            titleEn: String(body.titleEn || 'Security Alert').slice(0, 160),
+            details: String(body.details || '').slice(0, 500),
+            ip: safeIp,
+            deviceId: String(body.deviceId || 'unknown-device').slice(0, 128),
+            deviceLabel: String(body.deviceLabel || 'Unknown Browser').slice(0, 150),
+            userAgent: String(body.userAgent || req.get('user-agent') || '').slice(0, 200),
+            target: String(body.target || '').slice(0, 160),
+            blocked: body.blocked !== false,
+            actionTaken: String(body.actionTaken || 'প্রতিরোধকৃত (Blocked)').slice(0, 160),
+            source: 'client'
+        });
+        res.json({ success: true });
+    } catch {
+        res.status(400).json({ success: false });
+    }
+});
+
+// API: Block or Unblock attacker IP on server firewall
+app.post('/api/security/block', (req: express.Request, res: express.Response) => {
+    const action = String(req.body?.action || '').toLowerCase();
+    const targetIp = normalizeIp(String(req.body?.ip || ''));
+    if (!targetIp || targetIp === 'unknown' || isPrivateOrLoopbackIp(targetIp)) {
+        return res.status(400).json({ success: false, message: 'Valid public IP required' });
+    }
+    if (action === 'block') {
+        blockedIpSet.add(targetIp);
+    } else if (action === 'unblock') {
+        blockedIpSet.delete(targetIp);
+        autoJailedIps.delete(targetIp);
+    }
+    res.json({ success: true, blockedIps: Array.from(blockedIpSet) });
+});
+
+app.post('/api/security/clear', (_req: express.Request, res: express.Response) => {
+    serverThreatLogs.length = 0;
+    res.json({ success: true });
+});
 
 // Ensure uploads directory exists (safe on read-only serverless containers)
 const uploadDir = path.join(__dirname, 'public', 'uploads');
@@ -49,19 +363,32 @@ try {
 
 app.use('/uploads', express.static(uploadDir));
 
-// API: Handle Image Uploads
+// API: Handle Image Uploads (hardened against path traversal & invalid file types)
 app.post('/api/upload', (req: express.Request, res: express.Response) => {
     try {
-        const { image, filename } = req.body;
-        if (!image || !filename) {
+        const { image, filename } = req.body || {};
+        if (typeof image !== 'string' || typeof filename !== 'string' || !image || !filename) {
             return res.status(400).json({ success: false, message: 'Image and filename required' });
         }
 
-        const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
-        const filePath = path.join(uploadDir, filename);
+        const safeBase = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+        if (!/\.(png|jpe?g|webp)$/i.test(safeBase)) {
+            return res.status(400).json({ success: false, message: 'Only PNG, JPG, JPEG, and WEBP images allowed' });
+        }
 
-        fs.writeFileSync(filePath, base64Data, 'base64');
-        res.json({ success: true, url: `/uploads/${filename}` });
+        const base64Data = image.replace(/^data:image\/(png|jpeg|jpg|webp);base64,/, '');
+        const buffer = Buffer.from(base64Data, 'base64');
+        if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+            return res.status(400).json({ success: false, message: 'Invalid image size' });
+        }
+
+        const filePath = path.resolve(uploadDir, safeBase);
+        if (!filePath.startsWith(path.resolve(uploadDir) + path.sep)) {
+            return res.status(403).json({ success: false, message: 'Invalid file path' });
+        }
+
+        fs.writeFileSync(filePath, buffer);
+        res.json({ success: true, url: `/uploads/${safeBase}` });
     } catch (err) {
         console.error('Upload error:', err);
         res.status(500).json({ success: false, message: 'Server upload failed' });

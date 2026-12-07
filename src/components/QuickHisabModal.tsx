@@ -36,7 +36,7 @@ import { formatCurrency, formatSignedCurrency, getLocalYearMonth, toBengaliNumbe
 import { sounds } from '../utils/audio';
 import { compressImageFile } from '../utils/imageStorage';
 import confetti from 'canvas-confetti';
-import { isIncomeTransaction, isExpenseTransaction, parseNumber, getTransactionMonth, getMonthBengaliName } from '../portals/ayByay/data/categories';
+import { isIncomeTransaction, isExpenseTransaction, parseNumber, getTransactionMonth, getMonthBengaliName, getNextMonthKey } from '../portals/ayByay/data/categories';
 import { db, staffDb, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../utils/firebase';
 import { collection, doc, getDoc, getDocs, onSnapshot } from 'firebase/firestore';
 import { safeStorage } from '../utils/safeStorage';
@@ -44,6 +44,7 @@ import { useSubViewBack } from '../utils/useSubViewBack';
 import { showConfirm, showToast } from '../utils/uiFeedback';
 import { computeOwnersDividendLedger } from '../utils/ownerDueSync';
 import { archiveToRecycleBin } from '../utils/recycleBin';
+import { getCashReserveTxId, syncCashReserveToAyByay } from '../utils/cashReserveSync';
 import { OwnerDetailView } from './OwnerDetailView';
 import { QuickHisabReceiptModal } from './QuickHisabReceiptModal';
 import {
@@ -396,6 +397,8 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     const currentNetProfit = Math.max(0, summary.netProfit || 0);
     const boundedAmount = currentNetProfit > 0 ? Math.min(currentNetProfit, sanitizedAmount) : sanitizedAmount;
     const noteText = (customNote !== undefined ? customNote : reserveNoteInput).trim();
+    const nextMonthKey = getNextMonthKey(selectedMonth);
+    const nextMonthBn = getMonthBengaliName(nextMonthKey);
 
     setIsSavingReserve(true);
     const entry: CashReserveEntry = {
@@ -416,6 +419,9 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
       safeStorage.setItem('protyasha_quick_hisab_cash_reserves', JSON.stringify(nextMap));
     } catch {}
 
+    const reserveTxId = getCashReserveTxId(selectedMonth);
+    const existingTx = ayByayTxns.find((t: any) => t && t.id === reserveTxId) || null;
+
     try {
       const docRef = doc(db, 'settings', 'quick_hisab_summary');
       const snap = await getDoc(docRef);
@@ -428,18 +434,51 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
         monthlyCashReserves: mergedReserves,
         updatedAt: new Date().toISOString()
       });
+
+      const syncResult = await syncCashReserveToAyByay({
+        sourceMonthKey: selectedMonth,
+        entry,
+        existingTx,
+        actorGmail: user?.gmail || null,
+        clearDismissed: true
+      });
+
+      if (syncResult.action === 'upserted' && syncResult.transaction) {
+        const syncedTx = syncResult.transaction;
+        setAyByayTxns(prev => [syncedTx, ...prev.filter((t: any) => t && t.id !== reserveTxId)]);
+      } else if (syncResult.action === 'deleted') {
+        setAyByayTxns(prev => prev.filter((t: any) => t && t.id !== reserveTxId));
+      }
+
       showToast(
         isBn
           ? boundedAmount > 0
-            ? `ক্যাশ রিজার্ভ ${formatCurrency(boundedAmount, lang)} সংরক্ষিত — বাকি টাকা স্বয়ংক্রিয়ভাবে বণ্টিত`
-            : 'ক্যাশ রিজার্ভ শূন্য করা হয়েছে — সম্পূর্ণ লাভ বণ্টিত'
-          : 'Cash reserve updated successfully',
+            ? `ক্যাশ রিজার্ভ ${formatCurrency(boundedAmount, lang)} সংরক্ষিত — ${nextMonthBn} মাসে আয়-ব্যয় পোর্টালে আয় হিসাবে এন্ট্রি হয়েছে`
+            : `ক্যাশ রিজার্ভ শূন্য করা হয়েছে — সম্পূর্ণ লাভ বণ্টিত ও ${nextMonthBn} মাসের রিজার্ভ আয় বাতিল হয়েছে`
+          : boundedAmount > 0
+          ? `Cash reserve saved & added as ${nextMonthKey} income in Ay-Byay`
+          : 'Cash reserve cleared',
         'success'
       );
       sounds.playSuccess();
       setIsReserveEditorOpen(false);
     } catch (e) {
       console.warn('Could not save cash reserve to Firestore:', e);
+      try {
+        const offlineSync = await syncCashReserveToAyByay({
+          sourceMonthKey: selectedMonth,
+          entry,
+          existingTx,
+          actorGmail: user?.gmail || null,
+          clearDismissed: true
+        });
+        if (offlineSync.action === 'upserted' && offlineSync.transaction) {
+          const syncedTx = offlineSync.transaction;
+          setAyByayTxns(prev => [syncedTx, ...prev.filter((t: any) => t && t.id !== reserveTxId)]);
+        } else if (offlineSync.action === 'deleted') {
+          setAyByayTxns(prev => prev.filter((t: any) => t && t.id !== reserveTxId));
+        }
+      } catch {}
       showToast(isBn ? 'লোকালি সেভ হয়েছে (অফলাইন)' : 'Saved locally', 'info');
     } finally {
       setIsSavingReserve(false);
@@ -501,9 +540,18 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     }
   };
 
+  const [cloudSyncFlags, setCloudSyncFlags] = useState<{ txns: boolean; summary: boolean }>({
+    txns: false,
+    summary: false
+  });
+  const syncedReserveSigRef = useRef<Record<string, string>>({});
+
   // Real-Time onSnapshot subscriptions for Ay-Byay & Quick Hisab Firestore collections
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setCloudSyncFlags({ txns: false, summary: false });
+      return;
+    }
 
     let unsubTxns: (() => void) | null = null;
     let unsubSals: (() => void) | null = null;
@@ -521,6 +569,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
         });
         setAyByayTxns(cloudTx);
         try { safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx)); } catch {}
+        setCloudSyncFlags(prev => (prev.txns ? prev : { ...prev, txns: true }));
       }, (err) => {
         handleFirestoreError(err, OperationType.LIST, 'ay_byay_transactions');
       });
@@ -559,6 +608,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
             } catch {}
           }
         }
+        setCloudSyncFlags(prev => (prev.summary ? prev : { ...prev, summary: true }));
       }, (err) => {
         handleFirestoreError(err, OperationType.GET, 'settings/quick_hisab_summary');
       });
@@ -572,6 +622,53 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
       if (unsubSummary) unsubSummary();
     };
   }, [isOpen]);
+
+  // Reconcile any existing monthlyCashReserves into next-month Ay-Byay income once both snapshots load
+  useEffect(() => {
+    if (!isOpen || !isAdmin || !cloudSyncFlags.txns || !cloudSyncFlags.summary) return;
+    let cancelled = false;
+
+    const reconcileReserves = async () => {
+      for (const [sourceMonth, entry] of Object.entries(monthlyCashReserves || {})) {
+        if (cancelled || !/^\d{4}-\d{2}$/.test(sourceMonth)) continue;
+        const amt = Math.max(0, Math.round(Number(entry?.amount) || 0));
+        const txId = getCashReserveTxId(sourceMonth);
+        const existingTx = ayByayTxns.find((t: any) => t && t.id === txId) || null;
+        const sig = `${amt}|${entry?.updatedAt || ''}|${existingTx ? Math.round(Number(existingTx.amount) || 0) : 'none'}`;
+        if (syncedReserveSigRef.current[sourceMonth] === sig) continue;
+        syncedReserveSigRef.current[sourceMonth] = sig;
+
+        if (amt > 0) {
+          const needsSync =
+            !existingTx ||
+            Math.round(Number(existingTx.amount) || 0) !== amt ||
+            getTransactionMonth(existingTx.date) !== getNextMonthKey(sourceMonth);
+          if (needsSync) {
+            await syncCashReserveToAyByay({
+              sourceMonthKey: sourceMonth,
+              entry: { ...entry, amount: amt },
+              existingTx,
+              actorGmail: user?.gmail || null,
+              clearDismissed: false
+            }).catch(() => {});
+          }
+        } else if (existingTx) {
+          await syncCashReserveToAyByay({
+            sourceMonthKey: sourceMonth,
+            entry: { ...entry, amount: 0 },
+            existingTx,
+            actorGmail: user?.gmail || null,
+            clearDismissed: false
+          }).catch(() => {});
+        }
+      }
+    };
+
+    void reconcileReserves();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isAdmin, cloudSyncFlags.txns, cloudSyncFlags.summary, monthlyCashReserves, ayByayTxns, user?.gmail]);
 
   // Dedicated real-time listener for Quick Hisab Owners collection
   useEffect(() => {
@@ -1297,10 +1394,17 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
             </div>
           </div>
 
-          {activeReserveEntry?.note && effectiveCashReserve > 0 && (
-            <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-1.5 rounded-xl border border-amber-200/60 dark:border-amber-900/40">
-              {isBn ? 'রিজার্ভ কারণ: ' : 'Reserve Note: '}{activeReserveEntry.note}
-            </p>
+          {effectiveCashReserve > 0 && (
+            <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/20 px-3 py-2 rounded-xl border border-amber-200/60 dark:border-amber-900/40 space-y-0.5">
+              {activeReserveEntry?.note && (
+                <p>{isBn ? 'রিজার্ভ কারণ: ' : 'Reserve Note: '}{activeReserveEntry.note}</p>
+              )}
+              <p className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-400">
+                {isBn
+                  ? `✓ পরবর্তী মাস (${getMonthBengaliName(getNextMonthKey(selectedMonth))})-এ আয়-ব্যয় পোর্টালে ${renderAmount(effectiveCashReserve)} আয় হিসাবে স্বয়ংক্রিয় এন্ট্রি হয়েছে`
+                  : `✓ Added ${renderAmount(effectiveCashReserve)} as income in Ay-Byay for ${getMonthBengaliName(getNextMonthKey(selectedMonth))}`}
+              </p>
+            </div>
           )}
 
           {/* Inline Admin Cash Reserve Editor */}
@@ -1372,11 +1476,20 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                 const draftPerShare = totalShareUnits > 0 ? draftDistributable / totalShareUnits : 0;
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-900/40 text-[11px]">
-                    <span className="font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
-                      {isBn
-                        ? `বণ্টনযোগ্য তহবিল: ${renderAmount(draftDistributable)} (প্রতি ১ অংশ: ${renderAmount(draftPerShare)})`
-                        : `Pool: ${renderAmount(draftDistributable)} (Per 1.0: ${renderAmount(draftPerShare)})`}
-                    </span>
+                    <div className="space-y-0.5">
+                      <span className="block font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
+                        {isBn
+                          ? `বণ্টনযোগ্য তহবিল: ${renderAmount(draftDistributable)} (প্রতি ১ অংশ: ${renderAmount(draftPerShare)})`
+                          : `Pool: ${renderAmount(draftDistributable)} (Per 1.0: ${renderAmount(draftPerShare)})`}
+                      </span>
+                      {draftReserve > 0 && (
+                        <span className="block text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          {isBn
+                            ? `সংরক্ষণ করলে ${getMonthBengaliName(getNextMonthKey(selectedMonth))} মাসে আয়-ব্যয় পোর্টালে আয় হিসাবে যুক্ত হবে`
+                            : `Will be added to ${getNextMonthKey(selectedMonth)} Ay-Byay income on save`}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1.5 ml-auto">
                       <button
                         type="button"

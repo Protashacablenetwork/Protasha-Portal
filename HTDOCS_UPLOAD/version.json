@@ -1,0 +1,19 @@
+{
+  "version": "2.7.0",
+  "buildNumber": 270,
+  "releaseDate": "2026-12-06",
+  "titleBn": "লাইভ ইউজার, আইপি লগ ও নোটিফিকেশন ছবি আপলোড আপডেট",
+  "titleEn": "Live Users, IP Logging & Notification Image Upload Update",
+  "featuresBn": [
+    "অ্যাপ চালু করলেই নিবন্ধিত ও অনিবন্ধিত ভিজিটরের অটো আইপি (IP) লগ সংগ্রহ",
+    "অ্যাডমিন প্যানেলে রিয়েল-টাইম অনলাইন/অফলাইন স্ট্যাটাস ও মোট সক্রিয় ইউজার কাউন্টার",
+    "নতুন নোটিফিকেশন তৈরির সময় ডিভাইস গ্যালারি থেকে সরাসরি ছবি আপলোড সুবিধা",
+    "রিসাইকেল বিন অটো ৩০-দিন পরিচ্ছন্নতা ও আয়-ব্যয় কার্ড লেআউট উন্নয়ন"
+  ],
+  "featuresEn": [
+    "Automatic IP logging on app launch for both registered members and unregistered visitors",
+    "Real-time online/offline member status and live active user counter in Admin Panel",
+    "Direct image upload from device gallery inside the Admin Notification composer",
+    "30-day automatic recycle bin retention & improved Ay-Byay mobile layout"
+  ]
+}

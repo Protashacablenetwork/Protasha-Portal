@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Transaction, SalaryPayment, Staff, AppConfig, DashboardCardType } from '../types';
 import { formatCurrency, getMonthBengaliName, isIncomeTransaction, isExpenseTransaction, parseNumber, getTransactionMonth } from '../data/categories';
+import { getLocalYearMonth } from '../../../utils/formatters';
 import {
   X,
   ArrowUpRight,
@@ -65,26 +66,23 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   isAdminLoggedIn = false,
   canModifyTransaction
 }) => {
+  const activeMonth = getLocalYearMonth();
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [timeFilter, setTimeFilter] = useState<'month' | 'all'>('month');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
 
   const currencySymbol = config?.currencySymbol || '৳';
 
-  // Base list of transactions based on timeFilter
+  // Strictly scoped to active/current month only
   const baseTxns = useMemo(() => {
     if (!Array.isArray(transactions)) return [];
-    if (timeFilter === 'all') {
-      return transactions.filter(t => Boolean(t));
-    }
     return transactions.filter(t => {
       if (!t || typeof t.date !== 'string') return false;
-      return getTransactionMonth(t.date) === selectedMonth;
+      return getTransactionMonth(t.date) === activeMonth;
     });
-  }, [transactions, selectedMonth, timeFilter]);
+  }, [transactions, activeMonth]);
 
   // Income transactions
   const incomeTxns = useMemo(() => {
@@ -139,12 +137,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     return bandwidthOpsTxns.reduce((acc, t) => acc + (Number(t?.amount) || 0), 0);
   }, [bandwidthOpsTxns]);
 
-  // Staff Salary Specific Data
+  // Staff Salary Specific Data (Current Month only)
   const monthSalaries = useMemo(() => {
     if (!Array.isArray(salaries)) return [];
-    if (timeFilter === 'all') return salaries.filter(s => Boolean(s));
-    return salaries.filter(s => s && String(s.month || '') === selectedMonth);
-  }, [salaries, selectedMonth, timeFilter]);
+    return salaries.filter(s => s && String(s.month || '') === activeMonth);
+  }, [salaries, activeMonth]);
 
   const paidSalariesTotal = useMemo(() => {
     return monthSalaries
@@ -176,65 +173,49 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
       .sort((a, b) => b.amount - a.amount);
   };
 
-  // Memoize activeTxnList and categoryList based on type
-  const { title, subtitle, mainAmount, headerBg, badgeColor, icon, activeTxnList, categoryList, targetLedgerFilter } = useMemo(() => {
+  // Memoize activeTxnList and categoryList based on type (strictly activeMonth)
+  const { title, subtitle, mainAmount, icon, activeTxnList, targetLedgerFilter } = useMemo(() => {
+    const activeMonthName = getMonthBengaliName(activeMonth);
     let t = 'হিসাব ও আর্থিক বিবরণী';
-    let sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth || '')} মাসের নির্দিষ্ট খতিয়ান` : 'কোম্পানির সর্বমোট লেনদেন খতিয়ান';
+    let sub = `${activeMonthName} মাসের নির্দিষ্ট খতিয়ান`;
     let amt = 0;
-    let bg = 'bg-gradient-to-r from-indigo-600 to-blue-700 text-white';
-    let badge = 'bg-indigo-500/20 text-indigo-100 border border-indigo-300/30';
-    let ic = <Wallet className="w-6 h-6 text-white" />;
+    let ic = <Wallet className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />;
     let list: Transaction[] = [];
-    let cats: { category: string; amount: number; percentage: number }[] = [];
     let filter: 'all' | 'income' | 'expense' = 'all';
 
     if (type === 'income') {
       t = 'ইন্টারনেট বিল ও মোট আয় বিবরণী';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের রাজস্ব ও আয়ের নির্দিষ্ট খতিয়ান` : 'সর্বমোট গ্রাহক বিল ও আয়ের খতিয়ান';
+      sub = `${activeMonthName} মাসের রাজস্ব ও আয়ের খতিয়ান`;
       amt = totalIncome;
-      bg = 'bg-gradient-to-r from-emerald-600 to-teal-700 text-white';
-      badge = 'bg-emerald-500/20 text-emerald-100 border border-emerald-300/30';
-      ic = <ArrowUpRight className="w-6 h-6 text-white" />;
+      ic = <ArrowUpRight className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />;
       list = incomeTxns;
-      cats = getCategoryBreakdown(incomeTxns, totalIncome);
       filter = 'income';
     } else if (type === 'expense') {
       t = 'কোম্পানি ব্যয় ও খরচ বিবরণী';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের আপস্ট্রিম, বেতন ও ব্যয়ের খতিয়ান` : 'সর্বমোট অপারেশন ও কোম্পানি ব্যয়ের খতিয়ান';
+      sub = `${activeMonthName} মাসের আপস্ট্রিম, বেতন ও ব্যয়ের খতিয়ান`;
       amt = totalExpense;
-      bg = 'bg-gradient-to-r from-rose-600 to-red-700 text-white';
-      badge = 'bg-rose-500/20 text-rose-100 border border-rose-300/30';
-      ic = <ArrowDownRight className="w-6 h-6 text-white" />;
+      ic = <ArrowDownRight className="w-6 h-6 text-rose-600 dark:text-rose-400" />;
       list = expenseTxns;
-      cats = getCategoryBreakdown(expenseTxns, totalExpense);
       filter = 'expense';
     } else if (type === 'staff_salary') {
       t = 'স্টাফ বেতন ও পে-রোল হিসাব সারাংশ';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের কর্মচারীদের বেতন ও পারিশ্রমিক তথ্য` : 'সকল মাসের স্টাফ পে-রোল ও বেতন সারাংশ';
+      sub = `${activeMonthName} মাসের কর্মচারীদের বেতন ও পারিশ্রমিক তথ্য`;
       amt = paidSalariesTotal;
-      bg = 'bg-gradient-to-r from-blue-600 to-indigo-700 text-white';
-      badge = 'bg-blue-500/20 text-blue-100 border border-blue-300/30';
-      ic = <Users className="w-6 h-6 text-white" />;
+      ic = <Users className="w-6 h-6 text-blue-600 dark:text-blue-400" />;
     } else if (type === 'bandwidth_ops') {
       t = 'আপস্ট্রিম ব্যান্ডউইথ ও নেটওয়ার্ক অপারেশন খরচ';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের IIG ব্যান্ডউইথ, ফাইবার ও বিদ্যুৎ খরচ` : 'সর্বমোট নেটওয়ার্ক অবকাঠামো ও আপস্ট্রিম বিল';
+      sub = `${activeMonthName} মাসের IIG ব্যান্ডউইথ, ফাইবার ও বিদ্যুৎ খরচ`;
       amt = totalBandwidthOps;
-      bg = 'bg-gradient-to-r from-cyan-600 to-blue-700 text-white';
-      badge = 'bg-cyan-500/20 text-cyan-100 border border-cyan-300/30';
-      ic = <Wifi className="w-6 h-6 text-white" />;
+      ic = <Wifi className="w-6 h-6 text-cyan-600 dark:text-cyan-400" />;
       list = bandwidthOpsTxns;
-      cats = getCategoryBreakdown(bandwidthOpsTxns, totalBandwidthOps);
       filter = 'expense';
     } else if (type === 'net_profit') {
       const net = totalIncome - totalExpense;
       t = 'চলতি নিট লাভ ও নগদ ব্যালেন্স স্টেটমেন্ট';
-      sub = timeFilter === 'month' ? `${getMonthBengaliName(selectedMonth)} মাসের আয় বনাম ব্যয়ের নিট উদ্বৃত্ত` : 'সর্বমোট আয় বনাম মোট ব্যয়ের নিট ব্যালেন্স';
+      sub = `${activeMonthName} মাসের আয় বনাম ব্যয়ের নিট উদ্বৃত্ত`;
       amt = net;
-      bg = 'bg-gradient-to-r from-purple-600 to-violet-800 text-white';
-      badge = 'bg-purple-500/20 text-purple-100 border border-purple-300/30';
-      ic = <Wallet className="w-6 h-6 text-white" />;
+      ic = <Wallet className="w-6 h-6 text-purple-600 dark:text-purple-400" />;
       list = baseTxns;
-      cats = getCategoryBreakdown(baseTxns, totalIncome + totalExpense);
       filter = 'all';
     }
 
@@ -242,17 +223,13 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
       title: t,
       subtitle: sub,
       mainAmount: amt,
-      headerBg: bg,
-      badgeColor: badge,
       icon: ic,
       activeTxnList: list,
-      categoryList: cats,
       targetLedgerFilter: filter
     };
   }, [
     type,
-    selectedMonth,
-    timeFilter,
+    activeMonth,
     totalIncome,
     totalExpense,
     paidSalariesTotal,
@@ -334,10 +311,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
       type === 'income' || type === 'expense' || type === 'bandwidth_ops' || type === 'net_profit' || type === 'staff_salary'
         ? type
         : 'ledger';
-    const periodLabel =
-      timeFilter === 'month' && selectedMonth
-        ? getMonthBengaliName(selectedMonth)
-        : 'সব সময়ের রেকর্ড';
+    const periodLabel = getMonthBengaliName(activeMonth);
 
     const filteredIncome = displayedTxns
       .filter(t => isIncomeTransaction(t))
@@ -383,8 +357,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     };
   }, [
     type,
-    timeFilter,
-    selectedMonth,
+    activeMonth,
     displayedTxns,
     monthSalaries,
     title,
@@ -403,7 +376,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     try {
       await generateAyByayReportPdf({
         ...reportPayload,
-        fileNamePrefix: `${reportPayload.kind}-${timeFilter === 'month' && selectedMonth ? selectedMonth : 'all'}`
+        fileNamePrefix: `${reportPayload.kind}-${activeMonth}`
       });
     } catch (err) {
       console.error('Modal PDF error:', err);
@@ -429,27 +402,10 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                     {title}
                   </h3>
-                  {/* Time Scope Toggle Buttons */}
-                  <div className="inline-flex rounded-lg bg-slate-200 dark:bg-slate-700 p-0.5 text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => setTimeFilter('month')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                        timeFilter === 'month' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      চলতি মাস
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTimeFilter('all')}
-                      className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                        timeFilter === 'all' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      সব রেকর্ড
-                    </button>
-                  </div>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 text-[10px] font-bold whitespace-nowrap">
+                    <Calendar className="w-3 h-3 shrink-0" />
+                    <span>{getMonthBengaliName(activeMonth)}</span>
+                  </span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   মোট: <strong className="text-slate-900 dark:text-slate-100 tabular-nums">{formatCurrency(mainAmount, currencySymbol)}</strong>
@@ -505,11 +461,8 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
 
         {/* Quick Action Navigation Bar */}
         <div className="bg-slate-100 dark:bg-slate-800/60 px-4 py-2 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
-          <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-1">
-            <span>মোট ভিউ: {displayedTxns.length} টি এন্ট্রি</span>
-            {timeFilter === 'month' && displayedTxns.length === 0 && (
-              <span className="text-amber-700 dark:text-amber-400 text-[11px]">(চলতি মাসে কোনো ডাটা না থাকলে "সব রেকর্ড" চাপুন)</span>
-            )}
+          <span className="text-slate-600 dark:text-slate-300 font-medium tabular-nums">
+            {getMonthBengaliName(activeMonth)}: {displayedTxns.length} টি এন্ট্রি
           </span>
           <button
             type="button"
@@ -674,19 +627,10 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               </div>
 
               {/* Transactions Table / List */}
-              <div className="border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100">
+              <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
                 {txnsWithRunningBalance.length === 0 ? (
-                  <div className="p-8 text-center text-slate-500 text-xs space-y-2">
-                    <p>কোনো লেনদেন পাওয়া যায়নি।</p>
-                    {timeFilter === 'month' && (
-                      <button
-                        type="button"
-                        onClick={() => setTimeFilter('all')}
-                        className="px-3 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 font-bold hover:bg-indigo-100 transition cursor-pointer"
-                      >
-                        সব সময়ের রেকর্ড দেখুন
-                      </button>
-                    )}
+                  <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
+                    <p>{getMonthBengaliName(activeMonth)} মাসে কোনো লেনদেন পাওয়া যায়নি।</p>
                   </div>
                 ) : (
                   txnsWithRunningBalance.map(({ txn, serialNo, runningBalance }) => {

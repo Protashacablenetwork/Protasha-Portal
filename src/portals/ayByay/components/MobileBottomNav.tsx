@@ -22,11 +22,16 @@ import {
   Link,
   ChevronRight,
   Network,
-  ExternalLink
+  ExternalLink,
+  Palette,
+  Info
 } from 'lucide-react';
 import { AppNavTab, AppConfig } from '../types';
 import { formatCurrency, getMonthBengaliName } from '../data/categories';
 import { sounds } from '../../../utils/audio';
+import { useAppearanceSettings } from '../../../utils/appTheme';
+import { AppearanceModal } from '../../../components/AppearanceModal';
+import { AboutAppModal } from '../../../components/AboutAppModal';
 
 interface MobileBottomNavProps {
   activeNav: AppNavTab;
@@ -81,6 +86,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const canCreate = canCreateEntry ?? isAdminLoggedIn;
   // Local fallback if drawer state is not provided from parent
   const [internalDrawer, setInternalDrawer] = useState(false);
+  const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
+  const { settings: appearanceSettings, preset: activeAccentPreset } = useAppearanceSettings();
   const showDrawer = isDrawerOpen !== undefined ? isDrawerOpen : internalDrawer;
 
   const handleCloseDrawer = () => {
@@ -416,7 +424,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                   >
                     {availableMonths.map(m => (
                       <option key={m} value={m}>
-                        {getMonthBengaliName(m)} {m === currentCalendarMonth ? '(চলতি মাস)' : '(ইতিহাস)'}
+                        {getMonthBengaliName(m)}{' '}
+                        {m === currentCalendarMonth
+                          ? '(চলতি মাস)'
+                          : m > currentCalendarMonth
+                          ? '(পরবর্তী মাস)'
+                          : '(ইতিহাস)'}
                       </option>
                     ))}
                   </select>
@@ -540,6 +553,75 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
                 </div>
               </div>
+
+              {/* ৪. সেটিংস ও অ্যাপ তথ্য (Drawer Bottom Menu Options) */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest px-1">
+                  ডিসপ্লে ও অ্যাপ তথ্য
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    handleCloseDrawer();
+                    setIsAppearanceOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div
+                      className="w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 shadow-xs"
+                      style={{
+                        background: `linear-gradient(135deg, ${activeAccentPreset.gradientFrom}, ${activeAccentPreset.gradientTo})`
+                      }}
+                    >
+                      <Palette className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight">
+                        থিম ও কালার
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {appearanceSettings.style === 'real_black'
+                          ? 'রিয়েল ব্ল্যাক'
+                          : appearanceSettings.style === 'dark'
+                            ? 'ডার্ক'
+                            : appearanceSettings.style === 'system'
+                              ? 'সিস্টেম'
+                              : 'লাইট'}{' '}
+                        · {activeAccentPreset.nameBn}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    handleCloseDrawer();
+                    setIsAboutOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-slate-900 dark:bg-slate-700 text-white flex items-center justify-center shrink-0">
+                      <Info className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight">
+                        অ্যাপ সম্পর্কে (About)
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        সফটওয়্যার বিবরণ · ডেভেলপার: Md Riad Mia
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              </div>
             </div>
 
             {/* 4. সিস্টেম অপশন: থিম ও এডমিন লগইন (Drawer Footer) */}
@@ -662,6 +744,17 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           </button>
         </div>
       </nav>
+
+      <AppearanceModal
+        isOpen={isAppearanceOpen}
+        lang="bn"
+        onClose={() => setIsAppearanceOpen(false)}
+      />
+      <AboutAppModal
+        isOpen={isAboutOpen}
+        lang="bn"
+        onClose={() => setIsAboutOpen(false)}
+      />
     </>
   );
 };

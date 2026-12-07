@@ -408,6 +408,98 @@ service cloud.firestore {
         (!('recordedBy' in data) || data.recordedBy == null || (data.recordedBy is string && data.recordedBy.size() <= 128));
     }
 
+    function isValidIpAccessLog(data) {
+      return data.keys().hasAll([
+          'id', 'ip', 'userType', 'role', 'userName', 'deviceId',
+          'deviceLabel', 'eventType', 'createdAt', 'updatedAt', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ip', 'userType', 'role', 'userId', 'userName', 'userPhone',
+          'deviceId', 'deviceLabel', 'location', 'isp', 'currentScreen',
+          'eventType', 'sessionKey', 'createdAt', 'updatedAt', 'timestamp'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+        data.userType in ['registered', 'visitor', 'unregistered'] &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 32 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 150 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 150 &&
+        data.eventType in ['app_open', 'login', 'visitor_enter'] &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        data.timestamp is number &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('userPhone' in data) || data.userPhone == null || (data.userPhone is string && data.userPhone.size() <= 32)) &&
+        (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 150)) &&
+        (!('isp' in data) || data.isp == null || (data.isp is string && data.isp.size() <= 150)) &&
+        (!('currentScreen' in data) || data.currentScreen == null || (data.currentScreen is string && data.currentScreen.size() <= 120)) &&
+        (!('sessionKey' in data) || data.sessionKey == null || (data.sessionKey is string && data.sessionKey.size() <= 128));
+    }
+
+    function isValidAppPresence(data) {
+      return data.keys().hasAll([
+          'id', 'deviceId', 'deviceLabel', 'ip', 'isRegistered', 'userType',
+          'role', 'userName', 'isOnline', 'startedAt', 'lastActiveAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'deviceId', 'deviceLabel', 'ip', 'location', 'isRegistered',
+          'userType', 'role', 'userId', 'userName', 'userPhone',
+          'currentScreen', 'isOnline', 'startedAt', 'lastActiveAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 150 &&
+        data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+        data.isRegistered is bool &&
+        data.userType in ['registered', 'visitor', 'unregistered'] &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 32 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 150 &&
+        data.isOnline is bool &&
+        data.startedAt is number &&
+        data.lastActiveAt is number &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 150)) &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('userPhone' in data) || data.userPhone == null || (data.userPhone is string && data.userPhone.size() <= 32)) &&
+        (!('currentScreen' in data) || data.currentScreen == null || (data.currentScreen is string && data.currentScreen.size() <= 120));
+    }
+
+    function isValidSecurityThreat(data) {
+      return data.keys().hasAll([
+          'id', 'threatType', 'severity', 'titleBn', 'titleEn', 'details',
+          'ip', 'deviceId', 'deviceLabel', 'blocked', 'actionTaken',
+          'source', 'createdAt', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'threatType', 'severity', 'titleBn', 'titleEn', 'details',
+          'ip', 'deviceId', 'deviceLabel', 'userAgent', 'target', 'blocked',
+          'actionTaken', 'userName', 'userPhone', 'source', 'createdAt', 'timestamp'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.threatType in [
+          'bot_detected', 'honeypot_triggered', 'brute_force_pin', 'xss_injection',
+          'sqli_nosql_injection', 'path_traversal_probe', 'rate_limit_flood',
+          'automated_scanner', 'blocked_ip_access'
+        ] &&
+        data.severity in ['critical', 'high', 'medium'] &&
+        data.titleBn is string && data.titleBn.size() >= 1 && data.titleBn.size() <= 200 &&
+        data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 200 &&
+        data.details is string && data.details.size() >= 1 && data.details.size() <= 600 &&
+        data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 150 &&
+        data.blocked is bool &&
+        data.actionTaken is string && data.actionTaken.size() >= 1 && data.actionTaken.size() <= 160 &&
+        data.source in ['client', 'server'] &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.timestamp is number &&
+        (!('userAgent' in data) || data.userAgent == null || (data.userAgent is string && data.userAgent.size() <= 250)) &&
+        (!('target' in data) || data.target == null || (data.target is string && data.target.size() <= 160)) &&
+        (!('userName' in data) || data.userName == null || (data.userName is string && data.userName.size() <= 150)) &&
+        (!('userPhone' in data) || data.userPhone == null || (data.userPhone is string && data.userPhone.size() <= 32));
+    }
+
     match /transactions/{txId} {
       allow get: if isValidId(txId);
       allow list: if isActiveRequest();
@@ -543,6 +635,43 @@ service cloud.firestore {
       allow list: if isActiveRequest();
       allow create, update: if isValidId(binId) && isValidRecycleBinItem(incoming());
       allow delete: if isValidId(binId);
+    }
+
+    match /ip_access_logs/{logId} {
+      allow get: if isValidId(logId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(logId) && isValidIpAccessLog(incoming());
+      allow delete: if isValidId(logId);
+    }
+
+    match /app_presence/{presenceId} {
+      allow get: if isValidId(presenceId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(presenceId) && isValidAppPresence(incoming());
+      allow delete: if isValidId(presenceId);
+    }
+
+    function isValidCloudBackup(data) {
+      return data is map &&
+        data.keys().hasAll(['id', 'updatedAt']) &&
+        data.keys().size() <= 20 &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('payload' in data) || (data.payload is string && data.payload.size() <= 850000));
+    }
+
+    match /security_threats/{threatId} {
+      allow get: if isValidId(threatId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(threatId) && isValidSecurityThreat(incoming());
+      allow delete: if isValidId(threatId);
+    }
+
+    match /cloud_backups/{backupId} {
+      allow get: if isValidId(backupId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(backupId) && isValidCloudBackup(incoming());
+      allow delete: if isValidId(backupId);
     }
   }
 }

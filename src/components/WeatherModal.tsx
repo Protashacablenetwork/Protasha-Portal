@@ -4,6 +4,9 @@ import {
   MapPin, 
   RefreshCw, 
   Sun, 
+  Moon,
+  CloudMoon,
+  CloudFog,
   CloudRain, 
   Cloud, 
   CloudLightning, 
@@ -34,12 +37,15 @@ import {
   setUserPreferredDistrict,
   clearUserPreferredDistrict,
   getUserPreferredDistrict,
+  resolveIsDayNow,
+  getBangladeshMinutesNow,
   DistrictInfo
 } from '../utils/weatherService';
 import { buildWeatherNotification, getCurrentSlot } from '../utils/weatherNotificationService';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { useSubViewBack } from '../utils/useSubViewBack';
+import { applyAppearanceToDom, loadAppearanceSettings } from '../utils/appTheme';
 
 interface WeatherModalProps {
   isOpen: boolean;
@@ -197,11 +203,205 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
     };
   }, [isOpen, isDistrictPickerOpen, onClose]);
 
-  if (!isOpen) return null;
-
   const currentCondition = weather?.conditionType || 'sun';
   const activeDay: DailyForecast | undefined = weather?.daily[selectedDayIndex] || weather?.daily[0];
   const preferred = getUserPreferredDistrict();
+  const isDayNow = weather
+    ? (weather.isDay !== undefined ? weather.isDay : resolveIsDayNow(weather.daily?.[0]))
+    : resolveIsDayNow(undefined);
+  const bdHour = Math.floor(getBangladeshMinutesNow() / 60);
+  const isFog = weather?.weatherCode === 45 || weather?.weatherCode === 48;
+  const currentTemp = weather?.currentTemp ?? 28;
+
+  const weatherTheme = (() => {
+    if (currentCondition === 'thunder') {
+      return !isDayNow
+        ? {
+            bgGradient: 'bg-gradient-to-b from-[#090817] via-[#1b1035] to-[#080d1c]',
+            statusHex: '#090817',
+            headerBg: 'bg-slate-950/60',
+            heroCard: 'bg-indigo-950/35 border-violet-400/20',
+            accentText: 'text-violet-300',
+            pinText: 'text-amber-300',
+            clockText: 'text-amber-200',
+            broadcastBtn: 'from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500',
+            badgeLabelBn: 'রাতের বজ্রঝড়',
+            badgeLabelEn: 'Stormy Night'
+          }
+        : {
+            bgGradient: 'bg-gradient-to-b from-[#1a1c38] via-[#2b2248] to-[#0f172a]',
+            statusHex: '#1a1c38',
+            headerBg: 'bg-slate-950/55',
+            heroCard: 'bg-slate-900/40 border-violet-400/25',
+            accentText: 'text-amber-300',
+            pinText: 'text-amber-300',
+            clockText: 'text-amber-200',
+            broadcastBtn: 'from-violet-600 to-amber-600 hover:from-violet-500 hover:to-amber-500',
+            badgeLabelBn: 'বজ্রসহ ঝড়',
+            badgeLabelEn: 'Thunderstorm'
+          };
+    }
+
+    if (currentCondition === 'rain') {
+      return !isDayNow
+        ? {
+            bgGradient: 'bg-gradient-to-b from-[#061121] via-[#0b2342] to-[#071326]',
+            statusHex: '#061121',
+            headerBg: 'bg-slate-950/55',
+            heroCard: 'bg-sky-950/35 border-sky-400/20',
+            accentText: 'text-cyan-300',
+            pinText: 'text-sky-300',
+            clockText: 'text-sky-200',
+            broadcastBtn: 'from-sky-600 to-cyan-600 hover:from-sky-500 hover:to-cyan-500',
+            badgeLabelBn: 'বৃষ্টিমুখর রাত',
+            badgeLabelEn: 'Rainy Night'
+          }
+        : {
+            bgGradient: 'bg-gradient-to-b from-[#16324d] via-[#1c4b6e] to-[#0e2338]',
+            statusHex: '#16324d',
+            headerBg: 'bg-slate-950/45',
+            heroCard: 'bg-sky-950/30 border-sky-300/25',
+            accentText: 'text-cyan-200',
+            pinText: 'text-sky-300',
+            clockText: 'text-sky-100',
+            broadcastBtn: 'from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500',
+            badgeLabelBn: 'বৃষ্টিমুখর দিন',
+            badgeLabelEn: 'Rainy Day'
+          };
+    }
+
+    if (isFog) {
+      return !isDayNow
+        ? {
+            bgGradient: 'bg-gradient-to-b from-[#0b1320] via-[#182436] to-[#0e1726]',
+            statusHex: '#0b1320',
+            headerBg: 'bg-slate-950/55',
+            heroCard: 'bg-slate-900/45 border-slate-400/20',
+            accentText: 'text-teal-300',
+            pinText: 'text-teal-300',
+            clockText: 'text-slate-200',
+            broadcastBtn: 'from-teal-600 to-slate-600 hover:from-teal-500 hover:to-slate-500',
+            badgeLabelBn: 'কুয়াশাচ্ছন্ন রাত',
+            badgeLabelEn: 'Foggy Night'
+          }
+        : {
+            bgGradient: 'bg-gradient-to-b from-[#334155] via-[#475569] to-[#1e293b]',
+            statusHex: '#334155',
+            headerBg: 'bg-slate-900/45',
+            heroCard: 'bg-white/10 border-white/20',
+            accentText: 'text-teal-200',
+            pinText: 'text-teal-200',
+            clockText: 'text-slate-100',
+            broadcastBtn: 'from-teal-600 to-cyan-600 hover:from-teal-500 hover:to-cyan-500',
+            badgeLabelBn: 'কুয়াশাচ্ছন্ন পরিবেশ',
+            badgeLabelEn: 'Foggy'
+          };
+    }
+
+    if (currentCondition === 'cloud') {
+      return !isDayNow
+        ? {
+            bgGradient: 'bg-gradient-to-b from-[#091229] via-[#152242] to-[#0c1428]',
+            statusHex: '#091229',
+            headerBg: 'bg-slate-950/55',
+            heroCard: 'bg-indigo-950/35 border-indigo-300/20',
+            accentText: 'text-sky-300',
+            pinText: 'text-indigo-300',
+            clockText: 'text-indigo-200',
+            broadcastBtn: 'from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500',
+            badgeLabelBn: 'মেঘলা রাত',
+            badgeLabelEn: 'Cloudy Night'
+          }
+        : {
+            bgGradient: 'bg-gradient-to-b from-[#29486b] via-[#375c82] to-[#1a314d]',
+            statusHex: '#29486b',
+            headerBg: 'bg-slate-950/35',
+            heroCard: 'bg-white/12 border-white/20',
+            accentText: 'text-sky-200',
+            pinText: 'text-sky-200',
+            clockText: 'text-sky-100',
+            broadcastBtn: 'from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500',
+            badgeLabelBn: 'মেঘলা আকাশ',
+            badgeLabelEn: 'Cloudy Sky'
+          };
+    }
+
+    // Clear / Mainly Clear sky (distinguish Night vs Cool/Morning Day vs Dusk vs Hot Sun)
+    if (!isDayNow) {
+      return {
+        bgGradient: 'bg-gradient-to-b from-[#050b1f] via-[#0c193b] to-[#09122a]',
+        statusHex: '#050b1f',
+        headerBg: 'bg-[#04091a]/70',
+        heroCard: 'bg-indigo-950/35 border-indigo-300/20',
+        accentText: 'text-sky-300',
+        pinText: 'text-indigo-300',
+        clockText: 'text-sky-200',
+        broadcastBtn: 'from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500',
+        badgeLabelBn: 'পরিষ্কার রাত',
+        badgeLabelEn: 'Clear Night'
+      };
+    }
+
+    if (currentTemp >= 34) {
+      return {
+        bgGradient: 'bg-gradient-to-b from-[#b45309] via-[#c2410c] to-[#1e3a5f]',
+        statusHex: '#b45309',
+        headerBg: 'bg-black/30',
+        heroCard: 'bg-white/12 border-white/25',
+        accentText: 'text-amber-200',
+        pinText: 'text-amber-200',
+        clockText: 'text-amber-100',
+        broadcastBtn: 'from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500',
+        badgeLabelBn: 'উষ্ণ রৌদ্রোজ্জ্বল',
+        badgeLabelEn: 'Hot & Sunny'
+      };
+    }
+
+    if (bdHour >= 16) {
+      return {
+        bgGradient: 'bg-gradient-to-b from-[#1e3a5f] via-[#3b4275] to-[#1a2847]',
+        statusHex: '#1e3a5f',
+        headerBg: 'bg-slate-950/40',
+        heroCard: 'bg-white/12 border-white/20',
+        accentText: 'text-amber-200',
+        pinText: 'text-sky-200',
+        clockText: 'text-amber-100',
+        broadcastBtn: 'from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500',
+        badgeLabelBn: 'গোধূলি ও বিকাল',
+        badgeLabelEn: 'Late Afternoon'
+      };
+    }
+
+    return {
+      bgGradient: 'bg-gradient-to-b from-[#0369a1] via-[#0284c7] to-[#1e3a8a]',
+      statusHex: '#0369a1',
+      headerBg: 'bg-sky-950/35',
+      heroCard: 'bg-white/12 border-white/25',
+      accentText: 'text-amber-200',
+      pinText: 'text-sky-200',
+      clockText: 'text-amber-100',
+      broadcastBtn: 'from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500',
+      badgeLabelBn: 'রৌদ্রোজ্জ্বল দিন',
+      badgeLabelEn: 'Clear Day'
+    };
+  })();
+
+  // Sync browser/Android status bar theme-color while WeatherModal is open
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute('content', weatherTheme.statusHex);
+    return () => {
+      applyAppearanceToDom(loadAppearanceSettings());
+    };
+  }, [isOpen, weatherTheme.statusHex]);
+
+  if (!isOpen) return null;
 
   // Real-time Bengali date & 12-hour clock string
   const daysBnFull = ['রবিবার', 'সোমবার', 'মঙ্গলবার', 'বুধবার', 'বৃহস্পতিবার', 'শুক্রবার', 'শনিবার'];
@@ -219,28 +419,40 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
   const time12Str = `${toBengaliNumber(h12 < 10 ? '0' + h12 : h12)}:${toBengaliNumber(m < 10 ? '0' + m : m)}:${toBengaliNumber(s < 10 ? '0' + s : s)} ${ampm}`;
 
   return (
-    <div ref={weatherContainerRef} className="fixed inset-0 z-50 bg-slate-900 text-white select-none flex flex-col overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
-      {/* Dynamic Animated Atmospheric Background */}
-      <div className={`fixed inset-0 pointer-events-none transition-all duration-700 ${
-        currentCondition === 'rain'
-          ? 'bg-gradient-to-b from-slate-900 via-sky-950 to-slate-950'
-          : currentCondition === 'thunder'
-            ? 'bg-gradient-to-b from-slate-950 via-purple-950 to-slate-900'
-            : currentCondition === 'cloud'
-              ? 'bg-gradient-to-b from-slate-800 via-sky-900 to-slate-900'
-              : 'bg-gradient-to-b from-amber-600/90 via-orange-600 to-sky-900'
-      }`}>
-        {/* Animated Sunbeam */}
-        {currentCondition === 'sun' && (
+    <div ref={weatherContainerRef} className="fixed inset-0 z-50 bg-slate-950 text-white select-none flex flex-col overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
+      {/* Dynamic Animated Atmospheric Background matching Day/Night & Live Condition */}
+      <div className={`fixed inset-0 pointer-events-none transition-all duration-700 ${weatherTheme.bgGradient}`}>
+        {/* Starry Night & Moonlight Halo when Night */}
+        {!isDayNow && (
+          <div className="absolute inset-0 overflow-hidden pointer-events-none">
+            <div className="absolute -top-16 -right-16 w-80 h-80 rounded-full bg-indigo-400/20 blur-3xl animate-pulse" />
+            <div className="absolute top-14 right-14 w-32 h-32 rounded-full bg-sky-300/15 blur-2xl" />
+            {currentCondition !== 'rain' && currentCondition !== 'thunder' && !isFog && (
+              <>
+                <span className="absolute top-16 left-[12%] w-1 h-1 rounded-full bg-white/80 animate-pulse" />
+                <span className="absolute top-24 left-[36%] w-1.5 h-1.5 rounded-full bg-sky-200/70 animate-pulse [animation-delay:0.8s]" />
+                <span className="absolute top-14 left-[64%] w-1 h-1 rounded-full bg-indigo-200/80 animate-pulse [animation-delay:1.4s]" />
+                <span className="absolute top-36 left-[82%] w-1.5 h-1.5 rounded-full bg-white/60 animate-pulse [animation-delay:0.4s]" />
+                <span className="absolute top-44 left-[20%] w-1 h-1 rounded-full bg-sky-100/60 animate-pulse [animation-delay:1.9s]" />
+                <span className="absolute top-28 left-[52%] w-1 h-1 rounded-full bg-white/75 animate-pulse [animation-delay:1.1s]" />
+                <span className="absolute top-60 left-[74%] w-1 h-1 rounded-full bg-indigo-100/65 animate-pulse [animation-delay:2.2s]" />
+                <span className="absolute top-52 left-[9%] w-1.5 h-1.5 rounded-full bg-sky-200/55 animate-pulse [animation-delay:1.6s]" />
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Animated Sunbeam ONLY during Sunny / Clear Daytime */}
+        {isDayNow && currentCondition === 'sun' && !isFog && (
           <div className="absolute inset-0 overflow-hidden opacity-30">
-            <div className="absolute -top-20 -right-20 w-96 h-96 rounded-full bg-amber-400 blur-3xl animate-pulse" />
+            <div className={`absolute -top-20 -right-20 w-96 h-96 rounded-full blur-3xl animate-pulse ${currentTemp >= 34 ? 'bg-amber-400' : 'bg-sky-300'}`} />
             <div className="absolute top-10 right-10 w-40 h-40 rounded-full bg-yellow-300/40 blur-2xl animate-spin [animation-duration:35s]" />
           </div>
         )}
 
-        {/* Drifting Clouds */}
-        {currentCondition === 'cloud' && (
-          <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-40">
+        {/* Drifting Clouds or Fog */}
+        {(currentCondition === 'cloud' || isFog) && (
+          <div className={`absolute inset-0 overflow-hidden pointer-events-none ${isDayNow ? 'opacity-40' : 'opacity-20'}`}>
             <div className="absolute top-12 left-[-20%] w-72 h-24 bg-white/20 rounded-full blur-xl animate-[cloudDrift_25s_linear_infinite]" />
             <div className="absolute top-36 left-[-30%] w-96 h-28 bg-white/15 rounded-full blur-2xl animate-[cloudDrift_40s_linear_infinite]" />
           </div>
@@ -272,7 +484,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
 
 
       {/* Top Header Bar with Widescreen Desktop Container */}
-      <div className="relative z-10 border-b border-white/10 backdrop-blur-md bg-black/30">
+      <div className={`relative z-10 border-b border-white/10 backdrop-blur-md transition-colors duration-700 ${weatherTheme.headerBg}`}>
         <div className="w-full px-4 sm:px-6 lg:px-8 pt-4 pb-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button
@@ -287,7 +499,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
             </button>
             <div>
               <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-rose-400 shrink-0" />
+                <MapPin className={`w-4 h-4 shrink-0 ${weatherTheme.pinText}`} />
                 <h2 className="text-base sm:text-lg font-black tracking-tight text-white drop-shadow-sm">
                   {weather?.cityBn || 'ঢাকা'}
                 </h2>
@@ -299,8 +511,8 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               </div>
 
               {/* Real-Time Date & Ticking 12-Hour Clock */}
-              <div className="flex items-center gap-1.5 text-[11px] text-amber-200 font-bold mt-0.5">
-                <Clock className="w-3 h-3 text-amber-300 animate-pulse shrink-0" />
+              <div className={`flex items-center gap-1.5 text-[11px] font-bold mt-0.5 ${weatherTheme.clockText}`}>
+                <Clock className="w-3 h-3 animate-pulse shrink-0 opacity-90" />
                 <span>{dayNameBn}, {dateBn} {monthNameBn} {yearBn} • {time12Str}</span>
               </div>
             </div>
@@ -328,7 +540,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 transition-all flex items-center justify-center text-white backdrop-blur-md border border-white/20 cursor-pointer"
               title={isBn ? 'রিফ্রেশ করুন' : 'Refresh'}
             >
-              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-rose-300' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isLoading ? `animate-spin ${weatherTheme.accentText}` : ''}`} />
             </button>
           </div>
         </div>
@@ -364,21 +576,21 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
           <div className="lg:col-span-5 space-y-4">
             
             {/* Hero Today Weather Card */}
-            <div className="relative overflow-hidden rounded-3xl p-6 bg-white/10 backdrop-blur-xl border border-white/20 shadow-2xl">
-              <div className="flex items-center justify-between">
+            <div className={`relative overflow-hidden rounded-3xl p-6 backdrop-blur-xl border shadow-2xl transition-colors duration-700 ${weatherTheme.heroCard}`}>
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-bold text-white/90 uppercase tracking-wider bg-white/15 px-3 py-1 rounded-full border border-white/15">
-                      {isBn ? 'আজকের আবহাওয়া' : "Today's Weather"}
+                      {isBn ? weatherTheme.badgeLabelBn : weatherTheme.badgeLabelEn}
                     </span>
                     <button
                       onClick={() => {
                         sounds.playTap();
                         setIsDistrictPickerOpen(true);
                       }}
-                      className="text-[11px] font-bold text-rose-300 hover:text-white flex items-center gap-1 bg-black/25 px-2.5 py-1 rounded-full border border-white/10 active:scale-95 transition-all cursor-pointer"
+                      className={`text-[11px] font-bold hover:text-white flex items-center gap-1 bg-black/25 px-2.5 py-1 rounded-full border border-white/15 active:scale-95 transition-all cursor-pointer ${weatherTheme.pinText}`}
                     >
-                      <MapPin className="w-3 h-3 text-rose-400" />
+                      <MapPin className="w-3 h-3" />
                       <span>{weather?.cityBn || 'জেলা পরিবর্তন'}</span>
                     </button>
                   </div>
@@ -388,12 +600,12 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                     <span className="text-6xl sm:text-7xl font-black tracking-tighter text-white drop-shadow-lg">
                       {toBengaliNumber(weather?.currentTemp ?? 29)}
                     </span>
-                    <span className="text-3xl sm:text-4xl font-bold text-rose-300">°C</span>
+                    <span className={`text-3xl sm:text-4xl font-bold ${weatherTheme.accentText}`}>°C</span>
                   </div>
 
                   {/* Condition Title */}
                   <p className="text-xl sm:text-2xl font-bold text-white mt-1 drop-shadow-md">
-                    {weather?.conditionBn || 'পরিষ্কার আকাশ'}
+                    {weather?.conditionBn || (isDayNow ? 'পরিষ্কার আকাশ' : 'পরিষ্কার রাতের আকাশ')}
                   </p>
                   <p className="text-xs text-white/80 mt-1 font-medium leading-relaxed">
                     {isBn
@@ -402,27 +614,41 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                   </p>
                 </div>
 
-                {/* Weather Condition Icon */}
+                {/* Weather Condition Icon (Day/Night & Condition Aware) */}
                 <div className="relative flex items-center justify-center p-3 shrink-0">
-                  {currentCondition === 'sun' ? (
+                  {currentCondition === 'thunder' ? (
                     <div className="relative flex items-center justify-center">
-                      <div className="absolute w-24 h-24 rounded-full bg-amber-400/30 blur-xl animate-pulse" />
-                      <Sun className="w-20 h-20 text-amber-300 animate-[spinSlow_20s_linear_infinite] drop-shadow-lg" />
+                      <div className="absolute w-24 h-24 rounded-full bg-purple-400/30 blur-xl animate-pulse" />
+                      <CloudLightning className="w-20 h-20 text-yellow-300 animate-pulse drop-shadow-lg" />
                     </div>
                   ) : currentCondition === 'rain' ? (
                     <div className="relative flex items-center justify-center">
                       <div className="absolute w-24 h-24 rounded-full bg-sky-400/30 blur-xl" />
                       <CloudRain className="w-20 h-20 text-sky-200 animate-bounce [animation-duration:3s] drop-shadow-lg" />
                     </div>
-                  ) : currentCondition === 'thunder' ? (
+                  ) : isFog ? (
                     <div className="relative flex items-center justify-center">
-                      <div className="absolute w-24 h-24 rounded-full bg-purple-400/30 blur-xl animate-pulse" />
-                      <CloudLightning className="w-20 h-20 text-yellow-300 animate-pulse drop-shadow-lg" />
+                      <div className="absolute w-24 h-24 rounded-full bg-teal-300/20 blur-xl animate-pulse" />
+                      <CloudFog className="w-20 h-20 text-slate-200 animate-pulse drop-shadow-lg" />
+                    </div>
+                  ) : currentCondition === 'cloud' ? (
+                    <div className="relative flex items-center justify-center">
+                      <div className={`absolute w-24 h-24 rounded-full blur-xl ${isDayNow ? 'bg-white/20' : 'bg-indigo-400/25'}`} />
+                      {!isDayNow && weather?.weatherCode === 2 ? (
+                        <CloudMoon className="w-20 h-20 text-indigo-100 animate-pulse drop-shadow-[0_0_20px_rgba(165,180,252,0.5)]" />
+                      ) : (
+                        <Cloud className="w-20 h-20 text-sky-100 animate-pulse drop-shadow-lg" />
+                      )}
+                    </div>
+                  ) : !isDayNow ? (
+                    <div className="relative flex items-center justify-center">
+                      <div className="absolute w-24 h-24 rounded-full bg-indigo-400/30 blur-xl animate-pulse" />
+                      <Moon className="w-20 h-20 text-indigo-100 drop-shadow-[0_0_24px_rgba(199,210,254,0.65)]" />
                     </div>
                   ) : (
                     <div className="relative flex items-center justify-center">
-                      <div className="absolute w-24 h-24 rounded-full bg-white/20 blur-xl" />
-                      <Cloud className="w-20 h-20 text-sky-100 animate-pulse drop-shadow-lg" />
+                      <div className="absolute w-24 h-24 rounded-full bg-amber-400/30 blur-xl animate-pulse" />
+                      <Sun className="w-20 h-20 text-amber-300 animate-[spinSlow_20s_linear_infinite] drop-shadow-lg" />
                     </div>
                   )}
                 </div>
@@ -461,12 +687,20 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                 </div>
 
                 <div className="p-3 rounded-2xl bg-black/25 backdrop-blur-md border border-white/10 flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
-                    <Sunrise className="w-4 h-4" />
+                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isDayNow ? 'bg-amber-500/20 text-amber-300' : 'bg-indigo-500/20 text-indigo-300'}`}>
+                    {isDayNow ? <Sunset className="w-4 h-4" /> : <Sunrise className="w-4 h-4" />}
                   </div>
                   <div>
-                    <p className="text-[10px] text-white/70 font-semibold">{isBn ? 'সূর্যোদয় / সূর্যাস্ত' : 'Sun Times'}</p>
-                    <p className="text-[10px] font-extrabold text-white">{weather?.daily[0]?.sunrise || '০৫:৫৬ AM'}</p>
+                    <p className="text-[10px] text-white/70 font-semibold">
+                      {isDayNow
+                        ? (isBn ? 'আজকের সূর্যাস্ত' : 'Sunset Today')
+                        : (isBn ? 'সূর্যোদয়' : 'Sunrise')}
+                    </p>
+                    <p className="text-[10px] font-extrabold text-white">
+                      {isDayNow
+                        ? (weather?.daily[0]?.sunset || '০৫:২৩ PM')
+                        : (weather?.daily[0]?.sunrise || '০৫:৫৬ AM')}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -478,7 +712,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               const wind = weather?.windSpeed ?? 0;
               const rainP = weather?.rainProbability ?? 0;
               const temp = weather?.currentTemp ?? 28;
-              const isDay = weather?.isDay ?? true;
+              const isDay = isDayNow;
 
               const isSevereStorm = cond === 'thunder' || wind >= 25 || rainP >= 70;
               const isRainy = cond === 'rain' || rainP >= 40;
@@ -583,7 +817,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
             {/* Action: Weather Notification Broadcast - STRICTLY ADMIN CONTROLLED */}
             <div className="p-4 rounded-3xl bg-white/10 backdrop-blur-md border border-white/20 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="flex items-center gap-3 w-full sm:w-auto">
-                <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-rose-500 to-orange-500 flex items-center justify-center text-white shrink-0 shadow-md">
+                <div className={`w-10 h-10 rounded-2xl bg-gradient-to-tr ${weatherTheme.broadcastBtn} flex items-center justify-center text-white shrink-0 shadow-md`}>
                   <BellRing className="w-5 h-5" />
                 </div>
                 <div>
@@ -610,7 +844,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
               {isAdmin && (
                 <button
                   onClick={handleBroadcastWeatherBulletin}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-orange-600 hover:from-rose-500 hover:to-orange-500 text-white font-bold text-xs shadow-md active:scale-95 transition-all shrink-0 cursor-pointer flex items-center justify-center gap-2"
+                  className={`w-full sm:w-auto px-4 py-2.5 rounded-2xl bg-gradient-to-r ${weatherTheme.broadcastBtn} text-white font-bold text-xs shadow-md active:scale-95 transition-all shrink-0 cursor-pointer flex items-center justify-center gap-2`}
                 >
                   <BellRing className="w-4 h-4" />
                   <span>{isBn ? 'আবহাওয়া বার্তা পাঠান' : 'Broadcast Now'}</span>
@@ -626,7 +860,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
             {/* 7-Day Forecast Section Header */}
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-rose-300" />
+                <Sparkles className={`w-4 h-4 ${weatherTheme.accentText}`} />
                 <h3 className="text-sm font-bold text-white uppercase tracking-wider">
                   {isBn ? `৭ দিনের আবহাওয়া পূর্বাভাস (${weather?.cityBn})` : '7-Day Forecast'}
                 </h3>
@@ -700,7 +934,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
             {activeDay && (
               <div className="p-5 rounded-3xl bg-black/40 backdrop-blur-md border border-white/15 space-y-3 shadow-xl">
                 <div className="flex items-center justify-between pb-2 border-b border-white/10 text-xs sm:text-sm">
-                  <span className="font-bold text-rose-300">
+                  <span className={`font-bold ${weatherTheme.accentText}`}>
                     {isBn ? `${activeDay.dayNameBn} বিস্তারিত পূর্বাভাস (${activeDay.conditionBn})` : `${activeDay.dayNameEn} Details`}
                   </span>
                   <span className="text-white/60 font-mono text-xs">
@@ -718,7 +952,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
                   </div>
                   <div className="p-3 rounded-2xl bg-white/5 border border-white/10">
                     <span className="text-[11px] text-white/60 block font-medium">{isBn ? 'সূর্যাস্তের সময়' : 'Sunset'}</span>
-                    <span className="font-black text-rose-200 text-base mt-0.5 block">{activeDay.sunset}</span>
+                    <span className={`font-black text-base mt-0.5 block ${weatherTheme.accentText}`}>{activeDay.sunset}</span>
                   </div>
                 </div>
               </div>

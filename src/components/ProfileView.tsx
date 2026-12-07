@@ -35,7 +35,11 @@ import {
   Clock,
   RefreshCw,
   Download,
-  BarChart3
+  BarChart3,
+  Palette,
+  Info,
+  BookOpen,
+  LifeBuoy
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Language, SUB_ADMIN_PERMISSION_ITEMS, UserSession } from '../types';
@@ -59,6 +63,9 @@ import {
   UpdateCheckResult
 } from '../utils/appVersion';
 import { useSubViewBack } from '../utils/useSubViewBack';
+import { useAppearanceSettings } from '../utils/appTheme';
+import { AppearanceModal } from './AppearanceModal';
+import { AboutAppModal } from './AboutAppModal';
 
 interface ProfileViewProps {
   user: UserSession | null;
@@ -76,6 +83,9 @@ interface ProfileViewProps {
   onOpenServiceManager?: () => void;
   onOpenPopupNoticeManager?: () => void;
   onOpenDriveBackup?: () => void;
+  onOpenAiAssistant?: () => void;
+  onOpenAppGuide?: () => void;
+  onOpenHelpCenter?: () => void;
   onLogout: () => void;
   onClose: () => void;
   onUpdateAdminProfile?: (name: string, avatarUrl: string) => void;
@@ -87,6 +97,12 @@ interface ProfileViewProps {
   onUpdateChecked?: (result: UpdateCheckResult) => void;
   onSubViewChange?: (isSubView: boolean) => void;
   recycleBinCount?: number;
+  liveTotalUsersCount?: number;
+  liveRegisteredUsersCount?: number;
+  liveUnregisteredUsersCount?: number;
+  ipLogsCount?: number;
+  securityThreatCount?: number;
+  isSystemLocked?: boolean;
   isTabMode?: boolean;
 }
 
@@ -106,6 +122,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenServiceManager,
   onOpenPopupNoticeManager,
   onOpenDriveBackup,
+  onOpenAiAssistant,
+  onOpenAppGuide,
+  onOpenHelpCenter,
   onLogout,
   onClose,
   onUpdateAdminProfile,
@@ -117,6 +136,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateChecked,
   onSubViewChange,
   recycleBinCount = 0,
+  liveTotalUsersCount = 0,
+  liveRegisteredUsersCount = 0,
+  liveUnregisteredUsersCount = 0,
+  ipLogsCount = 0,
+  securityThreatCount = 0,
+  isSystemLocked = false,
   isTabMode = false
 }) => {
   const t = translations[lang];
@@ -205,11 +230,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [updatePackageError, setUpdatePackageError] = useState('');
   const [isReadingUpdatePackage, setIsReadingUpdatePackage] = useState(false);
 
+  const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
+  const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
+  const { settings: appearanceSettings, preset: activeAccentPreset } = useAppearanceSettings();
+
   useSubViewBack(
     true,
-    (isEditModalOpen ? 1 : 0) + (isUpdateModalOpen ? 1 : 0),
+    (isEditModalOpen ? 1 : 0) +
+      (isUpdateModalOpen ? 1 : 0) +
+      (isAppearanceModalOpen ? 1 : 0) +
+      (isAboutAppModalOpen ? 1 : 0),
     () => {
-      if (isUpdateModalOpen) {
+      if (isAboutAppModalOpen) {
+        setIsAboutAppModalOpen(false);
+      } else if (isAppearanceModalOpen) {
+        setIsAppearanceModalOpen(false);
+      } else if (isUpdateModalOpen) {
         setIsUpdateModalOpen(false);
       } else if (isEditModalOpen) {
         setIsEditModalOpen(false);
@@ -474,9 +510,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const displayAvatar = avatarUrl && !avatarUrl.startsWith('/uploads/') ? avatarUrl : (avatarUrl.startsWith('data:image/') ? avatarUrl : '');
 
   return (
-    <div className={isTabMode ? "w-full bg-slate-100 dark:bg-slate-950 flex flex-col select-none" : "fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 flex flex-col select-none animate-in slide-in-from-right duration-200"}>
+    <div className={isTabMode ? "w-full bg-slate-100 dark:bg-slate-950 app-theme-shell flex flex-col select-none" : "fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 app-theme-shell flex flex-col select-none animate-in slide-in-from-right duration-200"}>
       {/* Top Header */}
-      <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
+      <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 app-theme-card border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
         <div className="flex items-center gap-3">
           <button
             onClick={() => {
@@ -871,27 +907,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {/* Admin Control Tools (Strictly for Admin) */}
           {isAdmin && (
             <>
-              {/* Centralized Google Drive Backup & Restore Row (Admin Only - Hidden on Mobile, Visible on Desktop/PC) */}
+              {/* Centralized Cloud + Google Drive Backup & Restore Row (Visible on Both Mobile & Desktop) */}
               <button
                 onClick={() => {
                   sounds.playTap();
                   if (onOpenDriveBackup) onOpenDriveBackup();
                 }}
-                className="hidden md:flex w-full p-4 items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-blue-50/50 to-indigo-50/40 dark:from-blue-950/20 dark:to-indigo-950/20"
+                className="flex w-full p-4 items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-emerald-50/50 to-teal-50/40 dark:from-emerald-950/20 dark:to-teal-950/20"
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
                     <Cloud className="w-5 h-5 text-white" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                      <span>{isBn ? 'সেন্ট্রালাইজড ব্যাকআপ ও রিস্টোর' : 'Centralized Backup & Restore'}</span>
-                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
-                        {isBn ? 'গুগল ড্রাইভ' : 'Drive'}
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'ব্যাকআপ ও ফিরিয়ে আনা' : 'Backup & Restore'}</span>
+                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                        {isBn ? 'ক্লাউড + ড্রাইভ' : 'Cloud & Drive'}
                       </span>
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {isBn ? 'ফায়ারবেস ডেটাবেসের মাস্টার কপি ড্রাইভে সেভ ও রিস্টোর' : 'Save & restore master database snapshot to Google Drive'}
+                      {isBn ? 'মোবাইল বদলালেও সব ডেটা নিরাপদে ব্যাকআপ ও রিস্টোর করুন' : 'Cross-device cloud & Google Drive backup/restore'}
                     </p>
                   </div>
                 </div>
@@ -910,14 +946,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <Users className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
                       <span>{isBn ? 'ব্যবহারকারী ও একাউন্ট নিয়ন্ত্রণ' : 'User & Account Management'}</span>
                       <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
                         {isBn ? 'এডমিন' : 'Admin'}
                       </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        <span>
+                          {isBn
+                            ? `${toBengaliNumber(liveRegisteredUsersCount)} জন অনলাইন`
+                            : `${liveRegisteredUsersCount} Online`}
+                        </span>
+                      </span>
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {isBn ? 'সকল নিবন্ধিত ইউজার দেখুন, এডিট ও নিয়ন্ত্রণ করুন' : 'View, edit and manage registered users'}
+                      {isBn
+                        ? `সদস্যদের রিয়েল-টাইম স্ট্যাটাস ও নিয়ন্ত্রণ (মোট ${toBengaliNumber(liveTotalUsersCount)} জন চালাচ্ছে)`
+                        : `Manage members & real-time status (${liveTotalUsersCount} active total)`}
                     </p>
                   </div>
                 </div>
@@ -1038,11 +1084,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <Sparkles className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                      {isBn ? 'অ্যাপ সেবা ও নোটিশ কন্ট্রোল' : 'App Services & Notice Control'}
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
+                      <span>{isBn ? 'অ্যাপ সেবা ও নোটিশ কন্ট্রোল' : 'App Services & Notice Control'}</span>
+                      {isSystemLocked && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-600 text-white animate-pulse">
+                          {isBn ? 'অ্যাপ লক চালু' : 'LOCKED'}
+                        </span>
+                      )}
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {isBn ? 'সেবা চালু/বন্ধ এবং কাস্টম নোটিশ পপ আপ সেট করুন' : 'Enable/disable services and custom notices'}
+                      {isBn ? 'পুরো অ্যাপ লক (৭ ডিজাইন), সেবা চালু/বন্ধ ও নোটিশ' : 'Full app lock (7 styles), service toggle & notices'}
                     </p>
                   </div>
                 </div>
@@ -1062,11 +1113,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <History className="w-5 h-5" />
                   </div>
                   <div>
-                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                      {isBn ? 'অডিট লগ' : 'Audit Log'}
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
+                      <span>{isBn ? 'অডিট লগ ও সিস্টেম রেকর্ড' : 'Audit Log & System Records'}</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        <span>
+                          {isBn
+                            ? `${toBengaliNumber(liveTotalUsersCount)} জন সক্রিয়`
+                            : `${liveTotalUsersCount} Active`}
+                        </span>
+                      </span>
+                      {securityThreatCount > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
+                          <span>
+                            {isBn
+                              ? `${toBengaliNumber(securityThreatCount)} হামলা রোধ`
+                              : `${securityThreatCount} Blocked`}
+                          </span>
+                        </span>
+                      )}
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {isBn ? 'সকল এডমিন কার্যক্রমের হিস্ট্রি' : 'Track admin activity records'}
+                      {isBn
+                        ? `IP লগ (${toBengaliNumber(ipLogsCount)}), হামলা সুরক্ষা (${toBengaliNumber(securityThreatCount)}) ও হিস্ট্রি`
+                        : `IP Logs (${ipLogsCount}), threat shield (${securityThreatCount}) & history`}
                     </p>
                   </div>
                 </div>
@@ -1196,6 +1266,166 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   {isCheckingUpdate
                     ? (isBn ? 'সর্বশেষ ভার্সন যাচাই করা হচ্ছে...' : 'Checking for latest version...')
                     : (isBn ? 'অ্যাপের বর্তমান ভার্সন ও নতুন ফিচার যাচাই করুন' : 'Verify latest version and view new features')}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+          </button>
+
+          {/* Support / সহায়তা Section (AI Accounting Assistant, App Guide & Help Center) */}
+          <div className="bg-slate-50/80 dark:bg-slate-950/60 px-4 pt-4 pb-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <h3 className="text-sm font-black text-slate-900 dark:text-white tracking-tight px-1">
+              {isBn ? 'সহায়তা' : 'Support & Help'}
+            </h3>
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden shadow-2xs">
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenAiAssistant?.();
+                }}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                    <Sparkles className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                      <span>{isBn ? 'AI হিসাব সহায়ক' : 'AI Accounting Assistant'}</span>
+                      <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
+                        AI
+                      </span>
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {isBn ? 'সব হিসাব জানতে প্রশ্ন করুন ও নতুন এন্ট্রি লিখুন' : 'Ask ledger questions & record new entries'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenAppGuide?.();
+                }}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <BookOpen className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      {isBn ? 'অ্যাপ গাইড' : 'App Guide'}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {isBn ? 'পুরো অ্যাপের প্রতিটি ফিচারের ব্যবহারবিধি' : 'Complete guide to all app modules'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenHelpCenter?.();
+                }}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <LifeBuoy className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      {isBn ? 'হ্যাল্প সেন্টার' : 'Help Center'}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {isBn ? 'প্রশ্নোত্তর (FAQ), সমস্যা সমাধান ও হেল্পলাইন' : 'FAQs, troubleshooting & direct helpline'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            </div>
+          </div>
+
+          {/* Theme & Colour (Appearance) Row — Bottom Section */}
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setIsAppearanceModalOpen(true);
+            }}
+            className="w-full p-4 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className="w-10 h-10 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-xs"
+                style={{
+                  background: `linear-gradient(135deg, ${activeAccentPreset.gradientFrom}, ${activeAccentPreset.gradientTo})`
+                }}
+              >
+                <Palette className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  {isBn ? 'থিম ও কালার' : 'Theme & Colour'}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {isBn
+                    ? `মোড: ${
+                        appearanceSettings.style === 'system'
+                          ? 'সিস্টেম'
+                          : appearanceSettings.style === 'dark'
+                            ? 'ডার্ক'
+                            : appearanceSettings.style === 'real_black'
+                              ? 'রিয়েল ব্ল্যাক'
+                              : 'লাইট'
+                      } · কালার: ${activeAccentPreset.nameBn}`
+                    : `Style: ${
+                        appearanceSettings.style === 'real_black'
+                          ? 'Real Black'
+                          : appearanceSettings.style
+                      } · ${activeAccentPreset.nameEn}`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className="w-4 h-4 rounded-full border border-white dark:border-slate-800 shadow-xs"
+                style={{ backgroundColor: activeAccentPreset.primary }}
+              />
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+            </div>
+          </button>
+
+          {/* About Software Row — Very Bottom below Theme & Colour */}
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setIsAboutAppModalOpen(true);
+            }}
+            className="w-full p-4 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Info className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  {isBn ? 'অ্যাপ সম্পর্কে (About)' : 'About App'}
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {isBn
+                    ? 'সফটওয়্যারের বিবরণ · ডেভেলপার: Md Riad Mia'
+                    : 'Software overview · Dev: Md Riad Mia'}
                 </p>
               </div>
             </div>
@@ -2062,6 +2292,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Theme Style & Accent Colour Settings */}
+      <AppearanceModal
+        isOpen={isAppearanceModalOpen}
+        lang={lang}
+        onClose={() => setIsAppearanceModalOpen(false)}
+      />
+
+      {/* About Software & Developer Credit (Md Riad Mia) */}
+      <AboutAppModal
+        isOpen={isAboutAppModalOpen}
+        lang={lang}
+        onClose={() => setIsAboutAppModalOpen(false)}
+      />
     </div>
   );
 };

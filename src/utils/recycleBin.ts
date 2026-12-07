@@ -26,11 +26,121 @@ import {
 import { saveStoredUser } from './userStorage';
 
 export const RECYCLE_BIN_STORAGE_KEY = 'protyasha_recycle_bin';
+export const RECYCLE_BIN_TX_DELETED_AT_KEY = 'protyasha_deleted_tx_timestamps';
+export const RECYCLE_BIN_RETENTION_DAYS = 30;
+export const RECYCLE_BIN_RETENTION_MS = RECYCLE_BIN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export interface RecycleBinRetentionInfo {
+  deletedAtMs: number;
+  expiresAtMs: number;
+  remainingMs: number;
+  daysLeft: number;
+  hoursLeft: number;
+  isExpired: boolean;
+}
+
+const activePurgeKeys = new Set<string>();
 
 const toSafeNumber = (val: unknown, fallback = 0): number => {
   const n = Number(val);
   return Number.isFinite(n) ? n : fallback;
 };
+
+export function readMainTxDeletedAtMap(): Record<string, string> {
+  try {
+    const raw = safeStorage.getItem(RECYCLE_BIN_TX_DELETED_AT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+export function recordMainTxDeletedAt(txId: string, deletedAtIso?: string): string {
+  const cleanId = String(txId || '').trim();
+  const iso = String(deletedAtIso || new Date().toISOString()).slice(0, 64);
+  if (!cleanId) return iso;
+  try {
+    const map = readMainTxDeletedAtMap();
+    map[cleanId] = iso;
+    safeStorage.setItem(RECYCLE_BIN_TX_DELETED_AT_KEY, JSON.stringify(map));
+  } catch {}
+  return iso;
+}
+
+export function removeMainTxDeletedAt(txId: string): void {
+  const cleanId = String(txId || '').trim();
+  if (!cleanId) return;
+  try {
+    const map = readMainTxDeletedAtMap();
+    if (cleanId in map) {
+      delete map[cleanId];
+      safeStorage.setItem(RECYCLE_BIN_TX_DELETED_AT_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
+export function clearMainTxDeletedAtMap(): void {
+  try {
+    safeStorage.removeItem(RECYCLE_BIN_TX_DELETED_AT_KEY);
+  } catch {}
+}
+
+export function getRecycleBinRetentionInfo(
+  deletedAt?: string | number | null,
+  nowMs: number = Date.now()
+): RecycleBinRetentionInfo | null {
+  if (deletedAt === undefined || deletedAt === null || deletedAt === '') return null;
+  const deletedAtMs =
+    typeof deletedAt === 'number'
+      ? Number.isFinite(deletedAt)
+        ? deletedAt
+        : NaN
+      : Date.parse(String(deletedAt));
+  if (!Number.isFinite(deletedAtMs) || deletedAtMs <= 0) return null;
+
+  const expiresAtMs = deletedAtMs + RECYCLE_BIN_RETENTION_MS;
+  const remainingMs = Math.max(0, expiresAtMs - nowMs);
+  const isExpired = nowMs >= expiresAtMs;
+  const daysLeft = isExpired ? 0 : Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+  const hoursLeft = isExpired ? 0 : Math.ceil(remainingMs / (60 * 60 * 1000));
+
+  return {
+    deletedAtMs,
+    expiresAtMs,
+    remainingMs,
+    daysLeft,
+    hoursLeft,
+    isExpired
+  };
+}
+
+export function isRecycleBinItemExpired(
+  item?: Pick<RecycleBinItem, 'deletedAt'> | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!item?.deletedAt) return false;
+  return getRecycleBinRetentionInfo(item.deletedAt, nowMs)?.isExpired ?? false;
+}
+
+export function resolveMainTxDeletedAt(
+  txId: string,
+  recycleBinItems: RecycleBinItem[] = [],
+  txFallbackDeletedAt?: string
+): string | undefined {
+  const cleanId = String(txId || '').trim();
+  if (!cleanId) return txFallbackDeletedAt;
+  const matchedBin = (recycleBinItems || []).find(
+    (item) => item && item.entityType === 'transaction' && String(item.originalId) === cleanId
+  );
+  if (matchedBin?.deletedAt) return matchedBin.deletedAt;
+  const map = readMainTxDeletedAtMap();
+  if (map[cleanId]) return map[cleanId];
+  return txFallbackDeletedAt;
+}
 
 export function sanitizeBinDocId(rawId?: string): string {
   const cleaned = String(rawId || '')
@@ -165,6 +275,7 @@ export async function archiveToRecycleBin(params: {
   deletedByUser?: UserSession | null;
   recordedBy?: string | null;
   created?: number;
+  deletedAt?: string;
   payload: Record<string, any>;
 }): Promise<RecycleBinItem> {
   const originalId = String(params.originalId || '').trim().slice(0, 128) || `item_${Date.now()}`;
@@ -181,7 +292,7 @@ export async function archiveToRecycleBin(params: {
     entityType: params.entityType,
     originalId,
     title: String(params.title || 'ডিলিট করা ডেটা').trim().slice(0, 300) || 'ডিলিট করা ডেটা',
-    deletedAt: new Date().toISOString().slice(0, 64),
+    deletedAt: String(params.deletedAt || new Date().toISOString()).slice(0, 64),
     payload: compactPayloadForBin(params.payload)
   };
 
@@ -288,7 +399,7 @@ export async function restoreRecycleBinItem(
 
     case 'ay_byay_tx': {
       const restored = sanitizeTransactionForFirestore(payload, { isDeleted: false, source: 'ay-byay' });
-      if (restored.id.startsWith('tx-bill-')) {
+      if (restored.id.startsWith('tx-bill-') || restored.id.startsWith('tx-cash-reserve-')) {
         try {
           const rawDismissed = safeStorage.getItem('ay_byay_dismissed_auto_tx');
           if (rawDismissed) {
@@ -639,6 +750,133 @@ export async function restoreRecycleBinItem(
   await safeDeleteDoc(doc(db, 'recycle_bin', sanitizeBinDocId(item.id))).catch((err) => {
     void reportCloudError(err, CloudOperationType.DELETE, `recycle_bin/${item.id}`);
   });
+  if (item.entityType === 'transaction') {
+    removeMainTxDeletedAt(String(item.originalId));
+  }
   const remaining = readCachedRecycleBin().filter((i) => i.id !== item.id);
   broadcastRecycleBin(remaining);
 }
+
+export async function purgeExpiredRecycleBinEntries(params: {
+  recycleBinItems: RecycleBinItem[];
+  transactions: Transaction[];
+  nowMs?: number;
+}): Promise<{
+  purgedBinIds: string[];
+  purgedMainTxIds: string[];
+  purgedCount: number;
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const binItems = Array.isArray(params.recycleBinItems) ? params.recycleBinItems : [];
+  const txs = Array.isArray(params.transactions) ? params.transactions : [];
+  const localDeletedMap = readMainTxDeletedAtMap();
+
+  const binByMainTxId = new Map<string, RecycleBinItem>();
+  binItems.forEach((item) => {
+    if (item && item.entityType === 'transaction' && item.originalId) {
+      binByMainTxId.set(String(item.originalId), item);
+    }
+  });
+
+  const binIdsToPurge = new Set<string>();
+  const mainTxIdsToPurge = new Set<string>();
+
+  binItems.forEach((item) => {
+    if (!item || !item.id) return;
+    if (!isRecycleBinItemExpired(item, nowMs)) return;
+    const lockKey = `bin:${item.id}`;
+    if (!activePurgeKeys.has(lockKey)) {
+      activePurgeKeys.add(lockKey);
+      binIdsToPurge.add(item.id);
+      if (item.entityType === 'transaction' && item.originalId) {
+        const txId = String(item.originalId);
+        const txLockKey = `tx:${txId}`;
+        if (!activePurgeKeys.has(txLockKey)) {
+          activePurgeKeys.add(txLockKey);
+          mainTxIdsToPurge.add(txId);
+        }
+      }
+    }
+  });
+
+  txs.forEach((trx) => {
+    if (!trx || !trx.id) return;
+    if (!(trx.isDeleted === true || (trx as any).isDeleted === 'true')) return;
+    const txId = String(trx.id);
+    const companionBin = binByMainTxId.get(txId);
+    const deletedAtStr = companionBin?.deletedAt || localDeletedMap[txId] || (trx as any).deletedAt;
+    const retention = getRecycleBinRetentionInfo(deletedAtStr, nowMs);
+    if (!retention?.isExpired) return;
+
+    const txLockKey = `tx:${txId}`;
+    if (!activePurgeKeys.has(txLockKey)) {
+      activePurgeKeys.add(txLockKey);
+      mainTxIdsToPurge.add(txId);
+    }
+    if (companionBin?.id && !binIdsToPurge.has(companionBin.id)) {
+      const binLockKey = `bin:${companionBin.id}`;
+      if (!activePurgeKeys.has(binLockKey)) {
+        activePurgeKeys.add(binLockKey);
+        binIdsToPurge.add(companionBin.id);
+      }
+    }
+  });
+
+  const purgedBinIds = Array.from(binIdsToPurge);
+  const purgedMainTxIds = Array.from(mainTxIdsToPurge);
+
+  if (purgedBinIds.length === 0 && purgedMainTxIds.length === 0) {
+    return { purgedBinIds: [], purgedMainTxIds: [], purgedCount: 0 };
+  }
+
+  try {
+    if (purgedBinIds.length > 0) {
+      const purgedBinSet = new Set(purgedBinIds);
+      const remainingBin = readCachedRecycleBin().filter((i) => !purgedBinSet.has(i.id));
+      broadcastRecycleBin(remainingBin);
+    }
+
+    if (purgedMainTxIds.length > 0) {
+      const purgedTxSet = new Set(purgedMainTxIds);
+      try {
+        const raw = safeStorage.getItem('protyasha_transactions');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const nextTxs = parsed.filter((t: any) => !purgedTxSet.has(String(t?.id)));
+            safeStorage.setItem('protyasha_transactions', JSON.stringify(nextTxs));
+          }
+        }
+      } catch {}
+      purgedMainTxIds.forEach((txId) => removeMainTxDeletedAt(txId));
+    }
+
+    const [{ db, safeDeleteDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
+
+    await Promise.all([
+      ...purgedBinIds.map((binId) =>
+        safeDeleteDoc(doc(db, 'recycle_bin', sanitizeBinDocId(binId))).catch((err) => {
+          void reportCloudError(err, CloudOperationType.DELETE, `recycle_bin/${binId}`);
+        })
+      ),
+      ...purgedMainTxIds.map((txId) =>
+        safeDeleteDoc(doc(db, 'transactions', txId)).catch((err) => {
+          void reportCloudError(err, CloudOperationType.DELETE, `transactions/${txId}`);
+        })
+      )
+    ]);
+  } finally {
+    purgedBinIds.forEach((id) => activePurgeKeys.delete(`bin:${id}`));
+    purgedMainTxIds.forEach((id) => activePurgeKeys.delete(`tx:${id}`));
+  }
+
+  return {
+    purgedBinIds,
+    purgedMainTxIds,
+    purgedCount: new Set([
+      ...purgedBinIds,
+      ...purgedMainTxIds.map((id) => buildRecycleBinId('transaction', id))
+    ]).size
+  };
+}
+

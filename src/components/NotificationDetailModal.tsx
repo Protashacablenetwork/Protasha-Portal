@@ -309,6 +309,7 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
             <div className="p-4 sm:p-5 rounded-3xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-4">
               {notification.image && (
                 <img
+                  key={notification.image}
                   src={notification.image}
                   alt="Notification"
                   className="w-full h-auto rounded-2xl object-cover shadow-lg border border-slate-200 dark:border-slate-700"

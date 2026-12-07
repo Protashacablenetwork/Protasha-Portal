@@ -173,9 +173,14 @@ export const UserPopupNoticeModal: React.FC<UserPopupNoticeModalProps> = ({
             {notice.imageUrl && (
               <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
                 <img
+                  key={notice.imageUrl}
                   src={notice.imageUrl}
                   alt={notice.title}
                   className="w-full max-h-48 object-cover"
+                  onError={(e) => {
+                    const wrapper = e.currentTarget.parentElement;
+                    if (wrapper) wrapper.style.display = 'none';
+                  }}
                 />
               </div>
             )}

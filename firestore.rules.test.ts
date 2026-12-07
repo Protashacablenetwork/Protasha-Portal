@@ -110,6 +110,29 @@ export function simulateRuleCheck(collection: string, docId: string, data: Recor
       if (!keys.every(k => allowed.includes(k))) return false;
       return ['in', 'out', 'return', 'damaged'].includes(String(data.type));
     }
+    case 'ip_access_logs': {
+      const allowed = [
+        'id', 'ip', 'userType', 'role', 'userId', 'userName', 'userPhone',
+        'deviceId', 'deviceLabel', 'location', 'isp', 'currentScreen',
+        'eventType', 'sessionKey', 'createdAt', 'updatedAt', 'timestamp'
+      ];
+      const keys = Object.keys(data);
+      if (!keys.every(k => allowed.includes(k))) return false;
+      if (!['registered', 'visitor', 'unregistered'].includes(String(data.userType))) return false;
+      if (!['app_open', 'login', 'visitor_enter'].includes(String(data.eventType))) return false;
+      return typeof data.ip === 'string' && typeof data.timestamp === 'number';
+    }
+    case 'app_presence': {
+      const allowed = [
+        'id', 'deviceId', 'deviceLabel', 'ip', 'location', 'isRegistered',
+        'userType', 'role', 'userId', 'userName', 'userPhone',
+        'currentScreen', 'isOnline', 'startedAt', 'lastActiveAt', 'updatedAt'
+      ];
+      const keys = Object.keys(data);
+      if (!keys.every(k => allowed.includes(k))) return false;
+      if (!['registered', 'visitor', 'unregistered'].includes(String(data.userType))) return false;
+      return typeof data.isOnline === 'boolean' && typeof data.lastActiveAt === 'number';
+    }
     default:
       return false;
   }

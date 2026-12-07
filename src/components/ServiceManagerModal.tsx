@@ -1,16 +1,25 @@
 import React, { useState, useEffect } from 'react';
-import { Language, ServiceStatusConfig } from '../types';
-import { X, Check, ShieldAlert, Sparkles, Power, Edit3, Trash2, Upload } from 'lucide-react';
+import {
+  DEFAULT_SYSTEM_LOCK_CONFIG,
+  Language,
+  ServiceStatusConfig,
+  SystemLockConfig,
+  SystemLockTemplateId
+} from '../types';
+import { X, Check, ShieldAlert, Sparkles, Power, Edit3, Trash2, Upload, Lock, Eye, Unlock, Palette } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import { safeStorage } from '../utils/safeStorage';
 import { compressImageFile, savePersistentImage, deletePersistentImage } from '../utils/imageStorage';
+import { SYSTEM_LOCK_TEMPLATES, SystemLockPopup } from './SystemLockPopup';
 
 interface ServiceManagerModalProps {
   isOpen: boolean;
   serviceStatuses: Record<string, ServiceStatusConfig>;
+  systemLock?: SystemLockConfig;
   lang: Language;
   onClose: () => void;
   onSaveServiceStatuses: (updated: Record<string, ServiceStatusConfig>) => void;
+  onSaveSystemLock?: (updated: SystemLockConfig) => void;
 }
 
 const AVAILABLE_SERVICES = [
@@ -28,10 +37,15 @@ const AVAILABLE_SERVICES = [
 export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
   isOpen,
   serviceStatuses,
+  systemLock = DEFAULT_SYSTEM_LOCK_CONFIG,
   lang,
   onClose,
-  onSaveServiceStatuses
+  onSaveServiceStatuses,
+  onSaveSystemLock
 }) => {
+  const [activeSection, setActiveSection] = useState<'services' | 'system_lock'>(
+    systemLock?.isLocked ? 'system_lock' : 'services'
+  );
   const [statuses, setStatuses] = useState<Record<string, ServiceStatusConfig>>(() => {
     const initial: Record<string, ServiceStatusConfig> = { ...serviceStatuses };
     AVAILABLE_SERVICES.forEach(svc => {
@@ -43,6 +57,11 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
     });
     return initial;
   });
+  const [lockDraft, setLockDraft] = useState<SystemLockConfig>(() => ({
+    ...DEFAULT_SYSTEM_LOCK_CONFIG,
+    ...systemLock
+  }));
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [customTitle, setCustomTitle] = useState('');
   const [customMsg, setCustomMsg] = useState('');
@@ -50,7 +69,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
   const [isCompressingLogo, setIsCompressingLogo] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Sync statuses state with incoming prop while preserving logos
+  // Sync statuses & systemLock state with incoming props
   useEffect(() => {
     setStatuses(prev => {
       const merged: Record<string, ServiceStatusConfig> = { ...serviceStatuses };
@@ -64,6 +83,12 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
       return merged;
     });
   }, [serviceStatuses]);
+
+  useEffect(() => {
+    if (systemLock) {
+      setLockDraft({ ...DEFAULT_SYSTEM_LOCK_CONFIG, ...systemLock });
+    }
+  }, [systemLock]);
 
   if (!isOpen) return null;
   const isBn = lang === 'bn';
@@ -213,8 +238,458 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
           </button>
         </div>
 
+        {/* Section Tabs: Individual Services vs Full App Lock (7 Templates) */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setActiveSection('services');
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              activeSection === 'services'
+                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isBn ? 'আলাদা সেবা কন্ট্রোল' : 'Service Controls'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              setEditingServiceId(null);
+              setActiveSection('system_lock');
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              activeSection === 'system_lock'
+                ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{isBn ? 'পুরো অ্যাপ লক (৭ ডিজাইন)' : 'Full App Lock (7 Styles)'}</span>
+            {lockDraft.isLocked && (
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+            )}
+          </button>
+        </div>
+
         {/* Editing Custom Notice Sub-modal */}
-        {editingServiceId ? (
+        {activeSection === 'system_lock' ? (
+          <div className="space-y-4">
+            {/* Master Full-App Lock Switch Card */}
+            <div
+              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                lockDraft.isLocked
+                  ? 'bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800'
+                  : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    lockDraft.isLocked ? 'bg-rose-600 text-white shadow-sm' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {lockDraft.isLocked ? <Lock className="w-5 h-5" /> : <Unlock className="w-5 h-5" />}
+                </div>
+                <div>
+                  <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                    <span>{isBn ? 'পুরো অ্যাপ সাময়িক বন্ধ (System Lockdown)' : 'Full App Maintenance Lock'}</span>
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                        lockDraft.isLocked
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      }`}
+                    >
+                      {lockDraft.isLocked ? (isBn ? 'অ্যাপ বন্ধ আছে' : 'LOCKED') : (isBn ? 'স্বাভাবিক চালু' : 'OPEN')}
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    {isBn
+                      ? 'চালু করলে সাধারণ ইউজার, স্টাফ, সাব-অ্যাডমিন ও ভিজিটররা অ্যাপ খুললেই নিচের নির্ধারিত পপ-আপ বার্তা দেখবে। অ্যাডমিন সবসময় প্রবেশ ও পরিবর্তন করতে পারবেন।'
+                      : 'When enabled, non-admin users see this full-screen notice and cannot enter the app until unlocked.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    setIsPreviewOpen(true);
+                  }}
+                  className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Eye className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{isBn ? 'প্রিভিউ' : 'Preview'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    const next = { ...lockDraft, isLocked: !lockDraft.isLocked, updatedAt: new Date().toISOString() };
+                    setLockDraft(next);
+                    onSaveSystemLock?.(next);
+                    showToast(
+                      next.isLocked
+                        ? isBn
+                          ? 'পুরো অ্যাপ সাময়িকভাবে লক করা হয়েছে!'
+                          : 'Full App Lock enabled!'
+                        : isBn
+                        ? 'পুরো অ্যাপ পুনরায় সবার জন্য চালু হয়েছে!'
+                        : 'App unlocked for all users!'
+                    );
+                  }}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 text-white shadow-sm cursor-pointer active:scale-95 transition-all ${
+                    lockDraft.isLocked ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>{lockDraft.isLocked ? (isBn ? 'অ্যাপ চালু করুন' : 'Unlock Now') : (isBn ? 'এখনই বন্ধ করুন' : 'Lock App')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Content Presets */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block">
+                {isBn ? 'দ্রুত বার্তা টেমপ্লেট (১ ক্লিকে সেট করুন):' : 'Quick Notice Presets:'}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  {
+                    labelBn: '🚀 সফটওয়্যার আপডেট',
+                    patch: {
+                      badgeText: 'জরুরি বিজ্ঞপ্তি',
+                      headlinePrefix: 'সফটওয়্যার আপডেট',
+                      headlineHighlight: 'চলমান',
+                      headlineSuffix: 'রয়েছে',
+                      message: 'সিস্টেমে নতুন ফিচার ও পারফরম্যান্স বৃদ্ধির জন্য {highlight} কাজ চলছে। আপডেট শেষ হলেই অ্যাপ চালু হবে।',
+                      messageHighlight: 'সফটওয়্যার আপগ্রেড',
+                      leftBoxTitle: 'নতুন ভার্সন',
+                      leftBoxSubtitle: 'আপডেট ও নিরাপত্তা উন্নয়ন',
+                      rightBoxTitle: 'প্রত্যাশা টিম',
+                      rightBoxSubtitle: 'বিষয়টি নিয়ে কাজ করছে',
+                      footerTitle: 'আপডেট সম্পন্ন না হওয়া পর্যন্ত অ্যাপ সাময়িকভাবে বন্ধ থাকবে',
+                      footerSubtitle: 'সমাধান হলে আপনাদের জানানো হবে। অনুগ্রহ করে ধৈর্য ধরুন।'
+                    }
+                  },
+                  {
+                    labelBn: '🛡️ সাইবার / বট অ্যাটাক সতর্কতা',
+                    patch: {
+                      badgeText: 'জরুরি বিজ্ঞপ্তি',
+                      headlinePrefix: 'সিস্টেম সাময়িকভাবে',
+                      headlineHighlight: 'ধীরগতির/বন্ধ',
+                      headlineSuffix: 'রয়েছে',
+                      message: 'সফটওয়্যার ও সার্ভার সিস্টেমে {highlight} প্রতিরোধে নিরাপত্তা রক্ষণাবেক্ষণ চলছে। সুরক্ষা নিশ্চিত করতে অস্থায়ী লক চালু আছে।',
+                      messageHighlight: 'বট অ্যাটাক (সাইবার হামলা)',
+                      leftBoxTitle: 'শিল্ড সক্রিয়',
+                      leftBoxSubtitle: 'সকল ডেটা সুরক্ষিত রয়েছে',
+                      rightBoxTitle: 'প্রত্যাশা টিম',
+                      rightBoxSubtitle: 'বিষয়টি নিয়ে কাজ করছে',
+                      footerTitle: 'সমস্যা সমাধান না হওয়া পর্যন্ত সিস্টেম সুরক্ষা মোডে থাকবে',
+                      footerSubtitle: 'সমাধান হলে আপনাদের জানানো হবে। অনুগ্রহ করে ধৈর্য ধরুন।'
+                    }
+                  },
+                  {
+                    labelBn: '🔧 সার্ভার ও নেটওয়ার্ক রক্ষণাবেক্ষণ',
+                    patch: {
+                      badgeText: 'রক্ষণাবেক্ষণ নোটিশ',
+                      headlinePrefix: 'অ্যাপ সেবা সাময়িক',
+                      headlineHighlight: 'বন্ধ',
+                      headlineSuffix: 'আছে',
+                      message: 'সার্ভার স্পিড ও বিলিং সিস্টেম আরও উন্নত করতে জরুরি {highlight} চলছে। সাময়িক অসুবিধার জন্য আমরা দুঃখিত।',
+                      messageHighlight: 'সার্ভার মেইনটেন্যান্স কাজ',
+                      leftBoxTitle: 'সার্ভার কাজ',
+                      leftBoxSubtitle: 'গতি ও ব্যাকআপ আপডেট',
+                      rightBoxTitle: 'সাপোর্ট টিম',
+                      rightBoxSubtitle: '২৪/৭ পর্যবেক্ষণ করছে',
+                      footerTitle: 'কাজ সম্পন্ন হলেই অ্যাপটি স্বয়ংক্রিয়ভাবে চালু হয়ে যাবে',
+                      footerSubtitle: 'যেকোনো জরুরি প্রয়োজনে কল করুন: 01777877207'
+                    }
+                  }
+                ].map((preset, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => {
+                      sounds.playTap();
+                      setLockDraft((prev) => ({ ...prev, ...preset.patch }));
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {preset.labelBn}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 7 Design Templates Selector */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>{isBn ? 'ডিজাইন বা টেমপ্লেট নির্বাচন করুন (৭টি স্টাইল):' : 'Choose Design Template (7 Styles):'}</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {SYSTEM_LOCK_TEMPLATES.map((tpl) => {
+                  const selected = lockDraft.templateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        setLockDraft((prev) => ({ ...prev, templateId: tpl.id as SystemLockTemplateId }));
+                      }}
+                      className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                        selected
+                          ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500 ring-2 ring-indigo-500/20'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      {/* Miniature Two-Tone Swatch */}
+                      <div
+                        className="w-10 h-10 rounded-xl shrink-0 overflow-hidden border border-white/20 shadow-xs flex flex-col"
+                        style={{ backgroundColor: tpl.backdropPreview }}
+                      >
+                        <div className="h-3 w-full" style={{ backgroundColor: tpl.headerPreview }} />
+                        <div className="flex-1 flex items-center justify-center">
+                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: tpl.accentHex }} />
+                        </div>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-extrabold text-slate-900 dark:text-white truncate">
+                          {isBn ? tpl.nameBn : tpl.nameEn}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {isBn ? tpl.descBn : tpl.descEn}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Notice Customization Form */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'টপ ব্যাজ / হেডার শিরোনাম' : 'Top Badge Title'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.badgeText}
+                    onChange={(e) => setLockDraft({ ...lockDraft, badgeText: e.target.value })}
+                    className="w-full h-9 px-3 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'সম্ভাব্য চালুর সময় / স্ট্যাটাস' : 'Estimated Time'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.estimatedTime || ''}
+                    onChange={(e) => setLockDraft({ ...lockDraft, estimatedTime: e.target.value })}
+                    placeholder={isBn ? 'যেমন: রাত ১২টার মধ্যে চালু হবে' : 'e.g. Back in 30 mins'}
+                    className="w-full h-9 px-3 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'মূল শিরোনাম ১' : 'Headline Start'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.headlinePrefix}
+                    onChange={(e) => setLockDraft({ ...lockDraft, headlinePrefix: e.target.value })}
+                    className="w-full h-9 px-2.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-rose-600 dark:text-rose-400 block mb-1">
+                    {isBn ? 'রঙিন হাইলাইট শব্দ' : 'Highlight Word'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.headlineHighlight}
+                    onChange={(e) => setLockDraft({ ...lockDraft, headlineHighlight: e.target.value })}
+                    className="w-full h-9 px-2.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-300 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'মূল শিরোনাম শেষ' : 'Headline End'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.headlineSuffix}
+                    onChange={(e) => setLockDraft({ ...lockDraft, headlineSuffix: e.target.value })}
+                    className="w-full h-9 px-2.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  {isBn ? 'বিস্তারিত বার্তা ({highlight} লিখলে নিচের হাইলাইট অংশ রঙিন হয়ে বসবে)' : 'Notice Message (use {highlight} for colored phrase)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={lockDraft.message}
+                  onChange={(e) => setLockDraft({ ...lockDraft, message: e.target.value })}
+                  className="w-full p-2.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  value={lockDraft.messageHighlight}
+                  onChange={(e) => setLockDraft({ ...lockDraft, messageHighlight: e.target.value })}
+                  placeholder={isBn ? 'বার্তার রঙিন হাইলাইট অংশ (যেমন: সফটওয়্যার আপডেট)' : 'Highlighted phrase'}
+                  className="mt-1.5 w-full h-8 px-3 text-xs rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 font-bold"
+                />
+              </div>
+
+              {/* 2 Info Boxes Toggle & Inputs */}
+              <div className="space-y-2 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lockDraft.showBoxes}
+                    onChange={(e) => setLockDraft({ ...lockDraft, showBoxes: e.target.checked })}
+                    className="w-4 h-4 rounded accent-indigo-600"
+                  />
+                  <span>{isBn ? 'নিচের ২টি হাইলাইট তথ্য কার্ড প্রদর্শন করুন' : 'Show 2 highlight stat boxes'}</span>
+                </label>
+
+                {lockDraft.showBoxes && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <span className="text-[10px] font-bold text-slate-500 block">{isBn ? 'বাম কার্ড' : 'Left Box'}</span>
+                      <input
+                        type="text"
+                        value={lockDraft.leftBoxTitle}
+                        onChange={(e) => setLockDraft({ ...lockDraft, leftBoxTitle: e.target.value })}
+                        placeholder={isBn ? 'শিরোনাম (যেমন: v2.7.0)' : 'Title'}
+                        className="w-full h-8 px-2.5 text-xs font-bold rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={lockDraft.leftBoxSubtitle}
+                        onChange={(e) => setLockDraft({ ...lockDraft, leftBoxSubtitle: e.target.value })}
+                        placeholder={isBn ? 'বিবরণ' : 'Subtitle'}
+                        className="w-full h-8 px-2.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <span className="text-[10px] font-bold text-slate-500 block">{isBn ? 'ডান কার্ড' : 'Right Box'}</span>
+                      <input
+                        type="text"
+                        value={lockDraft.rightBoxTitle}
+                        onChange={(e) => setLockDraft({ ...lockDraft, rightBoxTitle: e.target.value })}
+                        placeholder={isBn ? 'শিরোনাম (যেমন: প্রত্যাশা টিম)' : 'Title'}
+                        className="w-full h-8 px-2.5 text-xs font-bold rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        value={lockDraft.rightBoxSubtitle}
+                        onChange={(e) => setLockDraft({ ...lockDraft, rightBoxSubtitle: e.target.value })}
+                        placeholder={isBn ? 'বিবরণ' : 'Subtitle'}
+                        className="w-full h-8 px-2.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'ফুটার প্রধান লাইন' : 'Footer Headline'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.footerTitle}
+                    onChange={(e) => setLockDraft({ ...lockDraft, footerTitle: e.target.value })}
+                    className="w-full h-9 px-3 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                    {isBn ? 'ফুটার দ্বিতীয় লাইন ও হেল্পলাইন' : 'Footer Subtitle'}
+                  </label>
+                  <input
+                    type="text"
+                    value={lockDraft.footerSubtitle}
+                    onChange={(e) => setLockDraft({ ...lockDraft, footerSubtitle: e.target.value })}
+                    className="w-full h-9 px-3 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    setIsPreviewOpen(true);
+                  }}
+                  className="sm:w-44 h-10 rounded-xl bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-600 dark:text-indigo-300 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer hover:bg-indigo-50"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>{isBn ? 'লাইভ প্রিভিউ দেখুন' : 'Live Preview'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playSuccess();
+                    const saved: SystemLockConfig = {
+                      ...lockDraft,
+                      updatedAt: new Date().toISOString()
+                    };
+                    setLockDraft(saved);
+                    onSaveSystemLock?.(saved);
+                    showToast(
+                      saved.isLocked
+                        ? isBn
+                          ? 'ডিজাইন সংরক্ষিত ও পুরো অ্যাপে প্রদর্শিত হয়েছে!'
+                          : 'System notice saved & active app-wide!'
+                        : isBn
+                        ? 'সিস্টেম নোটিশ টেমপ্লেট সংরক্ষিত হয়েছে (বর্তমানে আনলক মোডে)'
+                        : 'Notice template saved (currently unlocked)'
+                    );
+                  }}
+                  className="flex-1 h-10 rounded-xl bg-gradient-to-r from-indigo-600 to-rose-600 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>
+                    {lockDraft.isLocked
+                      ? isBn
+                        ? 'সেভ করুন ও লক পপ-আপ আপডেট করুন'
+                        : 'Save & Update Live Lock Popup'
+                      : isBn
+                      ? 'ডিজাইন ও বার্তা সংরক্ষণ করুন'
+                      : 'Save Template & Message'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : editingServiceId ? (
           <form onSubmit={handleSaveCustomNotice} className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase">
@@ -437,6 +912,16 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
         </div>
 
       </div>
+
+      {/* Live Preview Overlay for any of the 7 System Lock Templates */}
+      {isPreviewOpen && (
+        <SystemLockPopup
+          config={lockDraft}
+          lang={lang}
+          previewMode={true}
+          onClosePreview={() => setIsPreviewOpen(false)}
+        />
+      )}
     </div>
   );
 };

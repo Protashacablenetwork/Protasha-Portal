@@ -1,3 +1,4 @@
+import { execSync } from 'child_process';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -7,23 +8,50 @@ import { defineConfig } from 'vite';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function stripAiStudioAttachmentsFromDist() {
+function mirrorDistToHtdocs() {
   return {
-    name: 'strip-aistudio-attachments-from-dist',
+    name: 'mirror-dist-to-htdocs',
     apply: 'build' as const,
     closeBundle() {
       const distDir = path.resolve(__dirname, 'dist');
-      const aistudioAssets = path.join(distDir, 'assets', 'aistudio');
+      const htdocsDir = path.resolve(__dirname, 'HTDOCS_UPLOAD');
+      const zipPath = path.resolve(__dirname, 'HOSTING_UPLOAD.zip');
+      if (!fs.existsSync(path.join(distDir, 'index.html'))) return;
       try {
+        const aistudioAssets = path.join(distDir, 'assets', 'aistudio');
         if (fs.existsSync(aistudioAssets)) {
           fs.rmSync(aistudioAssets, { recursive: true, force: true });
         }
-      } catch {}
+        fs.rmSync(htdocsDir, { recursive: true, force: true });
+        fs.cpSync(distDir, htdocsDir, { recursive: true });
+
+        try {
+          const pyZipScript = [
+            'import os, zipfile',
+            `dist_dir = ${JSON.stringify(distDir)}`,
+            `zip_path = ${JSON.stringify(zipPath)}`,
+            'tmp_path = zip_path + ".tmp"',
+            'with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:',
+            '    for root, _, files in os.walk(dist_dir):',
+            '        for fn in files:',
+            '            if fn == ".DS_Store": continue',
+            '            full = os.path.join(root, fn)',
+            '            rel = os.path.relpath(full, dist_dir)',
+            '            zf.write(full, rel)',
+            'os.replace(tmp_path, zip_path)',
+          ].join('\n');
+          execSync('python3 -', { input: pyZipScript, cwd: __dirname, stdio: 'pipe' });
+        } catch (zipErr) {
+          console.warn('[Build] Could not update HOSTING_UPLOAD.zip:', zipErr);
+        }
+      } catch (err) {
+        console.warn('[Build] Could not mirror dist to HTDOCS_UPLOAD:', err);
+      }
     },
   };
 }
 
-const BUILD_CACHE_TAG = '267';
+const BUILD_CACHE_TAG = '270';
 
 function cacheBustBuiltIndexHtml() {
   return {
@@ -81,7 +109,7 @@ export default defineConfig(({ mode }) => {
         'firebase/auth',
       ],
     },
-    plugins: [react(), tailwindcss(), cacheBustBuiltIndexHtml(), stripAiStudioAttachmentsFromDist()],
+    plugins: [react(), tailwindcss(), cacheBustBuiltIndexHtml(), mirrorDistToHtdocs()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

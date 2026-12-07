@@ -68,7 +68,21 @@ import {
 import { db, staffDb, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../../utils/firebase';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { safeStorage } from '../../utils/safeStorage';
+import {
+  APPEARANCE_CHANGED_EVENT,
+  initAppearanceSystem,
+  loadAppearanceSettings,
+  resolveEffectiveDark,
+  saveAndApplyAppearance
+} from '../../utils/appTheme';
 import { archiveToRecycleBin } from '../../utils/recycleBin';
+import { getLocalYearMonth } from '../../utils/formatters';
+import {
+  CashReserveRecordLike,
+  getCashReserveTxId,
+  isCashReserveTxId,
+  syncCashReserveToAyByay
+} from '../../utils/cashReserveSync';
 
 interface AyByayPortalProps {
   onExit?: () => void;
@@ -312,6 +326,7 @@ export function AyByayPortal({
   }, []);
 
   const autoBillIncomeRef = useRef<Record<string, Transaction>>({});
+  const [hasLoadedCloudTxns, setHasLoadedCloudTxns] = useState(false);
 
   // Real-time synchronization for Ay-Byay Transactions
   useEffect(() => {
@@ -339,6 +354,7 @@ export function AyByayPortal({
         const sorted = Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setTransactions(sorted);
         safeStorage.setItem('isp_cache_txns', JSON.stringify(sorted));
+        setHasLoadedCloudTxns(true);
         window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { type: 'transactions', data: sorted } }));
       }, (err) => {
         handleFirestoreError(err, OperationType.LIST, 'ay_byay_transactions');
@@ -420,7 +436,9 @@ export function AyByayPortal({
         if (snap.exists()) {
           const cloudCfg = snap.data() as Partial<AppConfig>;
           setConfig(prev => {
-            const merged = { ...prev, ...cloudCfg };
+            const rawName = (cloudCfg.companyName ?? prev.companyName ?? '').trim();
+            const normalizedName = !rawName || rawName === 'স্মার্ট ব্যবস্থাপনা' ? 'প্রত্যাশা ক্যাবল নেটওয়ার্ক' : rawName;
+            const merged = { ...prev, ...cloudCfg, companyName: normalizedName };
             try { safeStorage.setItem('isp_admin_saved_config', JSON.stringify(merged)); } catch {}
             return merged;
           });
@@ -515,7 +533,10 @@ export function AyByayPortal({
       lastSyncTime: null,
       syncStatus: 'connected',
       syncMessage: 'অনলাইন ক্লাউড ডেটাবেস সক্রিয় (১২ মাসের ডেটা ও হিস্টরি চিরতরে সুরক্ষিত)',
-      companyName: localSaved?.companyName || 'স্মার্ট ব্যবস্থাপনা',
+      companyName:
+        localSaved?.companyName && localSaved.companyName !== 'স্মার্ট ব্যবস্থাপনা'
+          ? localSaved.companyName
+          : 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
       currencySymbol: '৳',
       activeMonth: localSaved?.activeMonth || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
       managedMonths: localSaved?.managedMonths || [`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`]
@@ -535,25 +556,28 @@ export function AyByayPortal({
     }
   }, [syncToast]);
 
-  // Dark / Light Mode State
+  // Dark / Light Mode State (synced with global appTheme engine)
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
-      return safeStorage.getItem('isp_dark_mode') === 'true';
+      return resolveEffectiveDark(loadAppearanceSettings().style);
     } catch {
       return false;
     }
   });
 
   useEffect(() => {
-    try {
-      safeStorage.setItem('isp_dark_mode', String(isDarkMode));
-      if (isDarkMode) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-    } catch {}
-  }, [isDarkMode]);
+    const cleanup = initAppearanceSystem();
+    const syncTheme = () => {
+      try {
+        setIsDarkMode(resolveEffectiveDark(loadAppearanceSettings().style));
+      } catch {}
+    };
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
+    return () => {
+      cleanup();
+      window.removeEventListener(APPEARANCE_CHANGED_EVENT, syncTheme);
+    };
+  }, []);
 
   // Entry Access State for New Entry - Derived from session
   const isAdminLoggedIn = canCreateAyByay;
@@ -823,6 +847,7 @@ export function AyByayPortal({
     }
     if (newNav === 'transactions') {
       setActiveTypeFilter('all');
+      setSelectedMonth(getLocalYearMonth());
     }
     if (newNav !== activeNav) {
       pushHistoryStep(`nav-${newNav}`, newNav);
@@ -1260,6 +1285,79 @@ export function AyByayPortal({
     };
   }, [selectedMonth, isAdmin]);
 
+  // Real-time sync of Quick Hisab Admin Cash Reserves into next month Ay-Byay Income
+  const lastReserveSyncSigRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    if (!isAdmin || !hasLoadedCloudTxns) return;
+    let isCancelled = false;
+
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'quick_hisab_summary'),
+      async (snap) => {
+        if (!snap.exists() || isCancelled) return;
+        const data = snap.data();
+        const reserves = data?.monthlyCashReserves as Record<string, CashReserveRecordLike> | undefined;
+        if (!reserves || typeof reserves !== 'object') return;
+
+        for (const [sourceMonth, entry] of Object.entries(reserves)) {
+          if (isCancelled || !/^\d{4}-\d{2}$/.test(sourceMonth)) continue;
+          const amt = Math.max(0, Math.round(Number(entry?.amount) || 0));
+          const txId = getCashReserveTxId(sourceMonth);
+          const existing = transactionsRef.current.find(t => t.id === txId) || null;
+          const sig = `${amt}|${entry?.updatedAt || ''}|${existing ? Math.round(Number(existing.amount) || 0) : 'none'}`;
+          if (lastReserveSyncSigRef.current[sourceMonth] === sig) continue;
+          lastReserveSyncSigRef.current[sourceMonth] = sig;
+
+          const nextMonth = getNextMonthKey(sourceMonth);
+          const needsSync =
+            amt > 0
+              ? !existing ||
+                Math.round(Number(existing.amount) || 0) !== amt ||
+                getTransactionMonth(existing.date) !== nextMonth
+              : Boolean(existing);
+
+          if (!needsSync) continue;
+
+          try {
+            const res = await syncCashReserveToAyByay({
+              sourceMonthKey: sourceMonth,
+              entry: { ...entry, amount: amt },
+              existingTx: existing,
+              actorGmail: currentUser?.gmail || null,
+              clearDismissed: false
+            });
+            if (isCancelled) return;
+
+            if (res.action === 'upserted' && res.transaction) {
+              const syncedTx = res.transaction;
+              setTransactions(prev => {
+                const filtered = prev.filter(t => t.id !== txId);
+                return [syncedTx, ...filtered].sort((a, b) =>
+                  (b.createdAt || '').localeCompare(a.createdAt || '')
+                );
+              });
+              setManagedMonths(prev =>
+                prev.includes(nextMonth) ? prev : Array.from(new Set([nextMonth, ...prev]))
+              );
+            } else if (res.action === 'deleted') {
+              setTransactions(prev => prev.filter(t => t.id !== txId));
+            }
+          } catch (err) {
+            console.warn('[AyByay] Quick Hisab cash reserve sync skipped:', err);
+          }
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'settings/quick_hisab_summary');
+      }
+    );
+
+    return () => {
+      isCancelled = true;
+      unsub();
+    };
+  }, [isAdmin, hasLoadedCloudTxns, currentUser?.gmail]);
+
   // Compute live dashboard metrics for selected month
   const stats = useMemo(() => {
     let totalIncome = 0;
@@ -1324,8 +1422,9 @@ export function AyByayPortal({
     };
   }, [monthTransactions, salaries, effectiveStaffList, selectedMonth]);
 
-  // Interactive Card Click Handler (Opens Full Page Card Detail View)
+  // Interactive Card Click Handler (Opens Full Page Card Detail View strictly for current month)
   const handleCardClick = (type: DashboardCardType) => {
+    setSelectedMonth(getLocalYearMonth());
     setActiveCardDetail(type);
     handleNavChange('card_detail');
     pushHistoryStep(`card-${type}`);
@@ -1485,7 +1584,7 @@ export function AyByayPortal({
       });
 
       // 1. Delete document directly from Firestore so it doesn't auto-return
-      if (id.startsWith('tx-bill-') && targetTx) {
+      if ((id.startsWith('tx-bill-') || isCashReserveTxId(id)) && targetTx) {
         try {
           const dismissedRaw = safeStorage.getItem('ay_byay_dismissed_auto_tx');
           const dismissedMap = dismissedRaw ? JSON.parse(dismissedRaw) : {};
@@ -2228,8 +2327,9 @@ export function AyByayPortal({
             staffCount={stats.staffCount}
             onCardClick={handleCardClick}
             onNavigateToLedger={() => {
-              setActiveTypeFilter('all');
+              setSelectedMonth(getLocalYearMonth());
               handleNavChange('transactions');
+              setActiveTypeFilter('all');
             }}
             currencySymbol={config.currencySymbol}
           />
@@ -2383,22 +2483,22 @@ export function AyByayPortal({
         </div>
       )}
 
-      {/* VIEW 4: COMPLETE TRANSACTION LEDGER (পৃথক লেনদেন খতিয়ান) */}
+      {/* VIEW 4: COMPLETE TRANSACTION LEDGER (পৃথক লেনদেন খতিয়ান - চলতি মাস) */}
       {activeNav === 'transactions' && (
-        <div className="bg-white rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-xs animate-in fade-in duration-200">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-100">
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                কোম্পানির পূর্ণাঙ্গ লেনদেন খতিয়ান (Transaction Ledger)
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-3.5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs animate-in fade-in duration-200">
+          <div className="flex items-start sm:items-center justify-between gap-2.5 mb-4 pb-3.5 border-b border-slate-100 dark:border-slate-800">
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                কোম্পানির লেনদেন খতিয়ান
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {getMonthBengaliName(selectedMonth)} মাসের {monthTransactions.length} টি (সর্বমোট {transactions.length} টি) আয় ও ব্যয়ের বিস্তারিত রেকর্ড ও অনুসন্ধান
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                {getMonthBengaliName(selectedMonth)} · {monthTransactions.length} টি লেনদেন
               </p>
             </div>
             {canCreateAyByay && (
               <button
                 onClick={() => handleOpenNewTransaction()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors self-start sm:self-auto cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>+ নতুন এন্ট্রি</span>
               </button>
@@ -2459,10 +2559,10 @@ export function AyByayPortal({
           onOpenNewTransaction={handleOpenNewTransaction}
           onNavigateToStaff={() => handleNavChange('staff')}
           onNavigateToLedger={(filterType) => {
+            handleNavChange('transactions');
             if (filterType) {
               setActiveTypeFilter(filterType);
             }
-            handleNavChange('transactions');
           }}
           onSelectTransaction={(txn) => {
             setSelectedTransaction(txn);
@@ -2578,7 +2678,12 @@ export function AyByayPortal({
         stats={stats}
         config={config}
         isDarkMode={isDarkMode}
-        onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
+        onToggleDarkMode={() => {
+          saveAndApplyAppearance((prev) => ({
+            ...prev,
+            style: resolveEffectiveDark(prev.style) ? 'light' : 'dark'
+          }));
+        }}
         isAdminLoggedIn={isAdmin}
         canCreateEntry={canCreateAyByay}
         isSubAdmin={isSubAdmin}

@@ -26,6 +26,11 @@ import {
   canModifyTransaction,
   isSubAdmin as checkIsSubAdmin
 } from '../utils/permissions';
+import {
+  getRecycleBinRetentionInfo,
+  RECYCLE_BIN_RETENTION_DAYS,
+  resolveMainTxDeletedAt
+} from '../utils/recycleBin';
 
 interface RecycleBinModalProps {
   isOpen: boolean;
@@ -64,6 +69,9 @@ interface UnifiedBinEntry {
   isOwner: boolean;
   expired: boolean;
   minsLeft: number;
+  retentionDaysLeft?: number;
+  retentionHoursLeft?: number;
+  expiresAtLabel?: string;
   trx?: Transaction;
   binItem?: RecycleBinItem;
 }
@@ -180,6 +188,18 @@ function formatDeletedTimestamp(isoOrDate?: string, lang: Language = 'bn'): stri
   }
 }
 
+function formatExpiryDate(ms?: number, lang: Language = 'bn'): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  try {
+    return new Date(ms).toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-US', {
+      day: '2-digit',
+      month: 'short'
+    });
+  } catch {
+    return '';
+  }
+}
+
 export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
   isOpen,
   transactions,
@@ -204,9 +224,9 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
   const isSubAdmin = checkIsSubAdmin(user);
 
   useEffect(() => {
-    if (!isOpen || !isSubAdmin) return;
+    if (!isOpen) return;
     setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    const timer = setInterval(() => setNowMs(Date.now()), isSubAdmin ? 15000 : 60000);
     return () => clearInterval(timer);
   }, [isOpen, isSubAdmin]);
 
@@ -219,12 +239,16 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
     const list: UnifiedBinEntry[] = [];
 
     softDeletedTxs.forEach((trx) => {
+      const deletedAtIso = resolveMainTxDeletedAt(trx.id, recycleBinItems, (trx as any).deletedAt);
+      const retention = getRecycleBinRetentionInfo(deletedAtIso, nowMs);
+      if (retention?.isExpired) return;
+
       const modCheck = canModifyTransaction(trx, user, nowMs);
       const minsLeft =
         modCheck.allowed && Number.isFinite(modCheck.remainingMs)
           ? Math.max(1, Math.ceil(modCheck.remainingMs / 60000))
           : 0;
-      const sortTime = Number(trx.created) || Date.parse(trx.date || '') || 0;
+      const sortTime = retention?.deletedAtMs || Number(trx.created) || Date.parse(trx.date || '') || 0;
       list.push({
         key: `tx_${trx.id}`,
         kind: 'main_tx',
@@ -233,12 +257,17 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
         title: trx.person || (isBn ? 'লেনদেন' : 'Transaction'),
         subtitle: `${trx.method || ''} • ${formatTransactionDate(trx.date, trx.time, lang)}`,
         amount: Number(trx.amount) || 0,
-        deletedAtLabel: formatTransactionDate(trx.date, trx.time, lang),
+        deletedAtLabel: deletedAtIso
+          ? formatDeletedTimestamp(deletedAtIso, lang)
+          : formatTransactionDate(trx.date, trx.time, lang),
         sortTime,
         canModify: modCheck.allowed,
         isOwner: modCheck.isOwner,
         expired: modCheck.expired,
         minsLeft,
+        retentionDaysLeft: retention?.daysLeft ?? RECYCLE_BIN_RETENTION_DAYS,
+        retentionHoursLeft: retention?.hoursLeft,
+        expiresAtLabel: retention ? formatExpiryDate(retention.expiresAtMs, lang) : undefined,
         trx
       });
     });
@@ -248,6 +277,9 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
       if (item.entityType === 'transaction' && softTxIds.has(String(item.originalId))) {
         return;
       }
+      const retention = getRecycleBinRetentionInfo(item.deletedAt, nowMs);
+      if (retention?.isExpired) return;
+
       const meta = ENTITY_LABELS[item.entityType] || ENTITY_LABELS.notification;
       let modCheck = {
         allowed: isAdmin,
@@ -286,7 +318,7 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
         modCheck.allowed && Number.isFinite(modCheck.remainingMs)
           ? Math.max(1, Math.ceil(modCheck.remainingMs / 60000))
           : 0;
-      const sortTime = Date.parse(item.deletedAt || '') || Number(item.created) || 0;
+      const sortTime = retention?.deletedAtMs || Date.parse(item.deletedAt || '') || Number(item.created) || 0;
 
       list.push({
         key: `bin_${item.id}`,
@@ -303,6 +335,9 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
         isOwner: modCheck.isOwner,
         expired: modCheck.expired,
         minsLeft,
+        retentionDaysLeft: retention?.daysLeft ?? RECYCLE_BIN_RETENTION_DAYS,
+        retentionHoursLeft: retention?.hoursLeft,
+        expiresAtLabel: retention ? formatExpiryDate(retention.expiresAtMs, lang) : undefined,
         binItem: item
       });
     });
@@ -451,6 +486,16 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
         )}
       </div>
 
+      {/* 30-Day Per-Item Auto-Delete Notice */}
+      <div className="bg-amber-50/90 dark:bg-amber-950/30 border-b border-amber-200/70 dark:border-amber-900/50 px-4 py-2 flex items-center gap-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+        <Clock className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span>
+          {isBn
+            ? `প্রতিটি ডেটা ডিলিট হওয়ার তারিখ থেকে আলাদাভাবে ${toBengaliNumber(RECYCLE_BIN_RETENTION_DAYS)} দিন পর্যন্ত এখানে থাকবে এবং ${toBengaliNumber(RECYCLE_BIN_RETENTION_DAYS)} দিন পর স্বয়ংক্রিয়ভাবে স্থায়ী মুছে যাবে।`
+            : `Each deleted item is kept individually for ${RECYCLE_BIN_RETENTION_DAYS} days from its deletion date and auto-deletes permanently afterward.`}
+        </span>
+      </div>
+
       {/* Search & Category Filter Bar */}
       {unifiedEntries.length > 0 && (
         <div className="bg-white dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800 px-4 py-2.5 space-y-2.5">
@@ -552,6 +597,29 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
                       {isBn ? meta.bn : meta.en}
                     </span>
 
+                    {entry.retentionDaysLeft !== undefined && (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg border tabular-nums ${
+                          entry.retentionDaysLeft <= 3
+                            ? 'bg-rose-50 text-[#E52E2E] border-rose-200/80 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60'
+                            : entry.retentionDaysLeft <= 7
+                            ? 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60'
+                            : 'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>
+                          {entry.retentionDaysLeft <= 1 && entry.retentionHoursLeft !== undefined && entry.retentionHoursLeft < 24
+                            ? isBn
+                              ? `${toBengaliNumber(Math.max(1, entry.retentionHoursLeft))} ঘণ্টা বাকি`
+                              : `${Math.max(1, entry.retentionHoursLeft)}h left`
+                            : isBn
+                            ? `${toBengaliNumber(entry.retentionDaysLeft)} দিন বাকি`
+                            : `${entry.retentionDaysLeft}d left`}
+                        </span>
+                      </span>
+                    )}
+
                     {isSubAdmin && entry.canModify && Number.isFinite(entry.minsLeft) && entry.minsLeft > 0 && (
                       <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 rounded-md border border-amber-200/70">
                         <Clock className="w-2.5 h-2.5" />
@@ -579,6 +647,11 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
                     {entry.deletedAtLabel && (
                       <span className="text-[11px] text-slate-400 dark:text-slate-500">
                         {isBn ? `ডিলিট: ${entry.deletedAtLabel}` : `Deleted: ${entry.deletedAtLabel}`}
+                      </span>
+                    )}
+                    {entry.expiresAtLabel && (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        • {isBn ? `অটো ডিলিট: ${entry.expiresAtLabel}` : `Auto-delete: ${entry.expiresAtLabel}`}
                       </span>
                     )}
                     {entry.deletedByName && (

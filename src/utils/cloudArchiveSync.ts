@@ -2,7 +2,11 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { safeStorage } from './safeStorage';
 import { getDriveAccessToken, getOrCreateBackupFolder } from './googleDrive';
-import { collectMasterBackupData } from './backupCollector';
+import {
+  collectMasterBackupData,
+  getAutoBackupEnabled,
+  saveCloudBackupSnapshot,
+} from './backupCollector';
 
 const ARCHIVE_TITLE = 'প্রত্যাশা ক্যাবল নেটওয়ার্ক - মাস্টার আর্কাইভ';
 const ARCHIVE_STORAGE_KEY = 'protyasha_archive_ref';
@@ -1014,13 +1018,10 @@ export async function syncMasterDataToCloudArchive(masterData: any): Promise<boo
   }
 }
 
+let lastAutoSnapshotAt = 0;
+
 export async function triggerSilentCloudArchiveSync(currentUser?: any): Promise<boolean> {
   try {
-    const token = getDriveAccessToken();
-    if (!token) {
-      hasPendingOfflineOrAuthSync = true;
-      return false;
-    }
     if (safeStorage.getItem('protyasha_offline_mode') === 'true') {
       hasPendingOfflineOrAuthSync = true;
       return false;
@@ -1029,8 +1030,32 @@ export async function triggerSilentCloudArchiveSync(currentUser?: any): Promise<
       hasPendingOfflineOrAuthSync = true;
       return false;
     }
+
     const effectiveUser = currentUser ?? (userGetterRef ? userGetterRef() : undefined);
+    const shouldSnapshot =
+      getAutoBackupEnabled() &&
+      effectiveUser?.role === 'admin' &&
+      Date.now() - lastAutoSnapshotAt > 20000;
+
+    const token = getDriveAccessToken();
+    if (!token && !shouldSnapshot) {
+      if (!token) hasPendingOfflineOrAuthSync = true;
+      return false;
+    }
+
     const masterData = await collectMasterBackupData(effectiveUser);
+    if (shouldSnapshot) {
+      lastAutoSnapshotAt = Date.now();
+      await saveCloudBackupSnapshot(masterData, {
+        source: token ? 'drive' : 'cloud',
+        accountEmail: effectiveUser?.gmail || effectiveUser?.email || undefined,
+      }).catch(() => {});
+    }
+
+    if (!token) {
+      hasPendingOfflineOrAuthSync = true;
+      return shouldSnapshot;
+    }
     return await syncMasterDataToCloudArchive(masterData);
   } catch {
     return false;
@@ -1061,6 +1086,10 @@ export function initSilentCloudArchiveListener(getCurrentUser?: () => any): () =
     const path = customEvent?.detail?.path || '';
     if (
       path.includes(ARCHIVE_META_DOC_ID) ||
+      path.includes('cloud_backups') ||
+      path.includes('cloud_backup') ||
+      path.includes('app_presence') ||
+      path.includes('ip_access_logs') ||
       path.includes('connection_test') ||
       path.endsWith('_meta')
     ) {

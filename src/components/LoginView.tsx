@@ -38,6 +38,16 @@ import {
   getEnrolledBiometricAccount,
   removeBiometricAccount
 } from '../utils/biometricAuth';
+import {
+  checkAuthLockout,
+  checkBurstRateLimit,
+  clearFailedAuthAttempts,
+  detectAttackPayload,
+  detectAutomatedClientBot,
+  recordFailedAuthAttempt,
+  recordSecurityThreat,
+  sanitizeSafeInput
+} from '../utils/securityShield';
 
 interface LoginViewProps {
   lang: Language;
@@ -116,12 +126,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   // Biometric / Fingerprint States (never blocks or crashes PIN login)
   const pinInputRef = useRef<HTMLInputElement | null>(null);
+  const formOpenTimestampRef = useRef<number>(Date.now());
+  const [honeypotTrap, setHoneypotTrap] = useState('');
+  const [lockoutSec, setLockoutSec] = useState(0);
   const [isBiometricBusy, setIsBiometricBusy] = useState(false);
   const [biometricSupported, setBiometricSupported] = useState(false);
   const [enableFingerprintOnLogin, setEnableFingerprintOnLogin] = useState(false);
   const [enrolledBioAccount, setEnrolledBioAccount] = useState(() =>
     getEnrolledBiometricAccount(safeStorage.getItem('protyasha_last_phone') || '')
   );
+
+  useEffect(() => {
+    const check = checkAuthLockout(accountNumber);
+    if (check.locked) setLockoutSec(check.remainingSec);
+  }, [accountNumber]);
+
+  useEffect(() => {
+    if (lockoutSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setLockoutSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockoutSec]);
 
   useEffect(() => {
     let active = true;
@@ -176,6 +202,95 @@ export const LoginView: React.FC<LoginViewProps> = ({
     const rawId = (overrideCredentials ? overrideCredentials.accountId : accountNumber).trim();
     const cleanId = rawId.toLowerCase();
     const cleanPin = (overrideCredentials ? overrideCredentials.pin : pin).trim();
+
+    // Cyber/Bot Firewall 1: Honeypot trap check
+    if (honeypotTrap.trim() !== '') {
+      await recordSecurityThreat({
+        threatType: 'honeypot_triggered',
+        severity: 'critical',
+        titleBn: 'লগইন ফর্ম হানিপট বট ফাঁদে আটক হয়েছে',
+        titleEn: 'Login Honeypot Bot Trap Triggered',
+        details: `অদৃশ্য হানিপট ফিল্ড পূরণ করায় স্বয়ংক্রিয় বট লগইন চেষ্টা ব্লক করা হয়েছে।`,
+        target: sanitizeSafeInput(rawId || 'login', 120),
+        blocked: true,
+        actionTaken: 'লগইন বাতিল ও বট ব্লক',
+        dedupeKey: 'login_honeypot'
+      });
+      setErrorMsg(isBn ? 'নিরাপত্তা যাচাই ব্যর্থ হয়েছে। অনুগ্রহ করে পরে চেষ্টা করুন।' : 'Security verification failed.');
+      return;
+    }
+
+    // Cyber/Bot Firewall 2: Inhuman submission speed + headless bot check
+    if (!overrideCredentials && Date.now() - formOpenTimestampRef.current < 350) {
+      const botInfo = detectAutomatedClientBot();
+      if (botInfo.isBot) {
+        await recordSecurityThreat({
+          threatType: 'bot_detected',
+          severity: 'critical',
+          titleBn: 'দ্রুতগতির অটোমেটেড বট লগইন ব্লক হয়েছে',
+          titleEn: 'Rapid Automated Bot Login Blocked',
+          details: `বট সিগনেচার (${botInfo.indicators.join(', ')}) ও অতি দ্রুত সাবমিশন শনাক্ত হয়েছে।`,
+          target: 'login',
+          blocked: true,
+          actionTaken: 'বট সাবমিশন প্রতিরোধ',
+          dedupeKey: 'login_fast_bot'
+        });
+        setErrorMsg(isBn ? 'স্বয়ংক্রিয় বট অ্যাক্সেস অনুমতিপ্রাপ্ত নয়।' : 'Automated bot access is blocked.');
+        return;
+      }
+    }
+
+    // Cyber/Bot Firewall 3: Payload injection inspection
+    const idInjection = detectAttackPayload(rawId);
+    if (idInjection.detected && idInjection.threatType) {
+      await recordSecurityThreat({
+        threatType: idInjection.threatType,
+        severity: 'critical',
+        titleBn: 'লগইন ফিল্ডে ক্ষতিকর কোড ইনজেকশন ব্লক হয়েছে',
+        titleEn: 'Malicious Injection Attempt in Login Blocked',
+        details: `লগইন আইডিতে সন্দেহজনক পেলোড (${idInjection.matchedPattern}) শনাক্ত ও প্রতিরোধ করা হয়েছে।`,
+        target: 'login',
+        blocked: true,
+        actionTaken: 'ইনজেকশন ব্লক ও লগ সংরক্ষিত',
+        dedupeKey: `login_inj_${idInjection.threatType}`
+      });
+      setErrorMsg(isBn ? 'অবৈধ ইনপুট শনাক্ত হওয়ায় অনুরোধ ব্লক করা হয়েছে।' : 'Invalid input detected and blocked.');
+      return;
+    }
+
+    // Cyber/Bot Firewall 4: Brute-force PIN lockout check
+    const lockStatus = checkAuthLockout(cleanId);
+    if (lockStatus.locked) {
+      setLockoutSec(lockStatus.remainingSec);
+      setErrorMsg(
+        isBn
+          ? `একাধিকবার ভুল পিন দেওয়ায় নিরাপত্তা লক চালু হয়েছে। অনুগ্রহ করে ${lockStatus.remainingSec} সেকেন্ড পর চেষ্টা করুন।`
+          : `Too many failed PIN attempts. Locked for ${lockStatus.remainingSec}s.`
+      );
+      return;
+    }
+
+    // Cyber/Bot Firewall 5: Burst rate limit
+    const rate = checkBurstRateLimit('login_submit', 8, 25_000);
+    if (!rate.allowed) {
+      await recordSecurityThreat({
+        threatType: 'rate_limit_flood',
+        severity: 'high',
+        titleBn: 'লগইন ফ্লাডিং হামলা প্রতিরোধ করা হয়েছে',
+        titleEn: 'Login Burst Flood Blocked',
+        details: `স্বল্প সময়ে অতিরিক্ত (${rate.count} বার) লগইন রিকোয়েস্ট পাঠানো হয়েছে।`,
+        target: 'login',
+        blocked: true,
+        actionTaken: `রেট-লিমিট (${rate.retryAfterSec} সেকেন্ড)`,
+        dedupeKey: 'login_rate_limit'
+      });
+      setErrorMsg(
+        isBn
+          ? `অতিরিক্ত দ্রুত চেষ্টা করা হচ্ছে। ${rate.retryAfterSec} সেকেন্ড পর চেষ্টা করুন।`
+          : `Too many requests. Try again in ${rate.retryAfterSec}s.`
+      );
+      return;
+    }
 
     if (!cleanId || cleanPin.length < 4) {
       setErrorMsg(isBn ? 'সঠিক মোবাইল নাম্বার ও কমপক্ষে ৪ ডিজিটের পিন দিন' : 'Enter valid phone and at least 4-digit PIN');
@@ -287,6 +402,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           accountType: 'general',
           profitPreference: false
         };
+        clearFailedAuthAttempts(rawId);
         await maybeEnrollFingerprint(adminSession);
         setIsLoading(false);
         sounds.playSuccess();
@@ -464,6 +580,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           if (resolvedAvatar) {
             safeStorage.setItem('protyasha_last_avatar', resolvedAvatar);
           }
+          clearFailedAuthAttempts(userData.phone || rawId);
           await maybeEnrollFingerprint(userSession);
           setIsLoading(false);
           sounds.playSuccess();
@@ -574,6 +691,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           if (matchedStaff.avatarUrl) {
             safeStorage.setItem('protyasha_last_avatar', matchedStaff.avatarUrl);
           }
+          clearFailedAuthAttempts(staffPhone);
           await maybeEnrollFingerprint(staffUserSession);
           setIsLoading(false);
           sounds.playSuccess();
@@ -581,19 +699,35 @@ export const LoginView: React.FC<LoginViewProps> = ({
           return;
         }
 
+        const failLock = await recordFailedAuthAttempt(rawId, 'Staff Login');
+        if (failLock.locked) setLockoutSec(failLock.remainingSec);
         setIsLoading(false);
         sounds.playTap();
-        setErrorMsg(isBn ? 'ভুল পিন নম্বর! পুনরায় চেষ্টা করুন।' : 'Invalid PIN! Please try again.');
+        setErrorMsg(
+          failLock.locked
+            ? isBn
+              ? `একাধিকবার ভুল পিন! ${failLock.remainingSec} সেকেন্ডের জন্য লগইন লক করা হয়েছে।`
+              : `Too many wrong PINs! Locked for ${failLock.remainingSec}s.`
+            : isBn
+            ? 'ভুল পিন নম্বর! পুনরায় চেষ্টা করুন।'
+            : 'Invalid PIN! Please try again.'
+        );
         return;
       }
 
-      if (userData) {
-        setIsLoading(false);
-        sounds.playTap();
+      const failLock = await recordFailedAuthAttempt(rawId, userData ? 'Wrong PIN' : 'Unknown ID');
+      if (failLock.locked) setLockoutSec(failLock.remainingSec);
+      setIsLoading(false);
+      sounds.playTap();
+      if (failLock.locked) {
+        setErrorMsg(
+          isBn
+            ? `একাধিকবার ভুল চেষ্টা! নিরাপত্তার জন্য ${failLock.remainingSec} সেকেন্ড লক করা হয়েছে।`
+            : `Too many failed attempts! Locked for ${failLock.remainingSec}s.`
+        );
+      } else if (userData) {
         setErrorMsg(isBn ? 'ভুল পিন নম্বর! পুনরায় চেষ্টা করুন।' : 'Invalid PIN! Please try again.');
       } else {
-        setIsLoading(false);
-        sounds.playTap();
         setErrorMsg(isBn ? 'এই মোবাইল নাম্বারে কোনো অ্যাকাউন্ট পাওয়া যায়নি।' : 'No account found with this phone number.');
       }
     } catch (err) {
@@ -681,7 +815,41 @@ export const LoginView: React.FC<LoginViewProps> = ({
   // Handle Register
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!regName.trim()) {
+    if (honeypotTrap.trim() !== '') {
+      await recordSecurityThreat({
+        threatType: 'honeypot_triggered',
+        severity: 'critical',
+        titleBn: 'রেজিস্ট্রেশন ফর্ম বট ফাঁদে আটক হয়েছে',
+        titleEn: 'Registration Honeypot Bot Trap Triggered',
+        details: 'অদৃশ্য হানিপট ফিল্ড পূরণ করায় অটোমেটেড বট রেজিস্ট্রেশন প্রতিরোধ করা হয়েছে।',
+        target: 'register',
+        blocked: true,
+        actionTaken: 'রেজিস্ট্রেশন ব্লক',
+        dedupeKey: 'reg_honeypot'
+      });
+      setErrorMsg(isBn ? 'নিরাপত্তা যাচাই ব্যর্থ হয়েছে।' : 'Security check failed.');
+      return;
+    }
+
+    const regInj = detectAttackPayload(`${regName} ${regPhone}`);
+    if (regInj.detected && regInj.threatType) {
+      await recordSecurityThreat({
+        threatType: regInj.threatType,
+        severity: 'critical',
+        titleBn: 'রেজিস্ট্রেশনে ক্ষতিকর কোড ইনজেকশন ব্লক হয়েছে',
+        titleEn: 'Malicious Injection in Registration Blocked',
+        details: `নাম বা ফোনে সন্দেহজনক পেলোড (${regInj.matchedPattern}) শনাক্ত হয়েছে।`,
+        target: 'register',
+        blocked: true,
+        actionTaken: 'ইনজেকশন ব্লক ও লগ সংরক্ষিত',
+        dedupeKey: `reg_inj_${regInj.threatType}`
+      });
+      setErrorMsg(isBn ? 'অবৈধ অক্ষর/কোড শনাক্ত হওয়ায় অনুরোধ ব্লক করা হয়েছে।' : 'Invalid characters detected.');
+      return;
+    }
+
+    const cleanRegName = sanitizeSafeInput(regName, 120);
+    if (!cleanRegName) {
       setErrorMsg(isBn ? 'অনুগ্রহ করে আপনার নাম লিখুন' : 'Please enter your name');
       return;
     }
@@ -808,10 +976,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md overflow-y-auto overflow-x-hidden select-none flex flex-col md:items-center md:justify-center p-0 md:p-6">
-      <div className="w-full md:max-w-4xl lg:max-w-5xl bg-gradient-to-br from-[#FCEAE5] via-[#FFF8F5] to-[#FDE6E0] dark:from-slate-950 dark:via-slate-900 dark:to-stone-950 md:rounded-3xl shadow-2xl flex flex-col md:flex-row md:overflow-hidden min-h-[100dvh] md:min-h-[600px] md:my-auto border-0 md:border border-slate-200/60 dark:border-slate-800">
+      <div className="w-full md:max-w-4xl lg:max-w-5xl bg-gradient-to-br from-white via-slate-50 to-slate-100 dark:from-black dark:via-slate-950 dark:to-slate-900 md:rounded-3xl shadow-2xl flex flex-col md:flex-row md:overflow-hidden min-h-[100dvh] md:min-h-[600px] md:my-auto border-0 md:border border-slate-200/70 dark:border-slate-800">
         
         {/* Left Hero Sidebar on PC/Desktop monitors */}
-        <div className="hidden md:flex md:w-5/12 bg-gradient-to-br from-[#D32F2F] via-[#E52E2E] to-[#B71C1C] p-8 text-white flex-col justify-between relative overflow-hidden shrink-0">
+        <div
+          style={{
+            background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))'
+          }}
+          className="hidden md:flex md:w-5/12 p-8 text-white flex-col justify-between relative overflow-hidden shrink-0"
+        >
           <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none" />
           <div className="relative z-10">
             <div className="flex items-center gap-2 mb-6">
@@ -890,7 +1063,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
         <div>
         {/* Brand Lockup */}
         <div className={`flex items-center gap-3 ${authMode === 'register' ? 'mb-2.5' : 'mb-3.5'}`}>
-          <div className={`${authMode === 'register' ? 'w-11 h-11' : 'w-13 h-13'} rounded-full bg-gradient-to-tr from-[#D32F2F] via-[#E52E2E] to-[#FF9800] p-1 shadow-lg shadow-rose-500/30 flex items-center justify-center overflow-hidden shrink-0 transition-all`}>
+          <div
+            style={{
+              background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))'
+            }}
+            className={`${authMode === 'register' ? 'w-11 h-11' : 'w-13 h-13'} rounded-full p-1 shadow-lg flex items-center justify-center overflow-hidden shrink-0 transition-all`}
+          >
             {displayAvatar ? (
               <img src={displayAvatar} alt="Logo" className="w-full h-full object-cover rounded-full" />
             ) : (
@@ -986,7 +1164,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         {/* MODE 1: LOGIN FORM */}
         {authMode === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="space-y-3">
+          <form onSubmit={handleLoginSubmit} className="space-y-3 relative">
+            {/* Hidden Honeypot Trap against automated bots */}
+            <input
+              type="text"
+              name="company_website_verify"
+              value={honeypotTrap}
+              onChange={(e) => setHoneypotTrap(e.target.value)}
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              className="absolute -left-[9999px] w-px h-px opacity-0 pointer-events-none"
+            />
             {/* Phone / ID */}
             <div>
               <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1061,19 +1250,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <div className="flex items-stretch gap-2.5 mt-3">
               <button
                 type="submit"
-                disabled={isLoading || isBiometricBusy}
-                className="flex-1 h-12 rounded-2xl font-bold text-sm flex items-center justify-center transition-all bg-gradient-to-r from-[#D32F2F] to-[#E52E2E] text-white shadow-md shadow-rose-600/30 hover:opacity-95 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                disabled={isLoading || isBiometricBusy || lockoutSec > 0}
+                style={{
+                  background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))',
+                  color: 'var(--brand-on-primary, #ffffff)'
+                }}
+                className="flex-1 h-12 rounded-2xl font-bold text-sm flex items-center justify-center transition-all shadow-md hover:opacity-95 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
               >
-                {isLoading ? (isBn ? 'যাচাই করা হচ্ছে...' : 'Verifying...') : (isBn ? 'লগইন করুন' : 'Log In')}
+                {lockoutSec > 0
+                  ? (isBn ? `লক (${lockoutSec} সে.)` : `Locked (${lockoutSec}s)`)
+                  : isLoading
+                  ? (isBn ? 'যাচাই করা হচ্ছে...' : 'Verifying...')
+                  : (isBn ? 'লগইন করুন' : 'Log In')}
               </button>
 
               <button
                 type="button"
-                disabled={isLoading || isBiometricBusy}
+                disabled={isLoading || isBiometricBusy || lockoutSec > 0}
                 onClick={handleFingerprintLogin}
                 aria-label={isBn ? 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন' : 'Login with Fingerprint'}
                 title={isBn ? 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন' : 'Login with Fingerprint'}
-                className="w-12 h-12 shrink-0 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white shadow-md shadow-rose-600/30 flex items-center justify-center active:scale-95 transition-all disabled:opacity-60 cursor-pointer"
+                className="w-12 h-12 shrink-0 rounded-2xl bg-[#E52E2E] text-white shadow-md flex items-center justify-center active:scale-95 transition-all disabled:opacity-60 cursor-pointer"
               >
                 <Fingerprint className={`w-6 h-6 ${isBiometricBusy ? 'animate-pulse' : ''}`} />
               </button>

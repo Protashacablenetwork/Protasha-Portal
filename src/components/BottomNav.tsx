@@ -20,7 +20,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const isBn = lang === 'bn';
 
   const navBarRef = useRef<HTMLElement | null>(null);
-  const indicatorRef = useRef<HTMLDivElement | null>(null);
+  const shapeRef = useRef<SVGSVGElement | null>(null);
+  const pathRef = useRef<SVGPathElement | null>(null);
   const itemRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
     home: null,
     transactions: null,
@@ -32,34 +33,62 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const pressTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const lastScrollYRef = useRef(typeof window !== 'undefined' ? window.scrollY : 0);
+  const scrollTimerRef = useRef<number | null>(null);
 
   const [isNavHidden, setIsNavHidden] = useState(false);
   const [showLongPressMenu, setShowLongPressMenu] = useState(false);
-  const [popAnimState, setPopAnimState] = useState<{ tab: TabId; tick: number }>({
-    tab: activeTab,
-    tick: 0
-  });
 
-  const updateIndicatorPosition = useCallback(() => {
-    const navBar = navBarRef.current;
-    const indicator = indicatorRef.current;
+  const updateCurve = useCallback(() => {
+    const nav = navBarRef.current;
+    const shape = shapeRef.current;
+    const path = pathRef.current;
     const activeEl = itemRefs.current[activeTab];
-    if (!navBar || !indicator || !activeEl) return;
+    if (!nav || !shape || !path || !activeEl) return;
 
-    const containerRect = navBar.getBoundingClientRect();
-    const elementRect = activeEl.getBoundingClientRect();
-    const elementCenter = elementRect.left - containerRect.left + elementRect.width / 2;
-    const indicatorWidth = indicator.offsetWidth || 20;
-    const leftPosition = elementCenter - indicatorWidth / 2;
-    indicator.style.transform = `translateX(${leftPosition}px)`;
+    const width = nav.clientWidth;
+    const height = nav.clientHeight;
+    if (!width || !height) return;
+
+    // Resolve center relative to <nav> even if wrapped inside .pcn-nav-item-wrap
+    const anchorEl =
+      activeEl.offsetParent === nav
+        ? activeEl
+        : (activeEl.parentElement && activeEl.parentElement.offsetParent === nav
+            ? activeEl.parentElement
+            : activeEl);
+    const center = anchorEl.offsetLeft + anchorEl.offsetWidth / 2;
+
+    const curveWidth = Math.min(92, width * 0.23);
+    const depth = Math.min(48, height * 0.72);
+
+    const x1 = center - curveWidth;
+    const x2 = center + curveWidth;
+
+    const d = `
+      M 0 0
+      L ${x1} 0
+      C ${center - curveWidth * 0.55} 0,
+        ${center - curveWidth * 0.55} ${depth},
+        ${center} ${depth}
+      C ${center + curveWidth * 0.55} ${depth},
+        ${center + curveWidth * 0.55} 0,
+        ${x2} 0
+      L ${width} 0
+      L ${width} ${height}
+      L 0 ${height}
+      Z
+    `;
+
+    shape.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    path.setAttribute('d', d);
   }, [activeTab]);
 
   useLayoutEffect(() => {
-    updateIndicatorPosition();
-  }, [updateIndicatorPosition, lang]);
+    updateCurve();
+  }, [updateCurve, lang]);
 
   useEffect(() => {
-    const handleResize = () => updateIndicatorPosition();
+    const handleResize = () => updateCurve();
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', handleResize);
     window.addEventListener('load', handleResize);
@@ -68,7 +97,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && navBarRef.current) {
       resizeObserver = new ResizeObserver(() => {
-        updateIndicatorPosition();
+        updateCurve();
       });
       resizeObserver.observe(navBarRef.current);
       Object.values(itemRefs.current).forEach((el) => {
@@ -83,28 +112,40 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       window.cancelAnimationFrame(rafId);
       if (resizeObserver) resizeObserver.disconnect();
     };
-  }, [updateIndicatorPosition]);
+  }, [updateCurve]);
 
   // Show nav immediately when switching tabs
   useEffect(() => {
     setIsNavHidden(false);
   }, [activeTab]);
 
-  // Scroll hide/show effect
+  // Scroll hide/show effect (hides while scrolling down, reveals on scroll up or pause)
   useEffect(() => {
     const handleScroll = () => {
       const currentScrollY = window.scrollY;
-      if (lastScrollYRef.current < currentScrollY && currentScrollY > 50) {
+      if (currentScrollY > lastScrollYRef.current && currentScrollY > 50) {
         setIsNavHidden(true);
         setShowLongPressMenu(false);
       } else {
         setIsNavHidden(false);
       }
       lastScrollYRef.current = currentScrollY;
+
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = window.setTimeout(() => {
+        setIsNavHidden(false);
+      }, 900);
     };
 
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
   }, []);
 
   const closePopupMenu = useCallback(() => {
@@ -155,7 +196,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       }
     } catch {}
 
-    setPopAnimState((prev) => ({ tab, tick: prev.tick + 1 }));
     closePopupMenu();
     onTabChange(tab);
   };
@@ -201,10 +241,19 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       aria-label={isBn ? 'মূল নেভিগেশন' : 'Main Navigation'}
       className={`pcn-bottom-nav print:hidden ${isNavHidden ? 'hide-nav' : ''}`}
     >
-      {/* Sliding Red Indicator */}
-      <div ref={indicatorRef} id="navIndicator" className="pcn-nav-indicator" aria-hidden="true" />
+      {/* Dynamic SVG Curved Background */}
+      <svg
+        ref={shapeRef}
+        id="navShape"
+        className="pcn-nav-shape"
+        xmlns="http://www.w3.org/2000/svg"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path ref={pathRef} id="navPath" />
+      </svg>
 
-      {/* 1. Home */}
+      {/* 1. Home (হোম) */}
       <button
         ref={(el) => { itemRefs.current.home = el; }}
         type="button"
@@ -212,18 +261,15 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         onClick={() => triggerTabClick('home')}
         className={`pcn-nav-item ${activeTab === 'home' ? 'active' : ''}`}
       >
-        <svg
-          key={popAnimState.tab === 'home' ? `home-${popAnimState.tick}` : 'home'}
-          viewBox="0 -960 960 960"
-          aria-hidden="true"
-          className={`pcn-nav-svg ${popAnimState.tab === 'home' && popAnimState.tick > 0 ? 'pcn-animate-icon' : ''}`}
-        >
-          <path d="M160-120v-480l320-240 320 240v480H560v-280H400v280H160Z" />
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 10.5L12 3l9 7.5" />
+          <path d="M5 9.5V20h14V9.5" />
+          <path d="M9 20v-6h6v6" />
         </svg>
         <span className="pcn-nav-text">{isBn ? 'হোম' : 'Home'}</span>
       </button>
 
-      {/* 2. Transactions (৳) with Long Press Income / Expense Quick Entry */}
+      {/* 2. Transactions (লেনদেন) with Long Press Income / Expense Quick Entry */}
       <div className="pcn-nav-item-wrap">
         <button
           ref={(el) => { itemRefs.current.transactions = el; }}
@@ -240,12 +286,20 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           onClick={() => triggerTabClick('transactions')}
           className={`pcn-nav-item ${activeTab === 'transactions' ? 'active' : ''}`}
         >
-          <span
-            key={popAnimState.tab === 'transactions' ? `trx-${popAnimState.tick}` : 'trx'}
-            className={`pcn-taka-icon ${popAnimState.tab === 'transactions' && popAnimState.tick > 0 ? 'pcn-animate-icon' : ''}`}
-          >
-            ৳
-          </span>
+          <svg className="pcn-taka-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <text
+              x="12"
+              y="18.5"
+              textAnchor="middle"
+              fontSize="20"
+              fontWeight="bold"
+              fontFamily="Arial, sans-serif"
+              fill="currentColor"
+              stroke="none"
+            >
+              ৳
+            </text>
+          </svg>
           <span className="pcn-nav-text">{isBn ? 'লেনদেন' : 'History'}</span>
         </button>
 
@@ -278,7 +332,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         </div>
       </div>
 
-      {/* 3. Ledger (হিসাব খাতা) */}
+      {/* 3. Account Book (হিসাব খাতা) */}
       <button
         ref={(el) => { itemRefs.current.ledger = el; }}
         type="button"
@@ -286,13 +340,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         onClick={() => triggerTabClick('ledger')}
         className={`pcn-nav-item ${activeTab === 'ledger' ? 'active' : ''}`}
       >
-        <svg
-          key={popAnimState.tab === 'ledger' ? `ledger-${popAnimState.tick}` : 'ledger'}
-          viewBox="0 -960 960 960"
-          aria-hidden="true"
-          className={`pcn-nav-svg ${popAnimState.tab === 'ledger' && popAnimState.tick > 0 ? 'pcn-animate-icon' : ''}`}
-        >
-          <path d="M480-160q-48-38-104-59t-116-21q-42 0-82.5 11T100-198q-21 11-40.5-1T40-234v-482q0-11 5.5-21T62-752q46-24 96-36t102-12q58 0 113.5 15T480-740v484q51-32 107-48t113-16q36 0 70.5 6t69.5 18v-480q15 5 29.5 10.5T898-752q11 5 16.5 15t5.5 21v482q0 23-19.5 35t-40.5 1q-37-20-77.5-31T700-240q-60 0-116 21t-104 59Zm80-200v-380l200-200v400L560-360Z" />
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 5.5c3-1.5 6-.8 9 1.2v14c-3-2-6-2.7-9-1.2z" />
+          <path d="M21 5.5c-3-1.5-6-.8-9 1.2v14c3-2 6-2.7 9-1.2z" />
+          <path d="M12 7v14" />
+          <path d="M6 9l3 1" />
+          <path d="M18 9l-3 1" />
         </svg>
         <span className="pcn-nav-text">{isBn ? 'হিসাব খাতা' : 'Ledger'}</span>
       </button>
@@ -305,17 +358,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         onClick={() => triggerTabClick('profile')}
         className={`pcn-nav-item ${activeTab === 'profile' ? 'active' : ''}`}
       >
-        <svg
-          key={popAnimState.tab === 'profile' ? `profile-${popAnimState.tick}` : 'profile'}
-          viewBox="0 -960 960 960"
-          aria-hidden="true"
-          className={`pcn-nav-svg ${popAnimState.tab === 'profile' && popAnimState.tick > 0 ? 'pcn-animate-icon' : ''}`}
-        >
-          <path d="M120-240v-80h720v80H120Zm0-200v-80h720v80H120Zm0-200v-80h720v80H120Z" />
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 6h18" />
+          <path d="M3 12h18" />
+          <path d="M3 18h18" />
         </svg>
         <span className="pcn-nav-text">{isBn ? 'মেনু' : 'Menu'}</span>
       </button>
     </nav>
   );
 };
-

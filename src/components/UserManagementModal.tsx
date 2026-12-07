@@ -18,13 +18,16 @@ import {
   ShieldAlert,
   Loader2,
   MonitorSmartphone,
-  LogOut as LogOutIcon
+  LogOut as LogOutIcon,
+  Wifi,
+  Activity
 } from 'lucide-react';
 import { db, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../utils/firebase';
 import { collection, getDocs, onSnapshot, doc, query, where } from 'firebase/firestore';
 import {
   Language,
   AppUser,
+  AppPresenceRecord,
   StaffAccount,
   UserRole,
   UserSession,
@@ -46,6 +49,11 @@ import {
   DeviceSessionRecord
 } from '../utils/deviceSession';
 import {
+  isPresenceLive,
+  matchPresenceForUser
+} from '../utils/presenceAndIpLog';
+import { formatTransactionDate, toBengaliNumber } from '../utils/formatters';
+import {
   deduplicateStaffAccounts,
   readCachedStaffAccounts,
   readCachedStaffLinks,
@@ -65,6 +73,7 @@ interface UserManagementModalProps {
   currentUser?: UserSession | null;
   staffAccounts?: StaffAccount[];
   staffLinks?: Record<string, string>;
+  presenceRecords?: AppPresenceRecord[];
   onClose: () => void;
   onUserUpdated?: (user: AppUser) => void;
   onSubViewChange?: (isSubView: boolean) => void;
@@ -76,6 +85,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   currentUser,
   staffAccounts: propStaffAccounts,
   staffLinks: propStaffLinks,
+  presenceRecords = [],
   onClose,
   onUserUpdated,
   onSubViewChange
@@ -92,7 +102,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   const [users, setUsers] = useState<AppUser[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'sub-admin' | 'staff' | 'user' | 'admin'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'online' | 'sub-admin' | 'staff' | 'user' | 'admin'>('all');
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
@@ -100,6 +110,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [activeSessions, setActiveSessions] = useState<Record<string, DeviceSessionRecord>>({});
   const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Editing User State
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
@@ -210,7 +221,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       });
     } catch {}
 
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 10_000);
+
     return () => {
+      window.clearInterval(ticker);
       if (unsub) unsub();
       if (unsubSessions) unsubSessions();
     };
@@ -218,11 +232,28 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   if (!isOpen) return null;
 
+  const liveAll = presenceRecords.filter((r) => isPresenceLive(r, nowMs));
+  const liveRegisteredCount = liveAll.filter((r) => r.isRegistered || r.userType === 'registered').length;
+  const liveUnregisteredCount = liveAll.filter((r) => !r.isRegistered && r.userType !== 'registered').length;
+
+  const isUserCurrentlyOnline = (u: AppUser): boolean => {
+    const matched = matchPresenceForUser(u, presenceRecords, nowMs);
+    if (matched && isPresenceLive(matched, nowMs)) return true;
+    const sk = getSessionAccountKey({ id: u.id, phone: u.phone, role: u.role });
+    const sess = activeSessions[sk];
+    return Boolean(sess && nowMs - Number(sess.lastActiveAt || 0) <= 95_000);
+  };
+
   // Filtered users
   const filteredUsers = users.filter(u => {
     const matchesSearch = u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       u.phone.includes(searchQuery);
-    const matchesRole = roleFilter === 'all' || u.role === roleFilter;
+    const matchesRole =
+      roleFilter === 'all'
+        ? true
+        : roleFilter === 'online'
+        ? isUserCurrentlyOnline(u)
+        : u.role === roleFilter;
     return matchesSearch && matchesRole;
   });
 
@@ -1028,6 +1059,45 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
           ) : (
             /* ================= USERS LIST ================= */
             <div className="space-y-3">
+              {/* Real-Time Live User Presence Strip */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold opacity-90">
+                      {isBn ? 'মোট সক্রিয়' : 'Total Live'}
+                    </span>
+                    <Activity className="w-3.5 h-3.5 opacity-90" />
+                  </div>
+                  <p className="text-base font-black mt-0.5 tabular-nums">
+                    {isBn ? `${toBengaliNumber(liveAll.length)} জন` : liveAll.length}
+                  </p>
+                </div>
+
+                <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/50">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                      {isBn ? 'নিবন্ধিত অনলাইন' : 'Reg. Online'}
+                    </span>
+                    <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <p className="text-base font-black text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                    {isBn ? `${toBengaliNumber(liveRegisteredCount)} জন` : liveRegisteredCount}
+                  </p>
+                </div>
+
+                <div className="p-2.5 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-900/50">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300">
+                      {isBn ? 'অনিবন্ধিত / ভিজিটর' : 'Unregistered'}
+                    </span>
+                    <Users className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                  </div>
+                  <p className="text-base font-black text-purple-700 dark:text-purple-300 mt-0.5 tabular-nums">
+                    {isBn ? `${toBengaliNumber(liveUnregisteredCount)} জন` : liveUnregisteredCount}
+                  </p>
+                </div>
+              </div>
+
               {/* Search Bar */}
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1040,10 +1110,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 />
               </div>
 
-              {/* Role Filter Tabs */}
-              <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+              {/* Role & Online Filter Tabs */}
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
                 {[
                   { id: 'all', bn: 'সব', en: 'All' },
+                  { id: 'online', bn: `অনলাইন (${toBengaliNumber(users.filter(isUserCurrentlyOnline).length)})`, en: `Online (${users.filter(isUserCurrentlyOnline).length})` },
                   { id: 'sub-admin', bn: 'সাব-অ্যাডমিন', en: 'Sub-Admin' },
                   { id: 'staff', bn: 'স্টাফ', en: 'Staff' },
                   { id: 'user', bn: 'ইউজার', en: 'User' },
@@ -1058,7 +1129,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     }}
                     className={`py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer truncate px-1 ${
                       roleFilter === tab.id
-                        ? 'bg-[#E52E2E] text-white shadow-xs'
+                        ? tab.id === 'online'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-[#E52E2E] text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700'
                     }`}
                   >
@@ -1086,29 +1159,54 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     role: u.role
                   });
                   const activeSession = activeSessions[sessionKey];
+                  const matchedPresence = matchPresenceForUser(u, presenceRecords, nowMs);
+                  const isLiveOnline =
+                    (matchedPresence && isPresenceLive(matchedPresence, nowMs)) ||
+                    Boolean(activeSession && nowMs - Number(activeSession.lastActiveAt || 0) <= 95_000);
+                  const lastSeenMs = Number(matchedPresence?.lastActiveAt || activeSession?.lastActiveAt || 0);
+                  const lastSeenText = lastSeenMs
+                    ? (() => {
+                        const d = new Date(lastSeenMs);
+                        const tStr = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+                        const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                        return formatTransactionDate(dStr, tStr, lang);
+                      })()
+                    : '';
 
                   return (
                     <div
                       key={u.id}
-                      className="p-3 rounded-2xl bg-white dark:bg-slate-850 border border-slate-200/90 dark:border-slate-800 shadow-2xs hover:shadow-xs transition-all flex items-center justify-between gap-3 group"
+                      className={`p-3 rounded-2xl bg-white dark:bg-slate-850 border shadow-2xs hover:shadow-xs transition-all flex items-center justify-between gap-3 group ${
+                        isLiveOnline
+                          ? 'border-emerald-300/90 dark:border-emerald-800/70'
+                          : 'border-slate-200/90 dark:border-slate-800'
+                      }`}
                     >
                       {/* Left: Avatar & Info */}
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
-                          {u.avatarUrl ? (
-                            <img
-                              src={u.avatarUrl}
-                              alt={u.name}
-                              className="w-full h-full object-cover"
-                              onError={(e) => {
-                                (e.target as HTMLElement).style.display = 'none';
-                              }}
-                            />
-                          ) : (
-                            <div className="w-full h-full bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center text-white font-bold text-sm">
-                              {u.name.charAt(0) || 'U'}
-                            </div>
-                          )}
+                        <div className="relative shrink-0">
+                          <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden">
+                            {u.avatarUrl ? (
+                              <img
+                                src={u.avatarUrl}
+                                alt={u.name}
+                                className="w-full h-full object-cover"
+                                onError={(e) => {
+                                  (e.target as HTMLElement).style.display = 'none';
+                                }}
+                              />
+                            ) : (
+                              <div className="w-full h-full bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center text-white font-bold text-sm">
+                                {u.name.charAt(0) || 'U'}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
+                              isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                            title={isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}
+                          />
                         </div>
 
                         <div className="min-w-0">
@@ -1133,6 +1231,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                                 ? (isBn ? 'স্টাফ' : 'Staff')
                                 : (isBn ? 'ইউজার' : 'User')}
                             </span>
+                            <span className={`inline-flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.2 rounded-full ${
+                              isLiveOnline
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                              <span>{isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}</span>
+                            </span>
                             {isSuspended && (
                               <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-100 text-red-700">
                                 {isBn ? 'স্থগিত' : 'Suspended'}
@@ -1151,12 +1257,23 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                             </span>
                           </div>
 
-                          {activeSession && (
-                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            {isLiveOnline ? (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-900/50">
                                 <MonitorSmartphone className="w-3 h-3" />
-                                <span>{isBn ? `লগইন: ${activeSession.deviceLabel}` : `Active: ${activeSession.deviceLabel}`}</span>
+                                <span>
+                                  {matchedPresence?.deviceLabel || activeSession?.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device')}
+                                  {matchedPresence?.currentScreen ? ` • ${matchedPresence.currentScreen}` : ''}
+                                  {matchedPresence?.ip && matchedPresence.ip !== 'unknown' ? ` • IP: ${matchedPresence.ip}` : ''}
+                                </span>
                               </span>
+                            ) : lastSeenText ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                {isBn ? `শেষ দেখা: ${lastSeenText}` : `Last seen: ${lastSeenText}`}
+                              </span>
+                            ) : null}
+
+                            {activeSession && (
                               <button
                                 type="button"
                                 disabled={unlockingUserId === u.id}
@@ -1167,8 +1284,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                                 <LogOutIcon className="w-2.5 h-2.5" />
                                 <span>{unlockingUserId === u.id ? (isBn ? 'আনলক হচ্ছে...' : 'Unlocking...') : (isBn ? 'ডিভাইস আনলক' : 'Unlock Device')}</span>
                               </button>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
                       </div>
 

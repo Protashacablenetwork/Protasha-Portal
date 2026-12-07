@@ -456,3 +456,138 @@ export interface RecycleBinItem {
   recordedBy?: string;
   payload: Record<string, any>;
 }
+
+export type IpAccessUserType = 'registered' | 'visitor' | 'unregistered';
+
+export interface IpAccessLog {
+  id: string;
+  ip: string;
+  userType: IpAccessUserType;
+  role: string;
+  userId?: string;
+  userName: string;
+  userPhone?: string;
+  deviceId: string;
+  deviceLabel: string;
+  location?: string;
+  isp?: string;
+  currentScreen?: string;
+  eventType: 'app_open' | 'login' | 'visitor_enter';
+  sessionKey?: string;
+  createdAt: string;
+  updatedAt: string;
+  timestamp: number;
+}
+
+export interface AppPresenceRecord {
+  id: string;
+  deviceId: string;
+  deviceLabel: string;
+  ip: string;
+  location?: string;
+  isRegistered: boolean;
+  userType: IpAccessUserType;
+  role: string;
+  userId?: string;
+  userName: string;
+  userPhone?: string;
+  currentScreen?: string;
+  isOnline: boolean;
+  startedAt: number;
+  lastActiveAt: number;
+  updatedAt: string;
+}
+
+export type SecurityThreatSeverity = 'critical' | 'high' | 'medium';
+
+export type SecurityThreatType =
+  | 'bot_detected'
+  | 'honeypot_triggered'
+  | 'brute_force_pin'
+  | 'xss_injection'
+  | 'sqli_nosql_injection'
+  | 'path_traversal_probe'
+  | 'rate_limit_flood'
+  | 'automated_scanner'
+  | 'blocked_ip_access';
+
+export interface SecurityThreatLog {
+  id: string;
+  threatType: SecurityThreatType;
+  severity: SecurityThreatSeverity;
+  titleBn: string;
+  titleEn: string;
+  details: string;
+  ip: string;
+  deviceId: string;
+  deviceLabel: string;
+  userAgent?: string;
+  target?: string;
+  blocked: boolean;
+  actionTaken: string;
+  userName?: string;
+  userPhone?: string;
+  source: 'client' | 'server';
+  createdAt: string;
+  timestamp: number;
+}
+
+export interface SecurityBlocklistConfig {
+  id: string;
+  blockedIps: string[];
+  blockedDeviceIds: string[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export type SystemLockTemplateId =
+  | 'emergency_govt'
+  | 'cyber_shield'
+  | 'software_update'
+  | 'minimal_luxury'
+  | 'amber_warning'
+  | 'emerald_safe'
+  | 'crimson_alert';
+
+export interface SystemLockConfig {
+  isLocked: boolean;
+  templateId: SystemLockTemplateId;
+  badgeText: string;
+  headlinePrefix: string;
+  headlineHighlight: string;
+  headlineSuffix: string;
+  message: string;
+  messageHighlight: string;
+  showBoxes: boolean;
+  leftBoxTitle: string;
+  leftBoxSubtitle: string;
+  rightBoxTitle: string;
+  rightBoxSubtitle: string;
+  footerTitle: string;
+  footerSubtitle: string;
+  supportPhone?: string;
+  estimatedTime?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_SYSTEM_LOCK_CONFIG: SystemLockConfig = {
+  isLocked: false,
+  templateId: 'emergency_govt',
+  badgeText: 'জরুরি বিজ্ঞপ্তি',
+  headlinePrefix: 'সিস্টেম সাময়িকভাবে',
+  headlineHighlight: 'বন্ধ',
+  headlineSuffix: 'রয়েছে',
+  message: 'নতুন সফটওয়্যার আপডেট এবং সিস্টেমের গতি ও নিরাপত্তা বৃদ্ধির জন্য {highlight} চলমান রয়েছে।',
+  messageHighlight: 'সিস্টেম রক্ষণাবেক্ষণ কাজ',
+  showBoxes: true,
+  leftBoxTitle: 'সফটওয়্যার আপডেট',
+  leftBoxSubtitle: 'নতুন ফিচার ও সিকিউরিটি আপগ্রেড',
+  rightBoxTitle: 'প্রত্যাশা টিম',
+  rightBoxSubtitle: 'বিষয়টি নিয়ে কাজ করছে',
+  footerTitle: 'কাজ সম্পন্ন না হওয়া পর্যন্ত পুরো অ্যাপ সাময়িকভাবে বন্ধ থাকবে',
+  footerSubtitle: 'সমাধান হলে আপনাদের জানানো হবে। অনুগ্রহ করে ধৈর্য ধরুন।',
+  supportPhone: '01777877207',
+  estimatedTime: 'শীঘ্রই চালু হবে',
+  updatedAt: ''
+};

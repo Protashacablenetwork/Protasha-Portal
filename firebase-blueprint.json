@@ -375,6 +375,94 @@
         "payload": { "type": "object", "description": "Snapshot of the deleted record for restoration" }
       },
       "required": ["id", "entityType", "originalId", "title", "deletedAt", "payload"]
+    },
+    "IpAccessLog": {
+      "title": "IpAccessLog",
+      "description": "Automatic IP and device access log recorded when any user or unregistered visitor opens the app",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ip": { "type": "string", "maxLength": 64 },
+        "userType": { "type": "string", "enum": ["registered", "visitor", "unregistered"] },
+        "role": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 150 },
+        "userPhone": { "type": "string", "maxLength": 32 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 150 },
+        "location": { "type": "string", "maxLength": 150 },
+        "isp": { "type": "string", "maxLength": 150 },
+        "currentScreen": { "type": "string", "maxLength": 120 },
+        "eventType": { "type": "string", "enum": ["app_open", "login", "visitor_enter"] },
+        "sessionKey": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["id", "ip", "userType", "role", "userName", "deviceId", "deviceLabel", "eventType", "createdAt", "updatedAt", "timestamp"]
+    },
+    "AppPresence": {
+      "title": "AppPresence",
+      "description": "Real-time presence heartbeat document per active device across registered and unregistered users",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 150 },
+        "ip": { "type": "string", "maxLength": 64 },
+        "location": { "type": "string", "maxLength": 150 },
+        "isRegistered": { "type": "boolean" },
+        "userType": { "type": "string", "enum": ["registered", "visitor", "unregistered"] },
+        "role": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 150 },
+        "userPhone": { "type": "string", "maxLength": 32 },
+        "currentScreen": { "type": "string", "maxLength": 120 },
+        "isOnline": { "type": "boolean" },
+        "startedAt": { "type": "number" },
+        "lastActiveAt": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "deviceId", "deviceLabel", "ip", "isRegistered", "userType", "role", "userName", "isOnline", "startedAt", "lastActiveAt", "updatedAt"]
+    },
+    "SecurityThreatLog": {
+      "title": "SecurityThreatLog",
+      "description": "Automatic cyber attack and bot defense incident log visible to admins",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threatType": {
+          "type": "string",
+          "enum": [
+            "bot_detected",
+            "honeypot_triggered",
+            "brute_force_pin",
+            "xss_injection",
+            "sqli_nosql_injection",
+            "path_traversal_probe",
+            "rate_limit_flood",
+            "automated_scanner",
+            "blocked_ip_access"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["critical", "high", "medium"] },
+        "titleBn": { "type": "string", "maxLength": 200 },
+        "titleEn": { "type": "string", "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 600 },
+        "ip": { "type": "string", "maxLength": 64 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 150 },
+        "userAgent": { "type": "string", "maxLength": 250 },
+        "target": { "type": "string", "maxLength": 160 },
+        "blocked": { "type": "boolean" },
+        "actionTaken": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 150 },
+        "userPhone": { "type": "string", "maxLength": 32 },
+        "source": { "type": "string", "enum": ["client", "server"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["id", "threatType", "severity", "titleBn", "titleEn", "details", "ip", "deviceId", "deviceLabel", "blocked", "actionTaken", "source", "createdAt", "timestamp"]
     }
   },
   "firestore": {
@@ -397,6 +485,9 @@
     "/popup_notices/{noticeId}": { "schema": "PopupNotice", "description": "Admin-published popup notices requiring user acknowledgement" },
     "/popup_notices/{noticeId}/acknowledgements/{ackId}": { "schema": "PopupNoticeAcknowledgement", "description": "User consent and acknowledgement records per popup notice" },
     "/recycle_bin/{binId}": { "schema": "RecycleBinItem", "description": "Admin panel recycle bin items archived for restoration or permanent deletion" },
+    "/ip_access_logs/{logId}": { "schema": "IpAccessLog", "description": "Automatic IP access logs for app launches and logins across all visitors and members" },
+    "/app_presence/{presenceId}": { "schema": "AppPresence", "description": "Real-time active status and live user presence per device" },
+    "/security_threats/{threatId}": { "schema": "SecurityThreatLog", "description": "Automatic cyber attack and bot intrusion threat logs" },
     "/test/{testId}": { "schema": "SettingsDocument", "description": "Connection test probe" }
   }
 }

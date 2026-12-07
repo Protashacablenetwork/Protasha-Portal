@@ -213,7 +213,7 @@ export const StatsCards: React.FC<StatsCardsProps> = ({
           {totalCount} টি
         </div>
         <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-indigo-100 mt-2 pt-1.5 border-t border-white/20">
-          <span>সর্বমোট রেকর্ড</span>
+          <span>চলতি মাসের এন্ট্রি</span>
           <span className="inline-flex items-center gap-0.5 font-medium">
             খতিয়ান <ChevronRight className="w-3 h-3" />
           </span>

@@ -28,7 +28,13 @@ import {
   PopupNoticeAcknowledgement,
   SubAdminPermissionKey,
   SubAdminPermissions,
-  RecycleBinItem
+  RecycleBinItem,
+  IpAccessLog,
+  AppPresenceRecord,
+  SecurityThreatLog,
+  SecurityBlocklistConfig,
+  SystemLockConfig,
+  DEFAULT_SYSTEM_LOCK_CONFIG
 } from './types';
 import { 
   initialNotifications, 
@@ -40,7 +46,7 @@ import {
 } from './data/initialData';
 import { sounds } from './utils/audio';
 import { savePersistentImage, getPersistentImage, getSyncPersistentImage, deletePersistentImage } from './utils/imageStorage';
-import { ArrowLeft, ExternalLink, Trash2, Zap } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Lock, ShieldAlert, Trash2, Zap } from 'lucide-react';
 
 // Core initial-screen components
 import { Header } from './components/Header';
@@ -51,6 +57,13 @@ import { QuickChannels } from './components/QuickChannels';
 import { BottomNav, TabId } from './components/BottomNav';
 import { clearTrackFromCurrentUrl, extractTrackTicketIdFromLocation } from './components/TicketTrackingHelpers';
 import { showConfirm, showToast } from './utils/uiFeedback';
+import {
+  APPEARANCE_CHANGED_EVENT,
+  initAppearanceSystem,
+  loadAppearanceSettings,
+  resolveEffectiveDark,
+  saveAndApplyAppearance
+} from './utils/appTheme';
 
 const TransactionList = React.lazy(() =>
   import('./components/TransactionList').then((m) => ({ default: m.TransactionList }))
@@ -131,6 +144,9 @@ const StaffManagerModal = React.lazy(() =>
 const ServiceManagerModal = React.lazy(() =>
   import('./components/ServiceManagerModal').then((m) => ({ default: m.ServiceManagerModal }))
 );
+const SystemLockPopup = React.lazy(() =>
+  import('./components/SystemLockPopup').then((m) => ({ default: m.SystemLockPopup }))
+);
 const QuickHisabModal = React.lazy(() =>
   import('./components/QuickHisabModal').then((m) => ({ default: m.QuickHisabModal }))
 );
@@ -152,6 +168,16 @@ const AdminPopupNoticeModal = React.lazy(() =>
 const UserPopupNoticeModal = React.lazy(() =>
   import('./components/UserPopupNoticeModal').then((m) => ({ default: m.UserPopupNoticeModal }))
 );
+const AiAssistantModal = React.lazy(() =>
+  import('./components/AiAssistantModal').then((m) => ({ default: m.AiAssistantModal }))
+);
+const AppGuideModal = React.lazy(() =>
+  import('./components/AppGuideModal').then((m) => ({ default: m.AppGuideModal }))
+);
+const HelpCenterModal = React.lazy(() =>
+  import('./components/HelpCenterModal').then((m) => ({ default: m.HelpCenterModal }))
+);
+import type { AiEntryPayload } from './components/AiAssistantModal';
 const AyByayPortal = React.lazy(() =>
   import('./portals/ayByay/App').then((m) => ({ default: m.AyByayPortal }))
 );
@@ -195,9 +221,18 @@ import {
 import {
   archiveToRecycleBin,
   broadcastRecycleBin,
+  buildRecycleBinId,
+  clearMainTxDeletedAtMap,
   emptyRecycleBinItemsFromCloud,
+  getRecycleBinRetentionInfo,
+  isRecycleBinItemExpired,
+  purgeExpiredRecycleBinEntries,
   readCachedRecycleBin,
+  readMainTxDeletedAtMap,
+  recordMainTxDeletedAt,
+  removeMainTxDeletedAt,
   removeRecycleBinItemFromCloud,
+  resolveMainTxDeletedAt,
   restoreRecycleBinItem,
   sanitizeTransactionForFirestore
 } from './utils/recycleBin';
@@ -268,9 +303,9 @@ export default function App() {
     return (safeStorage.getItem('protyasha_lang') as Language) || 'bn';
   });
 
-  // Theme
+  // Theme (managed by central appTheme engine, mirrored here for legacy child props)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    return (safeStorage.getItem('protyasha_theme') as 'light' | 'dark') || 'light';
+    return resolveEffectiveDark(loadAppearanceSettings().style) ? 'dark' : 'light';
   });
 
   // Active Tab (4 tabs: home, transactions, ledger, profile)
@@ -418,6 +453,19 @@ export default function App() {
   }, [user?.role, isVisitorModeEnabled, lang]);
 
   const [isServiceManagerOpen, setIsServiceManagerOpen] = useState(false);
+  const [systemLock, setSystemLock] = useState<SystemLockConfig>(() => {
+    const saved = safeStorage.getItem('protyasha_system_lock');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_SYSTEM_LOCK_CONFIG, ...parsed };
+        }
+      } catch {}
+    }
+    return DEFAULT_SYSTEM_LOCK_CONFIG;
+  });
+  const [isAdminUnlockLoginOpen, setIsAdminUnlockLoginOpen] = useState(false);
   const [activeServiceNotice, setActiveServiceNotice] = useState<{ name: string; title?: string; message?: string; logoUrl?: string } | null>(null);
   const [serverTotals, setServerTotals] = useState<{ income: number; expense: number; balance: number; totalCount: number } | null>(null);
   const [hasMoreTransactions, setHasMoreTransactions] = useState(false);
@@ -425,8 +473,35 @@ export default function App() {
   // User Management Modal State
   const [isUserManagementOpen, setIsUserManagementOpen] = useState(false);
 
+  // Real-Time IP Access Logs & Active App Presence State (Admin Monitoring)
+  const [ipLogs, setIpLogs] = useState<IpAccessLog[]>([]);
+  const [presenceRecords, setPresenceRecords] = useState<AppPresenceRecord[]>([]);
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+  const presenceControllerRef = useRef<{
+    updateState: (next: { user: UserSession | null; currentScreen: string }) => void;
+    stop: () => void;
+  } | null>(null);
+
+  // Cyber & Bot Defense State (Admin Security Threat Logs & Persistent Blocklist)
+  const [securityThreats, setSecurityThreats] = useState<SecurityThreatLog[]>([]);
+  const [securityBlocklist, setSecurityBlocklist] = useState<SecurityBlocklistConfig>({
+    id: 'security_blocklist',
+    blockedIps: [],
+    blockedDeviceIds: [],
+    updatedAt: ''
+  });
+  const [clientDeviceAndIp, setClientDeviceAndIp] = useState<{ deviceId: string; ip: string }>({
+    deviceId: '',
+    ip: ''
+  });
+
   // Centralized Google Drive Backup Modal State
   const [isDriveBackupOpen, setIsDriveBackupOpen] = useState(false);
+
+  // Help / Support Suite Modals (AI Accounting Assistant, App Guide, Help Center)
+  const [isAiAssistantOpen, setIsAiAssistantOpen] = useState(false);
+  const [isAppGuideOpen, setIsAppGuideOpen] = useState(false);
+  const [isHelpCenterOpen, setIsHelpCenterOpen] = useState(false);
 
   // Dynamic Payment Channels State (Default 5 channels + Admin custom channels)
   const [channels, setChannels] = useState<PaymentChannel[]>(() => {
@@ -491,6 +566,9 @@ export default function App() {
 
   // Unified Recycle Bin Items (all modules + synced via Firestore 'recycle_bin')
   const [recycleBinItems, setRecycleBinItems] = useState<RecycleBinItem[]>(() => readCachedRecycleBin());
+  const [isRecycleBinOpen, setIsRecycleBinOpen] = useState(false);
+  const [hasLoadedCloudBin, setHasLoadedCloudBin] = useState(false);
+  const backfilledDeletedTxIdsRef = useRef<Set<string>>(new Set());
 
   // Helper to sanitize banners (removed: cleaning logic was causing unintended data loss)
   const sanitizeBanners = (list: BannerAd[]): BannerAd[] => {
@@ -1290,6 +1368,7 @@ export default function App() {
               });
               list.sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
               setRecycleBinItems(list);
+              setHasLoadedCloudBin(true);
               try {
                 safeStorage.setItem('protyasha_recycle_bin', JSON.stringify(list));
               } catch {}
@@ -1309,6 +1388,96 @@ export default function App() {
       if (unsubBin) unsubBin();
     };
   }, [Boolean(user), user?.role]);
+
+  // Ensure every soft-deleted main transaction has an individual deletedAt entry in 'recycle_bin' (after cloud bin loads)
+  useEffect(() => {
+    if (!hasLoadedCloudBin || !user || (user.role !== 'admin' && user.role !== 'sub-admin')) return;
+    const trackedTxIds = new Set(
+      recycleBinItems
+        .filter((item) => item && item.entityType === 'transaction' && item.originalId)
+        .map((item) => String(item.originalId))
+    );
+    const localMap = readMainTxDeletedAtMap();
+
+    transactions.forEach((trx) => {
+      if (!trx || !trx.id) return;
+      if (!(trx.isDeleted === true || (trx as any).isDeleted === 'true')) return;
+      const txId = String(trx.id);
+      if (trackedTxIds.has(txId) || backfilledDeletedTxIdsRef.current.has(txId)) return;
+
+      backfilledDeletedTxIdsRef.current.add(txId);
+      const deletedAtIso = recordMainTxDeletedAt(
+        txId,
+        localMap[txId] || (trx as any).deletedAt || new Date().toISOString()
+      );
+      void archiveToRecycleBin({
+        entityType: 'transaction',
+        originalId: txId,
+        title: trx.person || 'লেনদেন',
+        subtitle: `${trx.method || 'নগদ'} • ${trx.date || ''}${trx.time ? ` ${trx.time}` : ''}`,
+        amount: Number(trx.amount) || 0,
+        deletedByUser: user,
+        recordedBy: trx.recordedBy,
+        created: trx.created,
+        deletedAt: deletedAtIso,
+        payload: trx as unknown as Record<string, any>
+      });
+    });
+  }, [hasLoadedCloudBin, transactions, recycleBinItems, user]);
+
+  // Auto-purge Recycle Bin items whose individual 30-day retention has expired
+  useEffect(() => {
+    if (!user || (user.role !== 'admin' && user.role !== 'sub-admin')) return;
+    let cancelled = false;
+
+    const runAutoPurge = async () => {
+      try {
+        const res = await purgeExpiredRecycleBinEntries({
+          recycleBinItems,
+          transactions
+        });
+        if (cancelled || res.purgedCount === 0) return;
+
+        if (res.purgedBinIds.length > 0) {
+          const purgedBinSet = new Set(res.purgedBinIds);
+          setRecycleBinItems((prev) => prev.filter((item) => !purgedBinSet.has(item.id)));
+        }
+        if (res.purgedMainTxIds.length > 0) {
+          const purgedTxSet = new Set(res.purgedMainTxIds);
+          setTransactions((prev) => prev.filter((t) => !purgedTxSet.has(String(t.id))));
+        }
+
+        logAction(
+          'Auto-Purged Expired Trash',
+          '৩০ দিন পর রিসাইকেল বিন অটো ডিলিট',
+          `${res.purgedCount}টি মেয়াদোত্তীর্ণ ডেটা স্বয়ংক্রিয়ভাবে স্থায়ী মুছে ফেলা হয়েছে`
+        );
+
+        if (isRecycleBinOpen) {
+          showAppToast(
+            lang === 'bn'
+              ? '৩০ দিন পূর্ণ হওয়ায় মেয়াদোত্তীর্ণ ডেটা অটো মুছে গেছে'
+              : 'Expired Recycle Bin items auto-deleted',
+            lang === 'bn'
+              ? `${res.purgedCount}টি ডেটা ৩০ দিন পর স্থায়ীভাবে মুছে ফেলা হয়েছে`
+              : `${res.purgedCount} item(s) permanently removed after 30 days`,
+            'amber',
+            3200
+          );
+        }
+      } catch {}
+    };
+
+    void runAutoPurge();
+    const timer = window.setInterval(() => {
+      void runAutoPurge();
+    }, 5 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [Boolean(user), user?.role, recycleBinItems, transactions, isRecycleBinOpen, lang]);
 
   // Reload per-user local popup acknowledgements & verify unacknowledged ones against Firestore cross-device
   useEffect(() => {
@@ -1771,6 +1940,7 @@ export default function App() {
         });
         binRows.sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
         setRecycleBinItems(binRows);
+        setHasLoadedCloudBin(true);
         broadcastRecycleBin(binRows);
       }
     } catch {}
@@ -2005,7 +2175,6 @@ export default function App() {
 
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [isRecycleBinOpen, setIsRecycleBinOpen] = useState(false);
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
   const [isAppReportOpen, setIsAppReportOpen] = useState(false);
   const [isFooterSettingsOpen, setIsFooterSettingsOpen] = useState(false);
@@ -2024,6 +2193,163 @@ export default function App() {
 
   // Active External / Sub-Portal (Bill Management Pro & Income-Expense Accounts)
   const [activePortal, setActivePortal] = useState<'bill-manager' | 'ay-byay' | null>(null);
+
+  const currentScreenLabel = useMemo(() => {
+    if (activePortal === 'ay-byay') return 'আয়-ব্যয় পোর্টাল';
+    if (activePortal === 'bill-manager') return 'বিল ম্যানেজার প্রো';
+    if (isLoginOpen) return 'লগইন স্ক্রিন';
+    if (isAuditLogOpen) return 'অডিট লগ ও আইপি রেকর্ড';
+    if (isUserManagementOpen) return 'ইউজার ম্যানেজমেন্ট';
+    if (isProfileOpen || activeTab === 'profile') return 'প্রোফাইল ও মেনু';
+    if (activeTab === 'transactions') return 'লেনদেন তালিকা';
+    if (activeTab === 'ledger') return 'হিসাব ও চার্ট';
+    return 'হোম ড্যাশবোর্ড';
+  }, [activePortal, isLoginOpen, isAuditLogOpen, isUserManagementOpen, isProfileOpen, activeTab]);
+
+  const currentScreenLabelRef = useRef(currentScreenLabel);
+  currentScreenLabelRef.current = currentScreenLabel;
+
+  // Automatic App-Launch IP Logging & Real-Time Presence Tracker (Every Visitor & Member)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      import('./utils/presenceAndIpLog')
+        .then(({ recordAppLaunchIpLog, startAppPresenceTracker }) => {
+          if (cancelled) return;
+          recordAppLaunchIpLog({
+            user: userRef.current,
+            eventType: 'app_open',
+            currentScreen: currentScreenLabelRef.current
+          }).catch(() => {});
+
+          const controller = startAppPresenceTracker({
+            user: userRef.current,
+            currentScreen: currentScreenLabelRef.current
+          });
+          presenceControllerRef.current = controller;
+        })
+        .catch(() => {});
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (presenceControllerRef.current) {
+        presenceControllerRef.current.stop();
+        presenceControllerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    presenceControllerRef.current?.updateState({
+      user,
+      currentScreen: currentScreenLabel
+    });
+  }, [user, currentScreenLabel]);
+
+  // Cyber & Bot Security Boot Check + Real-Time Persistent Blocklist Listener
+  useEffect(() => {
+    let cancelled = false;
+    let unsubBlocklist: (() => void) | null = null;
+
+    const timer = window.setTimeout(() => {
+      Promise.all([
+        import('./utils/securityShield'),
+        import('./utils/deviceSession'),
+        import('./utils/presenceAndIpLog')
+      ])
+        .then(async ([secMod, devMod, presMod]) => {
+          if (cancelled) return;
+          secMod.inspectBootUrlAndBotThreat().catch(() => {});
+          unsubBlocklist = secMod.subscribeSecurityBlocklist((cfg) => {
+            if (!cancelled) setSecurityBlocklist(cfg);
+          });
+          const devId = devMod.getDeviceId();
+          const net = presMod.getCachedNetworkInfo() || (await presMod.resolveClientNetworkInfo().catch(() => null));
+          if (!cancelled) {
+            setClientDeviceAndIp({
+              deviceId: devId,
+              ip: String(net?.ip || '')
+            });
+          }
+        })
+        .catch(() => {});
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (unsubBlocklist) unsubBlocklist();
+    };
+  }, []);
+
+  const isBlockedByFirewall = useMemo(() => {
+    if (user?.role === 'admin') return false;
+    const ips = securityBlocklist?.blockedIps || [];
+    const devs = securityBlocklist?.blockedDeviceIds || [];
+    if (clientDeviceAndIp.deviceId && devs.includes(clientDeviceAndIp.deviceId)) return true;
+    if (clientDeviceAndIp.ip && clientDeviceAndIp.ip !== 'unknown' && ips.includes(clientDeviceAndIp.ip)) return true;
+    return false;
+  }, [user?.role, securityBlocklist, clientDeviceAndIp]);
+
+  // Admin Real-Time Subscriptions for Active Presence, IP Access Logs & Security Threats
+  useEffect(() => {
+    if (user?.role !== 'admin') {
+      setPresenceRecords([]);
+      setIpLogs([]);
+      setSecurityThreats([]);
+      return;
+    }
+
+    let cancelled = false;
+    let unsubPresence: (() => void) | null = null;
+    let unsubIpLogs: (() => void) | null = null;
+    let unsubThreats: (() => void) | null = null;
+
+    setPresenceNowMs(Date.now());
+    const ticker = window.setInterval(() => setPresenceNowMs(Date.now()), 10_000);
+
+    import('./utils/presenceAndIpLog')
+      .then(({ subscribeAppPresence, subscribeIpAccessLogs }) => {
+        if (cancelled) return;
+        unsubPresence = subscribeAppPresence(setPresenceRecords);
+        unsubIpLogs = subscribeIpAccessLogs(setIpLogs, 250);
+      })
+      .catch(() => {});
+
+    import('./utils/securityShield')
+      .then(({ subscribeSecurityThreats }) => {
+        if (cancelled) return;
+        unsubThreats = subscribeSecurityThreats(setSecurityThreats, 200);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(ticker);
+      if (unsubPresence) unsubPresence();
+      if (unsubIpLogs) unsubIpLogs();
+      if (unsubThreats) unsubThreats();
+    };
+  }, [user?.role]);
+
+  const livePresenceStats = useMemo(() => {
+    let total = 0;
+    let registered = 0;
+    let unregistered = 0;
+    for (const rec of presenceRecords) {
+      if (rec?.isOnline === true && presenceNowMs - Number(rec.lastActiveAt || 0) <= 75_000) {
+        total += 1;
+        if (rec.isRegistered || rec.userType === 'registered') {
+          registered += 1;
+        } else {
+          unregistered += 1;
+        }
+      }
+    }
+    return { total, registered, unregistered };
+  }, [presenceRecords, presenceNowMs]);
 
   // Active Real User District State (Defaults stably to preferred or Jamalpur HQ)
   const [currentDistrict, setCurrentDistrict] = useState<DistrictInfo>(() => {
@@ -2541,6 +2867,9 @@ export default function App() {
   const isProfileSubViewActiveRef = useRef(false);
   const isWeatherSubViewActiveRef = useRef(false);
   const isDriveBackupSubViewActiveRef = useRef(false);
+  const isAiAssistantSubViewActiveRef = useRef(false);
+  const isAppGuideSubViewActiveRef = useRef(false);
+  const isHelpCenterSubViewActiveRef = useRef(false);
   const isBannerSubViewActiveRef = useRef(false);
   const isLoginSubViewActiveRef = useRef(false);
   const isPopupManagerSubViewActiveRef = useRef(false);
@@ -2606,6 +2935,9 @@ export default function App() {
     isQuickHisabOpen,
     isServiceManagerOpen,
     isDriveBackupOpen,
+    isAiAssistantOpen,
+    isAppGuideOpen,
+    isHelpCenterOpen,
     isSupportTicketsOpen,
     isStaffAttendanceOpen,
     isPopupNoticeManagerOpen,
@@ -2640,6 +2972,9 @@ export default function App() {
     isQuickHisabOpen,
     isServiceManagerOpen,
     isDriveBackupOpen,
+    isAiAssistantOpen,
+    isAppGuideOpen,
+    isHelpCenterOpen,
     isSupportTicketsOpen,
     isStaffAttendanceOpen,
     isPopupNoticeManagerOpen,
@@ -2687,6 +3022,24 @@ export default function App() {
           return;
         }
         setIsUserManagementOpen(false);
+      } else if (s.isAiAssistantOpen) {
+        if (isAiAssistantSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsAiAssistantOpen(false);
+      } else if (s.isAppGuideOpen) {
+        if (isAppGuideSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsAppGuideOpen(false);
+      } else if (s.isHelpCenterOpen) {
+        if (isHelpCenterSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsHelpCenterOpen(false);
       } else if (s.isDriveBackupOpen) {
         if (isDriveBackupSubViewActiveRef.current) {
           releaseBackLock();
@@ -2809,15 +3162,19 @@ export default function App() {
     document.body.scrollTop = 0;
   }, [activeTab, selectedTransaction, activePortal, isPrayerTimesOpen, isWeatherOpen, isNotificationsOpen, isProfileOpen, publicTrackTicketId]);
 
-  // Apply Theme & Lang to DOM
+  // Apply Appearance System (Theme Style, 16 Accents, Pure Black OLED, Wallpaper Tint)
   useEffect(() => {
-    if (theme === 'dark') {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-    safeStorage.setItem('protyasha_theme', theme);
-  }, [theme]);
+    const cleanup = initAppearanceSystem();
+    const handleAppearanceChange = () => {
+      const latest = loadAppearanceSettings();
+      setTheme(resolveEffectiveDark(latest.style) ? 'dark' : 'light');
+    };
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, handleAppearanceChange);
+    return () => {
+      cleanup();
+      window.removeEventListener(APPEARANCE_CHANGED_EVENT, handleAppearanceChange);
+    };
+  }, []);
 
   useEffect(() => {
     document.body.setAttribute('data-lang', lang);
@@ -2885,6 +3242,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let unsubServices: (() => void) | null = null;
+    let unsubSystemLock: (() => void) | null = null;
     let unsubFooter: (() => void) | null = null;
     let unsubAdminProfile: (() => void) | null = null;
 
@@ -2919,6 +3277,29 @@ export default function App() {
               },
               (err) => {
                 handleFirestoreError(err, OperationType.GET, 'settings/service_control');
+              }
+            );
+          } catch {}
+
+          try {
+            unsubSystemLock = onSnapshot(
+              doc(db, 'settings', 'system_lock'),
+              (snapshot) => {
+                if (!snapshot.exists()) return;
+                const data = snapshot.data();
+                if (data && data.config && typeof data.config === 'object') {
+                  const merged: SystemLockConfig = {
+                    ...DEFAULT_SYSTEM_LOCK_CONFIG,
+                    ...data.config
+                  };
+                  setSystemLock(merged);
+                  try {
+                    safeStorage.setItem('protyasha_system_lock', JSON.stringify(merged));
+                  } catch {}
+                }
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.GET, 'settings/system_lock');
               }
             );
           } catch {}
@@ -2988,6 +3369,7 @@ export default function App() {
       active = false;
       clearTimeout(timer);
       if (unsubServices) unsubServices();
+      if (unsubSystemLock) unsubSystemLock();
       if (unsubFooter) unsubFooter();
       if (unsubAdminProfile) unsubAdminProfile();
     };
@@ -3161,14 +3543,17 @@ export default function App() {
   }, [transactions]);
 
   const recycleBinCount = useMemo(() => {
-    const softDeletedIds = new Set(
-      transactions
-        .filter((t) => t && (t.isDeleted === true || (t as any).isDeleted === 'true'))
-        .map((t) => String(t.id))
-    );
-    const extraBinCount = recycleBinItems.filter(
-      (i) => !(i.entityType === 'transaction' && softDeletedIds.has(String(i.originalId)))
-    ).length;
+    const nowMs = Date.now();
+    const activeSoftDeletedTxs = transactions.filter((t) => {
+      if (!t || !(t.isDeleted === true || (t as any).isDeleted === 'true')) return false;
+      const deletedAtIso = resolveMainTxDeletedAt(t.id, recycleBinItems, (t as any).deletedAt);
+      return !(getRecycleBinRetentionInfo(deletedAtIso, nowMs)?.isExpired ?? false);
+    });
+    const softDeletedIds = new Set(activeSoftDeletedTxs.map((t) => String(t.id)));
+    const extraBinCount = recycleBinItems.filter((i) => {
+      if (!i || isRecycleBinItemExpired(i, nowMs)) return false;
+      return !(i.entityType === 'transaction' && softDeletedIds.has(String(i.originalId)));
+    }).length;
     return softDeletedIds.size + extraBinCount;
   }, [transactions, recycleBinItems]);
 
@@ -3257,6 +3642,24 @@ export default function App() {
     }).catch(err => console.error('Service control sync error:', err));
   };
 
+  const handleSaveSystemLock = (nextLock: SystemLockConfig) => {
+    const normalized: SystemLockConfig = {
+      ...DEFAULT_SYSTEM_LOCK_CONFIG,
+      ...nextLock,
+      updatedAt: new Date().toISOString(),
+      updatedBy: user?.name || 'Admin'
+    };
+    setSystemLock(normalized);
+    try {
+      safeStorage.setItem('protyasha_system_lock', JSON.stringify(normalized));
+    } catch {}
+    cloudSet(['settings', 'system_lock'], {
+      id: 'system_lock',
+      config: normalized,
+      updatedAt: normalized.updatedAt
+    }).catch(err => console.error('System lock sync error:', err));
+  };
+
   const checkServiceAccess = (serviceId: string, displayName: string): boolean => {
     if (
       user?.role === 'staff' ||
@@ -3312,11 +3715,32 @@ export default function App() {
 
   const saveNotificationsToCloud = (list: NotificationItem[]) => {
     // Only persist global/admin broadcasts to Firestore; per-district auto notifications stay strictly on each user's device
-    const cloudBroadcasts = list.filter(n => n && !isLocalAutoNotification(n)).slice(0, 50);
+    let cloudBroadcasts = list.filter(n => n && !isLocalAutoNotification(n)).slice(0, 50);
+    // Keep total document size safely below Firestore's 1 MiB UTF-8 byte limit
+    const getUtf8Bytes = (items: NotificationItem[]) => {
+      const json = JSON.stringify({ list: items });
+      return typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(json).length
+        : json.length * 2;
+    };
+    for (let i = cloudBroadcasts.length - 1; i >= 0; i--) {
+      try {
+        if (getUtf8Bytes(cloudBroadcasts) <= 720_000) break;
+      } catch {
+        break;
+      }
+      if (cloudBroadcasts[i]?.image?.startsWith('data:image/')) {
+        const next = [...cloudBroadcasts];
+        next[i] = { ...next[i], image: undefined };
+        cloudBroadcasts = next;
+      }
+    }
     cloudSet(['settings', 'broadcast_notifications'], {
       list: cloudBroadcasts,
       updatedAt: new Date().toISOString()
-    }).catch(() => {});
+    }).catch((err) => {
+      void reportCloudError(err, CloudOperationType.WRITE, 'settings/broadcast_notifications');
+    });
   };
 
   // Notification Broadcast by Admin
@@ -3527,6 +3951,89 @@ export default function App() {
     }
   };
 
+  const handleAiCreateTransaction = async (entry: AiEntryPayload): Promise<{ success: boolean; createdId?: string; message?: string }> => {
+    if (!canAddTransactions(user) && user?.role !== 'admin') {
+      return {
+        success: false,
+        message: lang === 'bn' ? 'নতুন এন্ট্রি যোগ করার অনুমতি নেই।' : 'Permission denied for adding transactions.'
+      };
+    }
+
+    const now = new Date();
+    const dateStr = entry.date || now.toISOString().split('T')[0];
+    const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+
+    if (entry.portal === 'ay-byay') {
+      const newId = `TXN-${Date.now()}`;
+      const payload = {
+        id: newId,
+        type: entry.type,
+        description: entry.person || entry.category,
+        category: entry.category,
+        amount: Number(entry.amount),
+        date: dateStr,
+        paymentMethod: entry.method,
+        note: entry.note,
+        recordedBy: user?.id || user?.phone || 'admin-master',
+        recordedByGmail: user?.gmail || undefined,
+        source: 'ay-byay',
+        createdAt: now.toISOString()
+      };
+      await cloudSet(['ay_byay_transactions', newId], payload);
+      try {
+        const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
+        const updated = [payload, ...(Array.isArray(currentList) ? currentList : [])];
+        safeStorage.setItem('isp_cache_txns', JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'add', transaction: payload } }));
+      } catch {}
+      logAction('AI Ay-Byay Entry', 'AI হিসাব সহায়ক এন্ট্রি (আয়-ব্যয়)', `${entry.type === 'income' ? 'আয়' : 'খরচ'} [${entry.method}]: ${entry.category} - ${entry.amount} টাকা`);
+      return { success: true, createdId: newId };
+    }
+
+    const randomHex = Math.random().toString(36).substring(2, 7).toUpperCase();
+    const prefix = entry.method === 'ব্যাংক' ? '765B' : '765M';
+    const newId = `trx-${Date.now()}`;
+    const savedTrx: Transaction = {
+      id: newId,
+      trxId: `${prefix}${randomHex}`,
+      type: entry.type,
+      method: entry.method,
+      bankName: '',
+      person: entry.person || entry.category,
+      phone: '',
+      category: entry.category,
+      amount: Number(entry.amount),
+      date: dateStr,
+      time: timeStr,
+      note: entry.note,
+      recordedBy: user?.id || user?.phone || 'admin-master',
+      recordedByGmail: user?.gmail || undefined,
+      source: 'main',
+      isDeleted: false,
+      created: Date.now()
+    };
+
+    setTransactions((prev) => [...prev, savedTrx]);
+    await cloudSet(['transactions', savedTrx.id], savedTrx);
+    logAction('AI Main Entry', 'AI হিসাব সহায়ক এন্ট্রি', `${savedTrx.type === 'income' ? 'জমা' : 'খরচ'} [${savedTrx.method}]: ${savedTrx.person} - ${savedTrx.amount} টাকা`);
+    return { success: true, createdId: newId };
+  };
+
+  const handleAiUndoTransaction = async (id: string, portal: 'main' | 'ay-byay') => {
+    if (portal === 'ay-byay') {
+      await cloudDelete(['ay_byay_transactions', id]).catch(() => {});
+      try {
+        const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
+        if (Array.isArray(currentList)) {
+          safeStorage.setItem('isp_cache_txns', JSON.stringify(currentList.filter((t: any) => t.id !== id)));
+        }
+      } catch {}
+      return;
+    }
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    await cloudDelete(['transactions', id]).catch(() => {});
+  };
+
   const handleDeleteTransaction = (trx: Transaction) => {
     const perm = canModifyTransaction(trx, user);
     if (!perm.allowed) {
@@ -3555,6 +4062,7 @@ export default function App() {
       { ...deleteTrx, isDeleted: true },
       { isDeleted: true, source: 'main' }
     );
+    const deletedAtIso = recordMainTxDeletedAt(deleteTrx.id);
     const updatedTransactions = transactions.map(t => (t.id === deleteTrx.id ? softDeletedTrx : t));
     setTransactions(updatedTransactions);
     try {
@@ -3563,6 +4071,18 @@ export default function App() {
     if (selectedTransaction?.id === deleteTrx.id) {
       setSelectedTransaction(null);
     }
+    void archiveToRecycleBin({
+      entityType: 'transaction',
+      originalId: deleteTrx.id,
+      title: deleteTrx.person || 'লেনদেন',
+      subtitle: `${deleteTrx.method || 'নগদ'} • ${deleteTrx.date || ''}${deleteTrx.time ? ` ${deleteTrx.time}` : ''}`,
+      amount: Number(deleteTrx.amount) || 0,
+      deletedByUser: user,
+      recordedBy: deleteTrx.recordedBy,
+      created: deleteTrx.created,
+      deletedAt: deletedAtIso,
+      payload: softDeletedTrx
+    });
     logAction('Deleted Transaction', 'লেনদেন রিসাইকেল বিনে পাঠানো হয়েছে', `${deleteTrx.person} - #${deleteTrx.trxId}`);
     showAppToast(
       lang === 'bn' ? 'রিসাইকেল বিনে পাঠানো হয়েছে' : 'Moved to Recycle Bin',
@@ -3624,6 +4144,8 @@ export default function App() {
     await cloudSet(['transactions', id], restoredTrx).catch((err) => {
       void reportCloudError(err, CloudOperationType.WRITE, `transactions/${id}`);
     });
+    removeMainTxDeletedAt(id);
+    void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
     logAction('Restored Transaction', 'লেনদেন পুনরুদ্ধার', `${targetTrx.person} (#${targetTrx.trxId})`);
     showAppToast(
       lang === 'bn' ? 'লেনদেন সফলভাবে রিস্টোর হয়েছে' : 'Transaction Restored',
@@ -3655,6 +4177,8 @@ export default function App() {
     await cloudDelete(['transactions', id]).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `transactions/${id}`);
     });
+    removeMainTxDeletedAt(id);
+    void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
     if (selectedTransaction?.id === id) {
       setSelectedTransaction(null);
     }
@@ -3768,6 +4292,7 @@ export default function App() {
       ),
       emptyRecycleBinItemsFromCloud(recycleBinItems)
     ]);
+    clearMainTxDeletedAtMap();
     setRecycleBinItems([]);
     logAction('Emptied Trash', 'রিসাইকেল বিন সম্পূর্ণ খালি', 'All trash cleared');
     showAppToast(
@@ -3795,6 +4320,16 @@ export default function App() {
     setIsLoginOpen(false);
     setIsProfileOpen(false);
     setActiveTab('home');
+    import('./utils/presenceAndIpLog')
+      .then(({ recordAppLaunchIpLog }) =>
+        recordAppLaunchIpLog({
+          user: loggedInUser,
+          eventType: loggedInUser.role === 'visitor' ? 'visitor_enter' : 'login',
+          currentScreen: 'হোম ড্যাশবোর্ড',
+          forceNewId: true
+        })
+      )
+      .catch(() => {});
     logAction(
       'User Login',
       loggedInUser.role === 'admin'
@@ -3839,6 +4374,8 @@ export default function App() {
     setIsBannerManagerOpen(false);
     setIsChannelManagerOpen(false);
     setIsRecycleBinOpen(false);
+    setHasLoadedCloudBin(false);
+    backfilledDeletedTxIdsRef.current.clear();
     setIsChangePinOpen(false);
     setIsFooterSettingsOpen(false);
     setIsEntryModalOpen(false);
@@ -4551,14 +5088,17 @@ export default function App() {
       String(notice.id || `popup_${Date.now()}`)
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .slice(0, 128) || `popup_${Date.now()}`;
+    const { imageUrl: rawImageUrl, ...restNotice } = notice;
+    const cleanImageUrl = typeof rawImageUrl === 'string' ? rawImageUrl.trim().slice(0, 880000) : '';
     const cleanNotice: PopupNotice = {
-      ...notice,
+      ...restNotice,
       id: cleanId,
       title: String(notice.title || '').trim().slice(0, 200),
       message: String(notice.message || '').trim().slice(0, 3000),
       consentLabel: String(notice.consentLabel || 'আমি এই নোটিশটি সম্পূর্ণ পড়েছি এবং এতে সম্মতি জানাচ্ছি।').trim().slice(0, 300),
       requiresConsent: notice.requiresConsent !== false,
       isActive: notice.isActive !== false,
+      ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
       createdBy: String(notice.createdBy || user?.name || 'Admin').slice(0, 128),
       createdAt: notice.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -4706,6 +5246,7 @@ export default function App() {
     title: string;
     message: string;
     priority: 'info' | 'important' | 'urgent' | 'policy';
+    imageUrl?: string;
   }) => {
     const nowIso = new Date().toISOString();
     const newNotice: PopupNotice = {
@@ -4717,6 +5258,7 @@ export default function App() {
       consentLabel: 'আমি এই নোটিশটি সম্পূর্ণ পড়েছি এবং এতে সম্মতি জানাচ্ছি।',
       requiresConsent: true,
       isActive: true,
+      ...(data.imageUrl ? { imageUrl: data.imageUrl } : {}),
       createdBy: user?.name || 'Admin',
       createdAt: nowIso,
       updatedAt: nowIso
@@ -4826,10 +5368,122 @@ export default function App() {
     );
   }
 
+  if (isBlockedByFirewall) {
+    return (
+      <div className="min-h-screen app-theme-shell bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center select-none">
+        <div className="max-w-sm w-full p-6 rounded-3xl bg-slate-900 border border-rose-800/70 shadow-2xl space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-rose-600/20 border border-rose-500/40 text-rose-400 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-9 h-9" />
+          </div>
+          <h1 className="text-lg font-black text-white">
+            {lang === 'bn' ? 'নিরাপত্তার কারণে অ্যাক্সেস বন্ধ' : 'Access Restricted by Security Firewall'}
+          </h1>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            {lang === 'bn'
+              ? 'আপনার আইপি (IP) অথবা ডিভাইসটি সন্দেহজনক কার্যক্রমের কারণে অ্যাডমিন ফায়ারওয়াল দ্বারা ব্লক করা হয়েছে। সাহায্যের জন্য অ্যাডমিনের সাথে যোগাযোগ করুন (01777877207)।'
+              : 'Your IP address or device has been blocked by the Admin Security Firewall due to suspicious activity.'}
+          </p>
+          {clientDeviceAndIp.ip && (
+            <div className="px-3 py-1.5 rounded-xl bg-slate-800 text-[11px] font-mono text-rose-300 inline-block">
+              IP: {clientDeviceAndIp.ip}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (systemLock.isLocked && user?.role !== 'admin') {
+    if (isAdminUnlockLoginOpen) {
+      return (
+        <div className="min-h-screen bg-white dark:bg-slate-900 app-theme-shell relative">
+          <div className="fixed top-3 right-3 z-[250]">
+            <button
+              type="button"
+              onClick={() => setIsAdminUnlockLoginOpen(false)}
+              className="px-3.5 py-2 rounded-xl bg-slate-900/90 dark:bg-slate-800 text-white text-xs font-bold shadow-lg border border-white/15 flex items-center gap-1.5 hover:bg-slate-800 active:scale-95 transition-all"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'বিজ্ঞপ্তিতে ফিরে যান' : 'Back to Notice'}
+            </button>
+          </div>
+          <React.Suspense
+            fallback={
+              <div className="min-h-screen flex items-center justify-center bg-white dark:bg-slate-900">
+                <div className="w-9 h-9 rounded-full border-4 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
+              </div>
+            }
+          >
+            <LoginView
+              lang={lang}
+              footerConfig={footerConfig}
+              banners={banners}
+              adminAvatar={adminAvatar}
+              sessionNotice={
+                lang === 'bn'
+                  ? 'অ্যাপ সাময়িকভাবে লক অবস্থায় আছে। শুধুমাত্র অ্যাডমিন প্রবেশ করে আনলক করতে পারবেন।'
+                  : 'System is currently locked. Only Admin can sign in to manage or unlock.'
+              }
+              isVisitorModeEnabled={false}
+              onClearSessionNotice={() => {}}
+              onLanguageChange={setLang}
+              onLoginSuccess={(loggedInUser) => {
+                handleLoginSuccess(loggedInUser);
+                setIsAdminUnlockLoginOpen(false);
+              }}
+              onClose={() => setIsAdminUnlockLoginOpen(false)}
+            />
+          </React.Suspense>
+        </div>
+      );
+    }
+
+    return (
+      <React.Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-slate-950">
+            <div className="w-9 h-9 rounded-full border-4 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
+          </div>
+        }
+      >
+        <SystemLockPopup
+          config={systemLock}
+          lang={lang}
+          previewMode={false}
+          onAdminLoginClick={() => setIsAdminUnlockLoginOpen(true)}
+        />
+      </React.Suspense>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-white dark:bg-slate-900 flex flex-col w-full selection:bg-rose-500 selection:text-white">
+    <div className="min-h-screen bg-white dark:bg-slate-900 app-theme-shell flex flex-col w-full selection:bg-rose-500 selection:text-white">
+      {/* Admin Floating Indicator when Global App Lock is Active */}
+      {systemLock.isLocked && user?.role === 'admin' && !isLoginOpen && (
+        <div className="sticky top-0 z-[85] w-full bg-gradient-to-r from-rose-700 via-red-600 to-rose-700 text-white px-3 py-1.5 shadow-md flex items-center justify-between gap-2 text-[11px] font-bold">
+          <div className="flex items-center gap-1.5 truncate">
+            <Lock className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+            <span className="truncate">
+              {lang === 'bn'
+                ? 'সতর্কতা: পুরো অ্যাপ লক চালু আছে (সাধারণ ইউজার পপ-আপ দেখছে)'
+                : 'Alert: Global App Lock is ACTIVE for all non-admin users'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsServiceManagerOpen(true);
+              pushHistoryStep();
+            }}
+            className="shrink-0 px-2.5 py-0.5 rounded-lg bg-white text-rose-700 font-black text-[10px] hover:bg-rose-50 active:scale-95 transition-all"
+          >
+            {lang === 'bn' ? 'ম্যানেজ / খুলুন' : 'Manage / Unlock'}
+          </button>
+        </div>
+      )}
+
       {/* Full Screen Responsive App Container for Mobile Native App & Desktop PC Full-Screen */}
-      <div className={`relative w-full bg-white dark:bg-slate-900 min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
+      <div className={`relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
         
         {/* If Login View is explicitly requested */}
         {isLoginOpen ? (
@@ -5279,7 +5933,13 @@ export default function App() {
                   theme={theme}
                   adminAvatar={adminAvatar}
                   isTabMode={true}
-                  onToggleTheme={() => setTheme(prev => (prev === 'light' ? 'dark' : 'light'))}
+                  isSystemLocked={systemLock.isLocked}
+                  onToggleTheme={() =>
+                    saveAndApplyAppearance((prev) => ({
+                      ...prev,
+                      style: resolveEffectiveDark(prev.style) ? 'light' : 'dark'
+                    }))
+                  }
                   onLanguageChange={setLang}
                   onUpdateAdminProfile={handleUpdateAdminProfile}
                   onUpdateUserProfile={handleUpdateUserProfile}
@@ -5358,11 +6018,28 @@ export default function App() {
                       openLoginView();
                     }
                   }}
+                  onOpenAiAssistant={() => {
+                    setIsAiAssistantOpen(true);
+                    pushHistoryStep();
+                  }}
+                  onOpenAppGuide={() => {
+                    setIsAppGuideOpen(true);
+                    pushHistoryStep();
+                  }}
+                  onOpenHelpCenter={() => {
+                    setIsHelpCenterOpen(true);
+                    pushHistoryStep();
+                  }}
                   onUpdateChecked={(res) => handleUpdateCheckResult(res, false)}
                   onSubViewChange={(isSubView) => {
                     isProfileSubViewActiveRef.current = isSubView;
                   }}
                   recycleBinCount={recycleBinCount}
+                  liveTotalUsersCount={livePresenceStats.total}
+                  liveRegisteredUsersCount={livePresenceStats.registered}
+                  liveUnregisteredUsersCount={livePresenceStats.unregistered}
+                  ipLogsCount={ipLogs.length}
+                  securityThreatCount={user?.role === 'admin' ? securityThreats.length : 0}
                   onLogout={handleLogout}
                   onClose={() => closeOverlayViaBack(() => setActiveTab('home'))}
                 />
@@ -5421,6 +6098,7 @@ export default function App() {
             currentUser={user}
             staffAccounts={staffAccounts}
             staffLinks={staffLinks}
+            presenceRecords={presenceRecords}
             onClose={() => closeOverlayViaBack(() => setIsUserManagementOpen(false))}
             onSubViewChange={(isSubView) => {
               isUserMgmtSubViewActiveRef.current = isSubView;
@@ -5479,6 +6157,67 @@ export default function App() {
             adminAvatar={adminAvatar}
             onLogAction={logAction}
             onDataRestored={refreshAllData}
+          />
+        )}
+
+        {/* AI Accounting Assistant Modal ("হিসাব সহায়ক") */}
+        {isAiAssistantOpen && (
+          <AiAssistantModal
+            isOpen={isAiAssistantOpen}
+            lang={lang}
+            user={user}
+            transactions={transactions}
+            staffAccounts={staffAccounts}
+            quickHisabOwners={quickHisabOwners}
+            onClose={() => closeOverlayViaBack(() => setIsAiAssistantOpen(false))}
+            onCreateTransactionFromAi={handleAiCreateTransaction}
+            onUndoTransactionFromAi={handleAiUndoTransaction}
+            onSubViewChange={(isSubView) => {
+              isAiAssistantSubViewActiveRef.current = isSubView;
+            }}
+          />
+        )}
+
+        {/* Comprehensive App Guide Modal ("অ্যাপ গাইড") */}
+        {isAppGuideOpen && (
+          <AppGuideModal
+            isOpen={isAppGuideOpen}
+            lang={lang}
+            onClose={() => closeOverlayViaBack(() => setIsAppGuideOpen(false))}
+            onSubViewChange={(isSubView) => {
+              isAppGuideSubViewActiveRef.current = isSubView;
+            }}
+          />
+        )}
+
+        {/* Comprehensive Help Center Modal ("হ্যাল্প সেন্টার") */}
+        {isHelpCenterOpen && (
+          <HelpCenterModal
+            isOpen={isHelpCenterOpen}
+            lang={lang}
+            user={user}
+            onClose={() => closeOverlayViaBack(() => setIsHelpCenterOpen(false))}
+            onOpenAiAssistant={() => {
+              setIsAiAssistantOpen(true);
+              pushHistoryStep();
+            }}
+            onOpenAppGuide={() => {
+              setIsAppGuideOpen(true);
+              pushHistoryStep();
+            }}
+            onOpenDriveBackup={() => {
+              if (user?.role === 'admin') {
+                setIsDriveBackupOpen(true);
+                pushHistoryStep();
+              }
+            }}
+            onOpenSupportTickets={() => {
+              setIsSupportTicketsOpen(true);
+              pushHistoryStep();
+            }}
+            onSubViewChange={(isSubView) => {
+              isHelpCenterSubViewActiveRef.current = isSubView;
+            }}
           />
         )}
 
@@ -5569,11 +6308,20 @@ export default function App() {
           <ServiceManagerModal
             isOpen={isServiceManagerOpen}
             serviceStatuses={serviceStatuses}
+            systemLock={systemLock}
             lang={lang}
             onClose={() => closeOverlayViaBack(() => setIsServiceManagerOpen(false))}
             onSaveServiceStatuses={(updated) => {
               handleSaveServiceStatuses(updated);
               logAction('Updated Services', 'সেবা স্ট্যাটাস পরিবর্তন', 'সেবা সক্রিয়/নিষ্ক্রিয় ও নোটিশ আপডেট');
+            }}
+            onSaveSystemLock={(updated) => {
+              handleSaveSystemLock(updated);
+              logAction(
+                'Updated System Lock',
+                updated.isLocked ? 'পুরো অ্যাপ সাময়িক লক চালু' : 'পুরো অ্যাপ আনলক',
+                `টেমপ্লেট: ${updated.templateId}`
+              );
             }}
           />
         )}
@@ -5702,6 +6450,7 @@ export default function App() {
             onEditNotification={(notif) => {
               const updatedNotifications = notifications.map(n => n.id === notif.id ? notif : n);
               setNotifications(updatedNotifications);
+              setSelectedNotificationDetail(prev => (prev && prev.id === notif.id ? notif : prev));
               saveNotificationsToCloud(updatedNotifications);
               setEditingNotification(null);
             }}
@@ -5752,7 +6501,13 @@ export default function App() {
             lang={lang}
             theme={theme}
             adminAvatar={adminAvatar}
-            onToggleTheme={() => setTheme(prev => (prev === 'light' ? 'dark' : 'light'))}
+            isSystemLocked={systemLock.isLocked}
+            onToggleTheme={() =>
+              saveAndApplyAppearance((prev) => ({
+                ...prev,
+                style: resolveEffectiveDark(prev.style) ? 'light' : 'dark'
+              }))
+            }
             onLanguageChange={setLang}
             onUpdateAdminProfile={handleUpdateAdminProfile}
             onUpdateUserProfile={handleUpdateUserProfile}
@@ -5822,11 +6577,36 @@ export default function App() {
                 openLoginView();
               }
             }}
+            onOpenDriveBackup={() => {
+              if (user?.role === 'admin') {
+                setIsDriveBackupOpen(true);
+                pushHistoryStep();
+              } else {
+                openLoginView();
+              }
+            }}
+            onOpenAiAssistant={() => {
+              setIsAiAssistantOpen(true);
+              pushHistoryStep();
+            }}
+            onOpenAppGuide={() => {
+              setIsAppGuideOpen(true);
+              pushHistoryStep();
+            }}
+            onOpenHelpCenter={() => {
+              setIsHelpCenterOpen(true);
+              pushHistoryStep();
+            }}
             onUpdateChecked={(res) => handleUpdateCheckResult(res, false)}
             onSubViewChange={(isSubView) => {
               isProfileSubViewActiveRef.current = isSubView;
             }}
             recycleBinCount={recycleBinCount}
+            liveTotalUsersCount={livePresenceStats.total}
+            liveRegisteredUsersCount={livePresenceStats.registered}
+            liveUnregisteredUsersCount={livePresenceStats.unregistered}
+            ipLogsCount={ipLogs.length}
+            securityThreatCount={user?.role === 'admin' ? securityThreats.length : 0}
             onLogout={handleLogout}
             onClose={() => closeOverlayViaBack(() => setIsProfileOpen(false))}
           />
@@ -5854,7 +6634,62 @@ export default function App() {
           <AuditLogModal
             isOpen={isAuditLogOpen}
             logs={auditLogs}
+            ipLogs={ipLogs}
+            presenceRecords={presenceRecords}
+            securityThreats={securityThreats}
+            securityBlocklist={securityBlocklist}
+            isAdmin={user?.role === 'admin'}
             lang={lang}
+            onDeleteIpLog={async (logId) => {
+              const { deleteIpAccessLog } = await import('./utils/presenceAndIpLog');
+              await deleteIpAccessLog(logId);
+              setIpLogs((prev) => prev.filter((item) => item.id !== logId));
+            }}
+            onClearIpLogs={async () => {
+              const { clearAllIpAccessLogs } = await import('./utils/presenceAndIpLog');
+              await clearAllIpAccessLogs(ipLogs);
+              setIpLogs([]);
+            }}
+            onBlockEntity={async (ip, deviceId, label) => {
+              const { blockIpOrDevice } = await import('./utils/securityShield');
+              const updated = await blockIpOrDevice({
+                ip,
+                deviceId,
+                adminName: user?.name || 'Admin',
+                current: securityBlocklist
+              });
+              setSecurityBlocklist(updated);
+              showToast(
+                lang === 'bn'
+                  ? `ব্লক করা হয়েছে: ${ip || label || deviceId}`
+                  : `Blocked: ${ip || label || deviceId}`,
+                'warning'
+              );
+            }}
+            onUnblockEntity={async (ip, deviceId) => {
+              const { unblockIpOrDevice } = await import('./utils/securityShield');
+              const updated = await unblockIpOrDevice({
+                ip,
+                deviceId,
+                adminName: user?.name || 'Admin',
+                current: securityBlocklist
+              });
+              setSecurityBlocklist(updated);
+              showToast(
+                lang === 'bn' ? 'ব্লক তালিকা থেকে সরানো হয়েছে' : 'Entity unblocked successfully',
+                'success'
+              );
+            }}
+            onDeleteSecurityThreat={async (id) => {
+              const { deleteSecurityThreat } = await import('./utils/securityShield');
+              await deleteSecurityThreat(id);
+              setSecurityThreats((prev) => prev.filter((item) => item.id !== id));
+            }}
+            onClearSecurityThreats={async () => {
+              const { clearAllSecurityThreats } = await import('./utils/securityShield');
+              await clearAllSecurityThreats(securityThreats);
+              setSecurityThreats([]);
+            }}
             onClose={() => closeOverlayViaBack(() => setIsAuditLogOpen(false))}
           />
         )}

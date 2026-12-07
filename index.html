@@ -228,7 +228,7 @@
                   : Promise.resolve();
                 clearCaches.then(function () {
                   if (hadController && removedAny) {
-                    var flagKey = 'pcn_sw_cleaned_267';
+                    var flagKey = 'pcn_sw_cleaned_270';
                     var already = false;
                     try { already = sessionStorage.getItem(flagKey) === '1'; } catch (e) {}
                     if (!already) {
@@ -364,7 +364,7 @@
                         var pre = document.createElement('link');
                         pre.rel = 'preload';
                         pre.as = 'script';
-                        pre.href = './static-runtime.js?v=267';
+                        pre.href = './static-runtime.js?v=270';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -387,11 +387,11 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js?v=267', '/static-runtime.js?v=267');
+                        loadRuntime('./static-runtime.js?v=270', '/static-runtime.js?v=270');
                       };
 
                       // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
-                      var EXPECTED_BUILD = 267;
+                      var EXPECTED_BUILD = 270;
                       var probeBase = function (base) {
                         var checkWithMethod = function (method) {
                           var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -441,7 +441,7 @@
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
-                        var assetTag = '?v=267';
+                        var assetTag = '?v=270';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';

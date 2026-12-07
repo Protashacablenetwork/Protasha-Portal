@@ -161,7 +161,12 @@ export const QuickChannels: React.FC<QuickChannelsProps> = ({
                   sounds.playTap();
                   onOpenChannelManager();
                 }}
-                className="flex items-center gap-1 text-[11px] font-bold text-[#E52E2E] dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 border border-rose-200/80 dark:border-rose-900/60 px-3 py-1.5 rounded-full transition-all active:scale-95 shadow-sm"
+                style={{
+                  backgroundColor: 'var(--brand-soft-bg)',
+                  borderColor: 'var(--brand-border)',
+                  color: 'var(--brand-text)'
+                }}
+                className="flex items-center gap-1 text-[11px] font-bold border px-3 py-1.5 rounded-full transition-all active:scale-95 shadow-sm cursor-pointer"
               >
                 <Sliders className="w-3.5 h-3.5 stroke-[2.5]" />
                 <span>{isBn ? 'ম্যানেজ' : 'Manage'}</span>
@@ -246,7 +251,7 @@ export const QuickChannels: React.FC<QuickChannelsProps> = ({
 
                 {/* Subtitle & Balance */}
                 <div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold truncate">
                     {isBn ? ch.labelBn : ch.labelEn}
                   </p>
                   <div className="flex items-center justify-between mt-1">
@@ -286,14 +291,27 @@ export const QuickChannels: React.FC<QuickChannelsProps> = ({
             sounds.playTap();
             if (onOpenStaffManager) onOpenStaffManager();
           }}
+          style={
+            !isStaffLocked
+              ? {
+                  borderColor: 'rgba(var(--brand-ring-rgb), 0.4)'
+                }
+              : undefined
+          }
           className={`p-4 rounded-3xl text-white border shadow-md cursor-pointer hover:shadow-lg active:scale-[0.985] transition-all flex items-center justify-between group ${
             isStaffLocked
               ? 'bg-slate-700 grayscale border-slate-600 opacity-80'
-              : 'bg-gradient-to-r from-rose-950 via-slate-900 to-indigo-950 border-rose-500/30'
+              : 'bg-gradient-to-r from-[#0f172a] via-[#1e293b] to-[#172554]'
           }`}
         >
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-rose-600 to-amber-500 flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-105 transition-transform">
+            <div
+              style={{
+                background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))',
+                color: 'var(--brand-on-gradient, #ffffff)'
+              }}
+              className="w-12 h-12 rounded-2xl flex items-center justify-center shadow-sm shrink-0 group-hover:scale-105 transition-transform"
+            >
               <Users className="w-6 h-6 stroke-[2.2]" />
             </div>
 
@@ -302,18 +320,24 @@ export const QuickChannels: React.FC<QuickChannelsProps> = ({
                 <h4 className="text-sm font-black text-white">
                   {isBn ? 'কালেকশন ও কোম্পানি পাওনা' : 'Collection & Company Dues'}
                 </h4>
-                <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-400/30 uppercase tracking-wider">
+                <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-white/15 text-amber-200 border border-white/20 uppercase tracking-wider">
                   {isBn ? 'ব্যক্তি হিসাব' : 'Due Ledger'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-300 mt-0.5">
+              <p className="text-[11px] text-slate-200 mt-0.5">
                 {isBn ? 'স্টাফ, মালিক ও সদস্যদের পাওনা, কালেকশন ও পিডিএফ রিপোর্ট' : 'Staff, Owner & Member Dues, Collections & PDF'}
               </p>
             </div>
           </div>
 
           <div className="text-right pl-2">
-            <div className="flex items-center gap-1 text-xs font-bold text-amber-300 bg-black/40 px-3 py-1.5 rounded-xl border border-white/10 group-hover:bg-rose-600 group-hover:text-white transition-all">
+            <div
+              style={{
+                backgroundColor: 'var(--brand-primary)',
+                color: 'var(--brand-on-primary, #ffffff)'
+              }}
+              className="flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl shadow-sm group-hover:opacity-95 transition-all"
+            >
               <span>{isBn ? 'হিসাব খাতা' : 'Manage'}</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
             </div>

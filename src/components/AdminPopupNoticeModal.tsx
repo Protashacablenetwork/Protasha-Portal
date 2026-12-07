@@ -8,12 +8,15 @@ import {
   ChevronUp,
   Edit3,
   Eye,
+  Image as ImageIcon,
+  Loader2,
   Megaphone,
   Plus,
   Power,
   Send,
   ShieldCheck,
   Trash2,
+  Upload,
   Users,
   X
 } from 'lucide-react';
@@ -27,6 +30,7 @@ import {
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { useSubViewBack } from '../utils/useSubViewBack';
+import { compressImage } from '../utils/imageCompressor';
 
 interface AdminPopupNoticeModalProps {
   isOpen: boolean;
@@ -93,12 +97,20 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
   const [requiresConsent, setRequiresConsent] = useState(true);
   const [isActive, setIsActive] = useState(true);
   const [alsoBroadcastNotif, setAlsoBroadcastNotif] = useState(true);
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
   const [expandedAckNoticeId, setExpandedAckNoticeId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    setPreviewError(false);
+  }, [imageUrl]);
 
   const subViewDepth = isFormOpen ? 1 : 0;
 
@@ -134,6 +146,9 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
     setRequiresConsent(true);
     setIsActive(true);
     setAlsoBroadcastNotif(true);
+    setImageUrl('');
+    setUploadedFileName('');
+    setPreviewError(false);
     setFormError('');
   };
 
@@ -154,8 +169,34 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
     setRequiresConsent(notice.requiresConsent !== false);
     setIsActive(notice.isActive);
     setAlsoBroadcastNotif(false);
+    setImageUrl(notice.imageUrl || '');
+    setUploadedFileName('');
+    setPreviewError(false);
     setFormError('');
     setIsFormOpen(true);
+  };
+
+  const handleDeviceImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+
+    setFormError('');
+    setPreviewError(false);
+    setIsUploadingImage(true);
+    setUploadedFileName(file.name || (isBn ? 'ডিভাইসের ছবি' : 'Device photo'));
+    sounds.playTap();
+    try {
+      const compressed = await compressImage(file, 850, 600, 0.78, 190000);
+      setImageUrl(compressed);
+      sounds.playSuccess();
+    } catch {
+      setUploadedFileName('');
+      setFormError(isBn ? 'সঠিক ছবি ফাইল (JPG/PNG/WEBP) সিলেক্ট করুন' : 'Please select a valid image file');
+    } finally {
+      setIsUploadingImage(false);
+      inputEl.value = '';
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -171,6 +212,7 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
       return;
     }
 
+    const cleanImageUrl = imageUrl.trim();
     setIsSaving(true);
     setFormError('');
     try {
@@ -184,6 +226,7 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
         consentLabel: (consentLabel.trim() || (isBn ? DEFAULT_CONSENT_BN : DEFAULT_CONSENT_EN)).slice(0, 300),
         requiresConsent,
         isActive,
+        ...(cleanImageUrl ? { imageUrl: cleanImageUrl.slice(0, 880000) } : {}),
         createdBy: editingNotice?.createdBy || currentAdminName || 'Admin',
         createdAt: editingNotice?.createdAt || nowIso,
         updatedAt: nowIso
@@ -436,6 +479,133 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
               />
             </div>
 
+            {/* Popup Photo Upload (Device + Optional URL) */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                {isBn ? 'নোটিশের ছবি (ডিভাইস থেকে আপলোড / ঐচ্ছিক)' : 'Notice Image (Upload from Device / Optional)'}
+              </label>
+
+              {imageUrl ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-2.5 space-y-2">
+                  <div className="relative rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 min-h-[76px] flex items-center justify-center">
+                    {previewError ? (
+                      <div className="px-3 py-4 text-center text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                        {isBn
+                          ? 'ছবিটি প্রিভিউ করা যাচ্ছে না — ডিভাইস থেকে ছবি আপলোড করুন বা সঠিক লিংক দিন'
+                          : 'Unable to preview image URL — upload from device or enter a valid link'}
+                      </div>
+                    ) : (
+                      <img
+                        key={imageUrl}
+                        src={imageUrl}
+                        alt={isBn ? 'নোটিশের ছবি প্রিভিউ' : 'Notice preview'}
+                        className="w-full max-h-44 object-cover"
+                        onLoad={() => setPreviewError(false)}
+                        onError={() => setPreviewError(true)}
+                      />
+                    )}
+                    {isUploadingImage && (
+                      <div className="absolute inset-0 bg-white/80 dark:bg-slate-900/80 flex items-center justify-center gap-2 text-xs font-bold text-[#E52E2E]">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{isBn ? 'ছবি আপলোড হচ্ছে...' : 'Processing...'}</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 truncate">
+                      {uploadedFileName
+                        ? uploadedFileName
+                        : imageUrl.startsWith('data:image/')
+                        ? isBn
+                          ? 'ডিভাইস থেকে ছবি সংযুক্ত'
+                          : 'Device photo attached'
+                        : isBn
+                        ? 'ছবির লিংক সংযুক্ত'
+                        : 'Image link attached'}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label
+                        className={`relative px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer ${
+                          isUploadingImage ? 'opacity-60 pointer-events-none' : ''
+                        }`}
+                      >
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={isUploadingImage}
+                          onChange={handleDeviceImageUpload}
+                          className="sr-only"
+                        />
+                        <Upload className="w-3 h-3 text-[#E52E2E]" />
+                        <span>{isBn ? 'পরিবর্তন' : 'Change'}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playTap();
+                          setImageUrl('');
+                          setUploadedFileName('');
+                          setPreviewError(false);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{isBn ? 'সরান' : 'Remove'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <label
+                  className={`relative w-full py-3.5 px-3 rounded-2xl border-2 border-dashed border-rose-300 dark:border-rose-800/70 bg-rose-50/40 dark:bg-rose-950/20 hover:bg-rose-50 dark:hover:bg-rose-950/35 text-slate-700 dark:text-slate-200 transition-all flex items-center justify-center gap-2.5 cursor-pointer ${
+                    isUploadingImage ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingImage}
+                    onChange={handleDeviceImageUpload}
+                    className="sr-only"
+                  />
+                  {isUploadingImage ? (
+                    <>
+                      <Loader2 className="w-4 h-4 text-[#E52E2E] animate-spin" />
+                      <span className="text-xs font-bold">
+                        {isBn ? 'ছবি আপলোড হচ্ছে...' : 'Processing image...'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <div className="w-8 h-8 rounded-xl bg-[#E52E2E]/10 text-[#E52E2E] flex items-center justify-center shrink-0">
+                        <ImageIcon className="w-4 h-4" />
+                      </div>
+                      <div className="text-left">
+                        <p className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                          {isBn ? 'ডিভাইস থেকে ছবি আপলোড করুন' : 'Upload Photo from Device'}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {isBn ? 'গ্যালারি বা ফাইল থেকে JPG, PNG বা WEBP ছবি দিন' : 'Choose JPG, PNG or WEBP from gallery'}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </label>
+              )}
+
+              <input
+                type="text"
+                placeholder={isBn ? 'অথবা ছবির লিংক দিন (ঐচ্ছিক): https://...' : 'Or paste image URL (optional): https://...'}
+                value={imageUrl.startsWith('data:image/') ? '' : imageUrl}
+                onChange={(e) => {
+                  setUploadedFileName('');
+                  setPreviewError(false);
+                  setImageUrl(e.target.value);
+                }}
+                className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-[#E52E2E]"
+              />
+            </div>
+
             {/* Consent Toggle & Text */}
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
               <label className="flex items-center justify-between gap-3 cursor-pointer">
@@ -620,11 +790,24 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
                       </div>
 
                       {/* Title & Body */}
-                      <div className="space-y-1">
-                        <h3 className="text-sm font-black text-slate-900 dark:text-white">{notice.title}</h3>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-3">
-                          {notice.message}
-                        </p>
+                      <div className="flex items-start gap-3">
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <h3 className="text-sm font-black text-slate-900 dark:text-white">{notice.title}</h3>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-3">
+                            {notice.message}
+                          </p>
+                        </div>
+                        {notice.imageUrl && (
+                          <img
+                            key={notice.imageUrl}
+                            src={notice.imageUrl}
+                            alt=""
+                            className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                          />
+                        )}
                       </div>
 
                       {/* Acknowledgement Summary Pill + Actions */}

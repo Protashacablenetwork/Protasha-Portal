@@ -17,8 +17,8 @@ import {
   Loader2,
   FileText
 } from 'lucide-react';
-import { generateAyByayReportPdf } from '../utils/ayByayReportPdf';
-import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
+import { generateMonthlyStatementPdf } from '../utils/monthlyStatementPdf';
+import { MonthlyStatementPrintPortal, MonthlyStatementPrintData } from './MonthlyStatementPrintPortal';
 
 interface MonthlyReportModalProps {
   isOpen: boolean;
@@ -43,41 +43,45 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
   selectedMonth: initialSelectedMonth,
   onMonthChange,
 }) => {
-  // Available months extracted from props, config (managedMonths, monthSheetLinks, activeMonth) + transaction dates
-  const availableMonths = useMemo(() => {
-    const set = new Set<string>(propAvailableMonths);
-    const currentYM = getLocalYearMonth();
-    set.add(currentYM);
+  const currentCalendarMonth = getLocalYearMonth();
 
-    if (config?.activeMonth) set.add(config.activeMonth);
+  // Available months extracted from props, config (managedMonths, activeMonth) + transaction dates
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    const addMonth = (raw?: string | null) => {
+      const clean = String(raw || '').trim();
+      if (/^\d{4}-\d{2}$/.test(clean)) {
+        set.add(clean);
+      }
+    };
+
+    (propAvailableMonths || []).forEach(addMonth);
+    addMonth(currentCalendarMonth);
+    addMonth(config?.activeMonth);
 
     if (config?.managedMonths && Array.isArray(config.managedMonths)) {
-      config.managedMonths.forEach(m => {
-        if (m) set.add(m);
-      });
+      config.managedMonths.forEach(addMonth);
     }
 
-
-
     (transactions || []).forEach((t) => {
-      if (t && t.date && t.date.length >= 7) {
-        set.add(t.date.substring(0, 7));
+      if (t && t.date) {
+        addMonth(getTransactionMonth(t.date));
       }
     });
 
     return Array.from(set).sort().reverse();
-  }, [propAvailableMonths, config, transactions]);
+  }, [propAvailableMonths, config, transactions, currentCalendarMonth]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(
-    () => initialSelectedMonth || config?.activeMonth || availableMonths[0] || getLocalYearMonth()
+    () => initialSelectedMonth || currentCalendarMonth || availableMonths[0]
   );
 
-  // Sync selectedMonth when modal opens or initialSelectedMonth/activeMonth changes
+  // Sync selectedMonth when modal opens or initialSelectedMonth changes
   React.useEffect(() => {
     if (isOpen) {
-      setSelectedMonth(initialSelectedMonth || config?.activeMonth || availableMonths[0] || getLocalYearMonth());
+      setSelectedMonth(initialSelectedMonth || getLocalYearMonth() || availableMonths[0]);
     }
-  }, [isOpen, initialSelectedMonth, config?.activeMonth]);
+  }, [isOpen, initialSelectedMonth]);
 
   // Month specific transactions (chronologically sorted: earliest 1st, later transactions below)
   const monthTransactions = useMemo(() => {
@@ -151,47 +155,44 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
 
   const monthLabel = getMonthBengaliName(selectedMonth);
 
-  const monthlyPrintPayload = useMemo<AyByayReportPrintData>(() => {
-    const combinedCats = [...stats.sortedIncomeCats, ...stats.sortedExpenseCats]
-      .sort((a, b) => b.amount - a.amount)
-      .slice(0, 6)
-      .map(c => ({
-        category: c.category,
-        amount: c.amount,
-        percentage: Math.min(100, Math.round(c.percentage))
-      }));
+  const reportCompanyName =
+    config.companyName && config.companyName.trim() && config.companyName.trim() !== 'স্মার্ট ব্যবস্থাপনা'
+      ? config.companyName.trim()
+      : 'প্রত্যাশা ক্যাবল নেটওয়ার্ক';
 
-    return {
-      kind: 'net_profit',
-      title: `মাসিক আয়-ব্যয় আর্থিক বিবরণী (${monthLabel})`,
-      subtitle: `${monthLabel} মাসের বিস্তারিত লেনদেন, মোট আয়, মোট ব্যয় ও নিট ব্যালেন্স`,
-      companyName: config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
-      periodLabel: monthLabel,
-      currencySymbol,
-      transactions: monthTransactions,
-      categoryBreakdown: combinedCats,
-      totals: {
-        income: stats.totalIncome,
-        expense: stats.totalExpense,
-        net: stats.netBalance
-      }
-    };
-  }, [monthLabel, config.companyName, currencySymbol, monthTransactions, stats]);
+  const dateRangeLabel = useMemo(() => {
+    if (monthTransactions.length === 0) return '';
+    const firstParts = String(monthTransactions[0]?.date || '').split('-');
+    const lastParts = String(monthTransactions[monthTransactions.length - 1]?.date || '').split('-');
+    if (firstParts.length >= 3 && lastParts.length >= 3) {
+      return `${firstParts[2]}-${lastParts[2]}/${firstParts[1]}/${firstParts[0]}`;
+    }
+    return '';
+  }, [monthTransactions]);
+
+  const monthlyStatementData = useMemo<MonthlyStatementPrintData>(() => ({
+    companyName: reportCompanyName,
+    monthLabel,
+    dateRangeLabel,
+    transactions: monthTransactions,
+    totalIncome: stats.totalIncome,
+    totalExpense: stats.totalExpense
+  }), [reportCompanyName, monthLabel, dateRangeLabel, monthTransactions, stats.totalIncome, stats.totalExpense]);
 
   if (!isOpen && !isFullPage) return null;
 
-  // Print via isolated multi-page portal
+  // Print via isolated multi-page portal matching exact on-screen statement
   const handlePrint = () => {
     setIsPrinting(true);
   };
 
-  // Download crisp multi-page A4 PDF
+  // Download crisp multi-page A4 PDF matching exact on-screen statement
   const handleDownloadPdf = async () => {
     if (isDownloadingPdf) return;
     setIsDownloadingPdf(true);
     try {
-      await generateAyByayReportPdf({
-        ...monthlyPrintPayload,
+      await generateMonthlyStatementPdf({
+        ...monthlyStatementData,
         fileNamePrefix: `monthly-statement-${selectedMonth || 'report'}`
       });
     } catch (err) {
@@ -277,11 +278,19 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
               }}
               className="px-3.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-full text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
             >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {getMonthBengaliName(m)} {m === config?.activeMonth ? '(সক্রিয় মাস)' : '(ইতিহাস)'}
-                </option>
-              ))}
+              {availableMonths.map((m) => {
+                const statusTag =
+                  m === currentCalendarMonth
+                    ? '(চলতি মাস)'
+                    : m > currentCalendarMonth
+                    ? '(পরবর্তী মাস)'
+                    : '(ইতিহাস)';
+                return (
+                  <option key={m} value={m}>
+                    {getMonthBengaliName(m)} {statusTag}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -323,10 +332,10 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
           {/* Official Printable Header */}
           <div className="text-center pb-4 border-b border-slate-200 dark:border-slate-800 print:border-slate-300">
             <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white print:text-slate-900 tracking-tight text-center">
-              {config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক'}
+              {reportCompanyName}
             </div>
             <div className="text-sm font-medium text-slate-700 dark:text-slate-300 print:text-slate-700 text-center mt-1">
-              ডিজিটাল ডিস ও ইন্টারনেট সার্ভিস প্রোভাইডার
+              ব্রডব্যান্ড ইন্টারনেট সার্ভিস প্রোভাইডার
             </div>
             <div className="flex justify-between items-center mt-4 border-t border-b border-slate-300 py-2">
               <div className="text-sm font-bold text-slate-900">
@@ -336,7 +345,7 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
                 দৈনিক আয় - ব্যয় হিসাব
               </div>
               <div className="text-sm font-bold text-slate-900">
-                তারিখ : {monthTransactions.length > 0 ? `${monthTransactions[0].date.split('-')[2]}-${monthTransactions[monthTransactions.length-1].date.split('-')[2]}/${monthTransactions[0].date.split('-')[1]}/${monthTransactions[0].date.split('-')[0]}` : ''}
+                তারিখ : {dateRangeLabel}
               </div>
             </div>
           </div>
@@ -368,7 +377,12 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
                     {monthTransactions.map((t, index) => (
                       <tr key={t.id} className="border-b border-slate-300">
                         <td className="py-2 px-1 border-r border-slate-300 text-center">{index + 1}</td>
-                        <td className="py-2 px-1 border-r border-slate-300 whitespace-nowrap text-center">{t.date.split('-')[2]}/{t.date.split('-')[1]}/{t.date.split('-')[0].slice(-2)}</td>
+                        <td className="py-2 px-1 border-r border-slate-300 whitespace-nowrap text-center">
+                          {(() => {
+                            const parts = String(t.date || '').split('-');
+                            return parts.length >= 3 ? `${parts[2]}/${parts[1]}/${parts[0].slice(-2)}` : t.date;
+                          })()}
+                        </td>
                         <td className="py-2 px-1 border-r border-slate-300">{t.description}</td>
                         <td className="py-2 px-1 border-r border-slate-300">{t.note || '-'}</td>
                         <td className="py-2 px-1 border-r border-slate-300 text-center">{isIncomeTransaction(t) ? t.amount : ''}</td>
@@ -431,9 +445,9 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
     return (
       <>
         {content}
-        <AyByayReportPrintPortal
+        <MonthlyStatementPrintPortal
           isOpen={isPrinting}
-          data={monthlyPrintPayload}
+          data={monthlyStatementData}
           onAfterPrint={() => setIsPrinting(false)}
         />
       </>
@@ -447,9 +461,9 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
       className="aybyay-print-modal-root fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto"
     >
       {content}
-      <AyByayReportPrintPortal
+      <MonthlyStatementPrintPortal
         isOpen={isPrinting}
-        data={monthlyPrintPayload}
+        data={monthlyStatementData}
         onAfterPrint={() => setIsPrinting(false)}
       />
     </div>

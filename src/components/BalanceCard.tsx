@@ -335,7 +335,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
     isBn ? toBengaliNumber(formatSignedCurrency(n, 'bn')) : formatSignedCurrency(n, 'en');
 
   const cardBorderClass = !isVisible
-    ? 'border-slate-200/80 dark:border-slate-800 hover:border-rose-200'
+    ? 'border-slate-200/90 dark:border-slate-800'
     : isLoss
     ? 'border-rose-300 dark:border-rose-800/80'
     : isProfit
@@ -343,7 +343,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
     : 'border-slate-200 dark:border-slate-700';
 
   const iconBgClass = !isVisible
-    ? 'from-[#D32F2F] to-[#E52E2E] shadow-rose-500/30'
+    ? 'shadow-sm'
     : isLoss
     ? 'from-rose-600 to-red-600 shadow-rose-500/35'
     : isProfit
@@ -354,17 +354,33 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
     ? 'text-rose-600 dark:text-rose-400'
     : isProfit
     ? 'text-emerald-600 dark:text-emerald-400'
-    : 'text-slate-800 dark:text-slate-100';
+    : 'text-slate-900 dark:text-slate-100';
 
   return (
     <div className="relative px-4 -mt-5 z-20">
       <div
         onClick={handleToggle}
-        className={`relative overflow-hidden w-full bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-md shadow-rose-900/5 dark:shadow-none border flex items-center justify-between gap-2 cursor-pointer select-none active:scale-[0.985] transition-all duration-200 ${cardBorderClass}`}
+        style={
+          !isVisible
+            ? {
+                borderColor: 'var(--brand-border)',
+                boxShadow: '0 8px 22px -12px rgba(var(--brand-ring-rgb), 0.25)'
+              }
+            : undefined
+        }
+        className={`app-theme-card relative overflow-hidden w-full bg-white dark:bg-slate-900 rounded-3xl p-3.5 shadow-md dark:shadow-none border flex items-center justify-between gap-2 cursor-pointer select-none active:scale-[0.985] transition-all duration-200 ${cardBorderClass}`}
       >
         {/* Left Side: ৳ Icon badge */}
         <div className="flex items-center gap-3.5 min-w-0">
           <div
+            style={
+              !isVisible
+                ? {
+                    background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))',
+                    color: 'var(--brand-on-gradient, #ffffff)'
+                  }
+                : undefined
+            }
             className={`w-11 h-11 rounded-full bg-gradient-to-tr shadow-sm flex items-center justify-center text-white text-xl font-bold shrink-0 transition-colors ${iconBgClass}`}
           >
             ৳
@@ -379,7 +395,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
                       ? 'text-rose-600 dark:text-rose-400'
                       : isProfit
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
+                      : 'text-slate-600 dark:text-slate-300'
                   }`}
                 >
                   {isLoss
@@ -397,7 +413,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
                 <h3 className={`text-xl font-extrabold tracking-tight tabular-nums ${amountColorClass}`}>
                   {fmtSigned(companySummary.net)}
                 </h3>
-                <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                <p className="text-[10px] font-medium text-slate-600 dark:text-slate-300 truncate tabular-nums">
                   {isBn
                     ? `আয় ${fmtInline(companySummary.income)} · ব্যয় ${fmtInline(companySummary.expense)}`
                     : `In ${fmtInline(companySummary.income)} · Out ${fmtInline(companySummary.expense)}`}
@@ -405,10 +421,10 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
               </div>
             ) : (
               <div className="animate-in fade-in duration-200 min-w-0">
-                <h4 className="text-[15px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                <h4 className="text-[15px] font-bold text-slate-900 dark:text-white truncate">
                   {t.tap_to_check_balance}
                 </h4>
-                <p className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                   {isBn ? 'ট্যাপ করে কোম্পানির আয় - ব্যয় ব্যালেন্স দেখুন' : 'Tap to reveal company net balance'}
                 </p>
               </div>
@@ -417,7 +433,7 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
         </div>
 
         {/* Right Side: Toggle indicator */}
-        <div className="pr-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors shrink-0">
+        <div className="pr-1 text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white transition-colors shrink-0">
           {isVisible ? (
             <div
               className={`flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full ${
@@ -425,14 +441,20 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
                   ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
                   : isProfit
                   ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
-                  : 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800'
+                  : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800'
               }`}
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span>{isBn ? 'লুকান' : 'Hide'}</span>
             </div>
           ) : (
-            <div className="w-8 h-8 rounded-full bg-slate-50 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+            <div
+              style={{
+                backgroundColor: 'var(--brand-soft-bg)',
+                color: 'var(--brand-text)'
+              }}
+              className="w-8 h-8 rounded-full flex items-center justify-center"
+            >
               <Eye className="w-4 h-4" />
             </div>
           )}

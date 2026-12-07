@@ -99,22 +99,30 @@ export async function generateSalaryReceiptPdf({
   ctx.fill();
 
   // Company Title
+  const resolvedCompanyName =
+    config.companyName && config.companyName.trim() && config.companyName.trim() !== 'স্মার্ট ব্যবস্থাপনা'
+      ? config.companyName.trim()
+      : 'প্রত্যাশা ক্যাবল নেটওয়ার্ক';
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';
-  ctx.font = `700 48px ${fontStack}`;
-  ctx.fillText(config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক', W / 2, 128);
+  ctx.font = `700 44px ${fontStack}`;
+  ctx.fillText(resolvedCompanyName, W / 2, 112);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = `600 22px ${fontStack}`;
+  ctx.fillText('ব্রডব্যান্ড ইন্টারনেট সার্ভিস প্রোভাইডার', W / 2, 148);
 
   ctx.fillStyle = '#cbd5e1';
-  ctx.font = `500 24px ${fontStack}`;
-  ctx.fillText('মাসিক বেতন রশিদ ও পারিশ্রমিক ভাউচার (Official Salary Receipt)', W / 2, 174);
+  ctx.font = `500 20px ${fontStack}`;
+  ctx.fillText('মাসিক বেতন রশিদ ও পারিশ্রমিক ভাউচার (Official Salary Receipt)', W / 2, 182);
 
   // Month Pill
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
-  drawRoundedRect(ctx, W / 2 - 210, 198, 420, 46, 23);
+  drawRoundedRect(ctx, W / 2 - 210, 204, 420, 44, 22);
   ctx.fill();
   ctx.fillStyle = '#ecfdf5';
-  ctx.font = `700 24px ${fontStack}`;
-  ctx.fillText(`বেতন মাস: ${monthLabel}`, W / 2, 229);
+  ctx.font = `700 23px ${fontStack}`;
+  ctx.fillText(`বেতন মাস: ${monthLabel}`, W / 2, 234);
 
   // Status Stamp Pill (Top Right inside content)
   let y = 310;
