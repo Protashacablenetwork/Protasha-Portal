@@ -168,11 +168,15 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                 onClose();
                 onOpenAiAssistant();
               }}
-              className="p-3.5 rounded-2xl bg-blue-600 text-white text-left space-y-1.5 shadow-sm cursor-pointer active:scale-[0.98] transition-transform"
+              className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-left space-y-1.5 shadow-2xs cursor-pointer active:scale-[0.98] transition-transform"
             >
-              <Sparkles className="w-5 h-5" />
-              <div className="text-xs font-extrabold">{isBn ? 'AI হিসাব সহায়ক' : 'AI Assistant'}</div>
-              <div className="text-[10px] text-blue-100">{isBn ? 'তাৎক্ষণিক হিসাব ও প্রশ্ন' : 'Instant Q&A & entry'}</div>
+              <Sparkles className="w-5 h-5 text-blue-600" />
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                {isBn ? 'AI হিসাব সহায়ক' : 'AI Assistant'}
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                {isBn ? 'তাৎক্ষণিক হিসাব ও প্রশ্ন' : 'Instant Q&A & entry'}
+              </div>
             </button>
           )}
 

@@ -2211,6 +2211,21 @@ html.theme-wallpaper-tint.theme-oled-black body {
   color: var(--brand-text);
 }
 
+/* Premium Pull to Refresh */
+@keyframes pcnRotate {
+  to { transform: rotate(360deg); }
+}
+.loader.spinning span {
+  animation: pcnRotate 0.75s linear infinite;
+}
+.loader.success {
+  border-color: #10b981 !important;
+  background-color: #d1fae5;
+}
+.loader.success span {
+  color: #10b981 !important;
+}
+
 
 
 

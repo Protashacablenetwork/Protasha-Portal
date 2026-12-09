@@ -7,7 +7,9 @@ import {
   signInWithPopup, 
   GoogleAuthProvider, 
   onAuthStateChanged, 
-  User 
+  User,
+  setPersistence,
+  browserLocalPersistence
 } from 'firebase/auth';
 import { auth } from './firebase';
 
@@ -53,6 +55,10 @@ export const initDriveAuth = (
 export const signInWithGoogleDrive = async (): Promise<{ user: User; accessToken: string }> => {
   try {
     driveAuthState.isSigningIn = true;
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {}
+
     const authProvider = new GoogleAuthProvider();
     authProvider.addScope(DRIVE_SCOPE);
     authProvider.addScope(SHEETS_SCOPE);
@@ -76,9 +82,18 @@ export const signInWithGoogleDrive = async (): Promise<{ user: User; accessToken
     return { user: result.user, accessToken: driveAuthState.cachedAccessToken };
   } catch (error: any) {
     console.error('Google Drive sign in error:', error);
-    if (error?.code === 'auth/unauthorized-domain') {
+    const errCode = error?.code || '';
+    const errMsg = String(error?.message || '');
+
+    if (errCode === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       throw new Error(`এই ডোমেইনটি (${host}) Firebase Authorized Domains-এ যুক্ত করা নেই। অ্যাডমিনকে Firebase Console -> Authentication -> Settings -> Authorized domains-এ "${host}" যুক্ত করতে বলুন।`);
+    }
+    if (errCode === 'auth/missing-initial-state' || errMsg.includes('missing initial state') || errMsg.includes('sessionStorage')) {
+      throw new Error('ব্রাউজারের স্টোরেজ বা কুকি সেটিংসে বাধা থাকায় জিমেইল সাইন-ইন করা যায়নি। অনুগ্রহ করে ব্রাউজার কুকি ব্লক বন্ধ করুন অথবা সাধারণ মোডে (Incognito ছাড়া) চেষ্টা করুন।');
+    }
+    if (errCode === 'auth/popup-blocked' || errCode === 'auth/cancelled-popup-request' || errMsg.includes('popup')) {
+      throw new Error('ব্রাউজার পপ-আপ ব্লক করেছে। অনুগ্রহ করে পপ-আপ ব্লক অনুমতি দিন এবং আবার চেষ্টা করুন।');
     }
     throw error;
   } finally {

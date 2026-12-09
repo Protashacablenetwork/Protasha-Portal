@@ -12,7 +12,7 @@ export const GlobalFeedbackHost: React.FC = () => {
 
   useEffect(() => {
     const unsubToast = subscribeFeedbackToasts((toast) => {
-      setToasts((prev) => [...prev.slice(-2), toast]);
+      setToasts((prev) => [...prev.filter((t) => t.message !== toast.message).slice(-2), toast]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== toast.id));
       }, 3600);
@@ -39,10 +39,10 @@ export const GlobalFeedbackHost: React.FC = () => {
 
   return (
     <>
-      {/* Non-blocking modern floating toasts */}
+      {/* Non-blocking modern floating toasts positioned cleanly below fixed header */}
       {toasts.length > 0 && (
         <div
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[260] w-[92%] max-w-sm space-y-2 pointer-events-none"
+          className="fixed top-[76px] left-1/2 -translate-x-1/2 z-[260] w-[92%] max-w-sm space-y-2 pointer-events-none"
           aria-live="polite"
         >
           {toasts.map((toast) => {

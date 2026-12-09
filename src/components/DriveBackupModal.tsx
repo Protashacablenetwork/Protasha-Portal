@@ -1575,6 +1575,10 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
                     ? 'গুগল ড্রাইভে আলাদা ফাইল কপি সংরক্ষণ করতে জিমেইল কানেক্ট করুন।'
                     : 'Connect Gmail to also mirror backups into your Google Drive.'}
                 </p>
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 text-left">
+                  <p className="font-bold mb-0.5">⚠️ লক্ষ্য করুন:</p>
+                  <p>{isBn ? 'গুগল সাইন-ইন করার সময় "Google hasn\'t verified this app" বা কোনো ওয়ার্নিং দেখালে ভয়ের কিছু নেই। এগিয়ে যেতে কেবল Continue (অথবা Advanced -> Go to...) এ ক্লিক করুন।' : 'If Google shows "Google hasn\'t verified this app", simply click Continue or Advanced to proceed safely.'}</p>
+                </div>
                 <button
                   type="button"
                   onClick={async () => {

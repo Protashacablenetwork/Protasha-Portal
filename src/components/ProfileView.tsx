@@ -66,6 +66,7 @@ import { useSubViewBack } from '../utils/useSubViewBack';
 import { useAppearanceSettings } from '../utils/appTheme';
 import { AppearanceModal } from './AppearanceModal';
 import { AboutAppModal } from './AboutAppModal';
+import { InAppUpdatePopup } from './InAppUpdatePopup';
 
 interface ProfileViewProps {
   user: UserSession | null;
@@ -232,6 +233,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
   const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
+  const [isPreviewUpdateOpen, setIsPreviewUpdateOpen] = useState(false);
   const { settings: appearanceSettings, preset: activeAccentPreset } = useAppearanceSettings();
 
   useSubViewBack(
@@ -261,10 +263,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     try {
       const res = await checkForAppUpdates();
       setUpdateResult(res);
-      setIsUpdateModalOpen(true);
 
-      if (onUpdateChecked) {
+      if (res.status === 'update_available' && !isAdmin && onUpdateChecked) {
         onUpdateChecked(res);
+      } else {
+        setIsUpdateModalOpen(true);
+        if (onUpdateChecked) {
+          onUpdateChecked(res);
+        }
       }
 
       if (res.status === 'update_available') {
@@ -1902,28 +1908,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           <span className="text-[9px] text-slate-500 font-mono truncate max-w-[150px]">{user.gmail}</span>
                         </div>
                       ) : (
-                        <button 
-                          onClick={async () => {
-                            try {
-                              setIsSaving(true);
-                              const result = await signInWithGoogleDrive();
-                              if (result.user.email && onBindMethods) {
-                                await onBindMethods({ gmail: result.user.email });
-                                setModalSuccessMsg(isBn ? 'জিমেইল সফলভাবে সংযুক্ত হয়েছে!' : 'Gmail linked successfully!');
-                                sounds.playSuccess();
+                        <div className="flex flex-col items-end gap-1.5">
+                          <button 
+                            onClick={async () => {
+                              try {
+                                setIsSaving(true);
+                                const result = await signInWithGoogleDrive();
+                                if (result.user.email && onBindMethods) {
+                                  await onBindMethods({ gmail: result.user.email });
+                                  setModalSuccessMsg(isBn ? 'জিমেইল সফলভাবে সংযুক্ত হয়েছে!' : 'Gmail linked successfully!');
+                                  sounds.playSuccess();
+                                }
+                              } catch (err: any) {
+                                setEditError(err.message || (isBn ? 'জিমেইল সংযোগ ব্যর্থ হয়েছে' : 'Gmail linking failed'));
+                              } finally {
+                                setIsSaving(false);
                               }
-                            } catch (err: any) {
-                              setEditError(err.message || (isBn ? 'জিমেইল সংযোগ ব্যর্থ হয়েছে' : 'Gmail linking failed'));
-                            } finally {
-                              setIsSaving(false);
-                            }
-                          }}
-                          disabled={isSaving}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold active:scale-95 transition-all flex items-center gap-1 disabled:opacity-50"
-                        >
-                          {isSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <UploadCloud className="w-3 h-3" />}
-                          <span>{isBn ? 'কানেক্ট জিমেইল' : 'Connect Gmail'}</span>
-                        </button>
+                            }}
+                            disabled={isSaving}
+                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold active:scale-95 transition-all flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {isSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <UploadCloud className="w-3 h-3" />}
+                            <span>{isBn ? 'কানেক্ট জিমেইল' : 'Connect Gmail'}</span>
+                          </button>
+                          <span className="text-[9px] text-amber-600 dark:text-amber-400 font-medium max-w-[150px] text-right">
+                            {isBn ? 'ওয়ার্নিং আসলে Continue ক্লিক করুন' : 'Click Continue if warning shows'}
+                          </span>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2092,80 +2103,92 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={isPublishingUpdate}
-                    onClick={async () => {
-                      if (!adminNewVersion.trim()) {
-                        setSuccessToastMessage(isBn ? 'দয়া করে নতুন ভার্সন নম্বর লিখুন' : 'Please enter new version number');
-                        setShowSuccessToast(true);
-                        return;
-                      }
-                      setIsPublishingUpdate(true);
-                      sounds.playTap();
-                      try {
-                        const newBuild = Math.max(
-                          (updateResult?.latestBuildNumber || 265) + 1,
-                          selectedUpdatePackage?.manifest?.buildNumber || 0
-                        );
-                        const releaseData = {
-                          version: adminNewVersion.trim(),
-                          buildNumber: newBuild,
-                          releaseDate: new Date().toISOString().split('T')[0],
-                          titleBn: selectedUpdatePackage?.manifest?.titleBn || (isBn ? 'নতুন ইন-অ্যাপ আপডেট ও ফিচারসমূহ' : 'New In-App Update & Features'),
-                          titleEn: selectedUpdatePackage?.manifest?.titleEn || 'New In-App Update & Features',
-                          featuresBn: adminNewFeatures.trim() ? adminNewFeatures.split('\n').filter(Boolean) : ['সকল ইউজার ও এডমিন প্যানেলের জন্য নতুন আপডেট ও সিকিউরিটি প্যাচ।'],
-                          featuresEn: selectedUpdatePackage?.manifest?.featuresEn?.length
-                            ? selectedUpdatePackage.manifest.featuresEn
-                            : ['New update & security patch for all users and admin panels.'],
-                          ...(selectedUpdatePackage
-                            ? {
-                                packageFileName: selectedUpdatePackage.fileName,
-                                packageSizeBytes: selectedUpdatePackage.fileSizeBytes,
-                                packageFileCount: selectedUpdatePackage.totalFiles
-                              }
-                            : {}),
-                          updatedAt: new Date().toISOString()
-                        };
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        setIsPreviewUpdateOpen(true);
+                      }}
+                      className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-300 text-xs font-bold shadow-xs hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                    >
+                      {isBn ? 'প্রিভিউ' : 'Preview'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isPublishingUpdate}
+                      onClick={async () => {
+                        if (!adminNewVersion.trim()) {
+                          setSuccessToastMessage(isBn ? 'দয়া করে নতুন ভার্সন নম্বর লিখুন' : 'Please enter new version number');
+                          setShowSuccessToast(true);
+                          return;
+                        }
+                        setIsPublishingUpdate(true);
+                        sounds.playTap();
+                        try {
+                          const newBuild = Math.max(
+                            (updateResult?.latestBuildNumber || 265) + 1,
+                            selectedUpdatePackage?.manifest?.buildNumber || 0
+                          );
+                          const releaseData = {
+                            version: adminNewVersion.trim(),
+                            buildNumber: newBuild,
+                            releaseDate: new Date().toISOString().split('T')[0],
+                            titleBn: selectedUpdatePackage?.manifest?.titleBn || (isBn ? 'নতুন ইন-অ্যাপ আপডেট ও ফিচারসমূহ' : 'New In-App Update & Features'),
+                            titleEn: selectedUpdatePackage?.manifest?.titleEn || 'New In-App Update & Features',
+                            featuresBn: adminNewFeatures.trim() ? adminNewFeatures.split('\n').filter(Boolean) : ['সকল ইউজার ও এডমিন প্যানেলের জন্য নতুন আপডেট ও সিকিউরিটি প্যাচ।'],
+                            featuresEn: selectedUpdatePackage?.manifest?.featuresEn?.length
+                              ? selectedUpdatePackage.manifest.featuresEn
+                              : ['New update & security patch for all users and admin panels.'],
+                            ...(selectedUpdatePackage
+                              ? {
+                                  packageFileName: selectedUpdatePackage.fileName,
+                                  packageSizeBytes: selectedUpdatePackage.fileSizeBytes,
+                                  packageFileCount: selectedUpdatePackage.totalFiles
+                                }
+                              : {}),
+                            updatedAt: new Date().toISOString()
+                          };
 
-                        await safeSetDoc(doc(db, 'settings', 'app_version'), releaseData);
+                          await safeSetDoc(doc(db, 'settings', 'app_version'), releaseData);
 
-                        const broadcastRef = doc(db, 'settings', 'broadcast_notifications');
-                        const bSnap = await getDoc(broadcastRef);
-                        const existingList = bSnap.exists() && Array.isArray(bSnap.data()?.list) ? bSnap.data().list : [];
-                        const newNotif = {
-                          id: `notif_update_${Date.now()}`,
-                          titleBn: `নতুন অ্যাপ আপডেট প্রকাশিত হয়েছে (v${adminNewVersion.trim()})`,
-                          titleEn: `New App Update Published (v${adminNewVersion.trim()})`,
-                          bodyBn: adminNewFeatures.trim() || 'নতুন সংস্করণ এবং উন্নত ফিচারসমূহ ইনস্টল করতে আপডেট করুন।',
-                          bodyEn: releaseData.titleEn,
-                          date: new Date().toISOString().split('T')[0],
-                          timeBn: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
-                          timeEn: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-                          type: 'info',
-                          isGlobal: true
-                        };
-                        await safeSetDoc(broadcastRef, { list: [newNotif, ...existingList].slice(0, 50), updatedAt: new Date().toISOString() }, { merge: true });
+                          const broadcastRef = doc(db, 'settings', 'broadcast_notifications');
+                          const bSnap = await getDoc(broadcastRef);
+                          const existingList = bSnap.exists() && Array.isArray(bSnap.data()?.list) ? bSnap.data().list : [];
+                          const newNotif = {
+                            id: `notif_update_${Date.now()}`,
+                            titleBn: `নতুন অ্যাপ আপডেট প্রকাশিত হয়েছে (v${adminNewVersion.trim()})`,
+                            titleEn: `New App Update Published (v${adminNewVersion.trim()})`,
+                            bodyBn: adminNewFeatures.trim() || 'নতুন সংস্করণ এবং উন্নত ফিচারসমূহ ইনস্টল করতে আপডেট করুন।',
+                            bodyEn: releaseData.titleEn,
+                            date: new Date().toISOString().split('T')[0],
+                            timeBn: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
+                            timeEn: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+                            type: 'info',
+                            isGlobal: true
+                          };
+                          await safeSetDoc(broadcastRef, { list: [newNotif, ...existingList].slice(0, 50), updatedAt: new Date().toISOString() }, { merge: true });
 
-                        setSelectedUpdatePackage(null);
-                        setUpdatePackageError('');
-                        setSuccessToastMessage(isBn ? 'নতুন আপডেট সফলভাবে প্রকাশিত হয়েছে! সকল ইউজার ও এডমিন প্যানেল আপডেট নোটিফিকেশন পাবে।' : 'New update successfully published! All users and admin panel will receive the update notification.');
-                        setShowSuccessToast(true);
-                        setIsUpdateModalOpen(false);
-                        sounds.playSuccess();
-                      } catch (err) {
-                        console.error('Publish update error:', err);
-                        setSuccessToastMessage(isBn ? 'আপডেট প্রকাশ ব্যর্থ হয়েছে' : 'Failed to publish update');
-                        setShowSuccessToast(true);
-                      } finally {
-                        setIsPublishingUpdate(false);
-                      }
-                    }}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-tr from-amber-600 to-rose-600 text-white text-xs font-bold shadow-md shadow-amber-600/30 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    {isPublishingUpdate ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
-                    <span>{isBn ? 'নতুন আপডেট ক্লাউডে প্রকাশ করুন (ইন-অ্যাপ আপডেট)' : 'Publish Update to Cloud (In-App Update)'}</span>
-                  </button>
+                          setSelectedUpdatePackage(null);
+                          setUpdatePackageError('');
+                          setSuccessToastMessage(isBn ? 'নতুন আপডেট সফলভাবে প্রকাশিত হয়েছে! সকল ইউজার ও এডমিন প্যানেল আপডেট নোটিফিকেশন পাবে।' : 'New update successfully published! All users and admin panel will receive the update notification.');
+                          setShowSuccessToast(true);
+                          setIsUpdateModalOpen(false);
+                          sounds.playSuccess();
+                        } catch (err) {
+                          console.error('Publish update error:', err);
+                          setSuccessToastMessage(isBn ? 'আপডেট প্রকাশ ব্যর্থ হয়েছে' : 'Failed to publish update');
+                          setShowSuccessToast(true);
+                        } finally {
+                          setIsPublishingUpdate(false);
+                        }
+                      }}
+                      className="flex-1 py-2.5 rounded-xl bg-gradient-to-tr from-amber-600 to-rose-600 text-white text-xs font-bold shadow-md shadow-amber-600/30 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {isPublishingUpdate ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                      <span>{isBn ? 'নতুন আপডেট ক্লাউডে প্রকাশ করুন' : 'Publish Update to Cloud'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2306,6 +2329,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         lang={lang}
         onClose={() => setIsAboutAppModalOpen(false)}
       />
+
+      {/* Admin Preview of In-App Update Rocket Modal */}
+      {isPreviewUpdateOpen && (
+        <InAppUpdatePopup
+          isPreview
+          lang={lang}
+          updateResult={{
+            status: 'update_available',
+            currentVersion: CURRENT_APP_VERSION,
+            latestVersion: adminNewVersion.trim() || CURRENT_APP_VERSION,
+            currentBuildNumber: 270,
+            latestBuildNumber: 271,
+            hasNewFeatures: true,
+            checkedAt: Date.now(),
+            releaseInfo: {
+              version: adminNewVersion.trim() || CURRENT_APP_VERSION,
+              buildNumber: 271,
+              releaseDate: new Date().toISOString().split('T')[0],
+              titleBn: 'নতুন ইন-অ্যাপ আপডেট',
+              titleEn: 'New In-App Update',
+              featuresBn: adminNewFeatures.trim()
+                ? adminNewFeatures.split('\n').filter(Boolean)
+                : [
+                    'আরও দ্রুত ও মসৃণ ডাউনলোড ও লোডিং',
+                    'উন্নত স্থায়িত্ব ও স্মার্ট পারফরম্যান্স',
+                    'সেরা অভিজ্ঞতার জন্য বাগ ফিক্স'
+                  ],
+              featuresEn: adminNewFeatures.trim()
+                ? adminNewFeatures.split('\n').filter(Boolean)
+                : [
+                    'Faster & smoother downloads',
+                    'Better stability & performance',
+                    'Bug fixes for best experience'
+                  ]
+            }
+          }}
+          onLater={() => setIsPreviewUpdateOpen(false)}
+          onSkip={() => setIsPreviewUpdateOpen(false)}
+        />
+      )}
     </div>
   );
 };

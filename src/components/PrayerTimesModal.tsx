@@ -812,47 +812,25 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
                 ============================================================ */}
             <section className="rounded-[28px] sm:rounded-[36px] bg-gradient-to-br from-[#04362c] via-[#052922] to-[#021914] border border-emerald-500/35 shadow-2xl overflow-hidden text-white">
               <div className="p-4 sm:p-6 space-y-4">
-                {/* Header Row: Title, District & Location Controls */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-black text-amber-300">
-                      <Moon className="w-4 h-4 shrink-0" />
-                      <span>আপনার লোকেশনের সেহরি ও ইফতার সময়সূচী</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-emerald-200/85">
-                      <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="text-white font-black">{district.nameBn} ({district.divisionBn} বিভাগ)</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {locationSource === 'gps'
-                          ? 'লাইভ GPS'
-                          : locationSource === 'ip'
-                            ? 'অটো লোকেশন'
-                            : locationSource === 'manual'
-                              ? 'নির্বাচিত জেলা'
-                              : 'লোকেশন ভিত্তিক'}
-                      </span>
-                    </div>
+                {/* Header Row: Title & Active District */}
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-black text-amber-300">
+                    <Moon className="w-4 h-4 shrink-0" />
+                    <span>আপনার লোকেশনের সেহরি ও ইফতার সময়সূচী</span>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleAutoDetect}
-                      disabled={isAutoLocating}
-                      className="min-h-[44px] px-3 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/35 text-xs font-black text-emerald-100 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <Navigation className={`w-3.5 h-3.5 text-amber-300 ${isAutoLocating ? 'animate-spin' : ''}`} />
-                      <span>{isAutoLocating ? 'খুঁজছে...' : 'লাইভ GPS'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleOpenPicker}
-                      className="min-h-[44px] px-3 py-2 rounded-xl bg-[#00221b] hover:bg-[#002f26] border border-amber-400/35 text-xs font-black text-amber-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <MapPin className="w-3.5 h-3.5 shrink-0" />
-                      <span>৬৪ জেলা</span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-emerald-200/85">
+                    <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="text-white font-black">{district.nameBn} ({district.divisionBn} বিভাগ)</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {locationSource === 'gps'
+                        ? 'লাইভ GPS'
+                        : locationSource === 'ip'
+                          ? 'অটো লোকেশন'
+                          : locationSource === 'manual'
+                            ? 'নির্বাচিত জেলা'
+                            : 'লোকেশন ভিত্তিক'}
+                    </span>
                   </div>
                 </div>
 

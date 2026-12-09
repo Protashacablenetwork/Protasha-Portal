@@ -49,7 +49,7 @@ import { savePersistentImage, getPersistentImage, getSyncPersistentImage, delete
 import { ArrowLeft, ExternalLink, Lock, ShieldAlert, Trash2, Zap } from 'lucide-react';
 
 // Core initial-screen components
-import { Header } from './components/Header';
+import { Header, HeaderTopBar, ScenicLandscapeBanner } from './components/Header';
 import { BalanceCard } from './components/BalanceCard';
 import { PrimaryFeatureCards, OperationsHubCards } from './components/PrimaryFeatureCards';
 import { PromoCarousel } from './components/PromoCarousel';
@@ -177,6 +177,9 @@ const AppGuideModal = React.lazy(() =>
 const HelpCenterModal = React.lazy(() =>
   import('./components/HelpCenterModal').then((m) => ({ default: m.HelpCenterModal }))
 );
+const InAppUpdatePopup = React.lazy(() =>
+  import('./components/InAppUpdatePopup').then((m) => ({ default: m.InAppUpdatePopup }))
+);
 import type { AiEntryPayload } from './components/AiAssistantModal';
 const AyByayPortal = React.lazy(() =>
   import('./portals/ayByay/App').then((m) => ({ default: m.AyByayPortal }))
@@ -186,6 +189,7 @@ const BillManagerPortal = React.lazy(() =>
 );
 import type { WeatherData, DistrictInfo } from './utils/weatherService';
 import type { PrayerTimings } from './utils/prayerTimeService';
+import { PullToRefresh } from './components/PullToRefresh';
 import { safeStorage } from './utils/safeStorage';
 import {
   canAddTransactions,
@@ -1798,6 +1802,13 @@ export default function App() {
 
   const refreshAllData = useCallback(async () => {
     try {
+      import('./utils/weatherService')
+        .then(({ fetchLiveWeather }) => fetchLiveWeather(true))
+        .then((w) => {
+          if (w) setWeatherData(w);
+        })
+        .catch(() => {});
+
       const [{ db, staffDb }, { collection, doc, getDoc, getDocs }] = await Promise.all([
         loadFirebase(),
         loadFirestore()
@@ -2376,6 +2387,8 @@ export default function App() {
 
   // In-app toast for Sehri/Iftar reminder or permission notices
   const [appToast, setAppToast] = useState<{ title: string; body?: string; tone?: 'emerald' | 'amber' } | null>(null);
+  const [inAppUpdatePopup, setInAppUpdatePopup] = useState<UpdateCheckResult | null>(null);
+  const dismissedUpdateSigRef = useRef<string>('');
 
   const showAppToast = useCallback((title: string, body?: string, tone: 'emerald' | 'amber' = 'emerald', durationMs: number = 6000) => {
     setAppToast({ title, body, tone });
@@ -2575,55 +2588,53 @@ export default function App() {
     };
   }, [Boolean(user), currentDistrict, showAppToast]);
 
-  // Handle manual or automatic app update check & trigger notification only once per genuine new update
+  // Handle manual or automatic app update check & display in-app update popup
   const handleUpdateCheckResult = useCallback(
     async (res: UpdateCheckResult, isBackgroundCheck: boolean = false) => {
       if (res.status === 'update_available') {
         const {
           buildUpdateNotificationItem,
+          getUpdateSignature,
           hasUpdateBeenNotified,
+          LAST_ACK_VERSION_KEY,
           markUpdateNotified
         } = await import('./utils/appVersion');
 
-        if (isBackgroundCheck && hasUpdateBeenNotified(res)) {
-          return;
+        const sig = getUpdateSignature(res);
+        const ackKey = `${res.releaseInfo.version}_${res.releaseInfo.buildNumber}`;
+        const isSkipped = safeStorage.getItem(LAST_ACK_VERSION_KEY) === ackKey;
+
+        if (!isBackgroundCheck || !hasUpdateBeenNotified(res)) {
+          const updateNotif = buildUpdateNotificationItem(res);
+          setNotifications(prev => {
+            if (prev.some(n => n.id === updateNotif.id)) return prev;
+            const next = [updateNotif, ...prev];
+            try {
+              safeStorage.setItem('protyasha_notifications', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+
+          markUpdateNotified(res);
+
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              const firstFeature = lang === 'bn'
+                ? (res.releaseInfo.featuresBn[0] || res.releaseInfo.titleBn)
+                : (res.releaseInfo.featuresEn[0] || res.releaseInfo.titleEn);
+              new Notification(updateNotif.titleBn, {
+                body: firstFeature
+              });
+            } catch {}
+          }
         }
 
-        const updateNotif = buildUpdateNotificationItem(res);
-        setNotifications(prev => {
-          if (prev.some(n => n.id === updateNotif.id)) return prev;
-          const next = [updateNotif, ...prev];
-          try {
-            safeStorage.setItem('protyasha_notifications', JSON.stringify(next));
-          } catch {}
-          return next;
-        });
-
-        const firstFeature = lang === 'bn'
-          ? (res.releaseInfo.featuresBn[0] || res.releaseInfo.titleBn)
-          : (res.releaseInfo.featuresEn[0] || res.releaseInfo.titleEn);
-
-        showAppToast(
-          lang === 'bn'
-            ? `নতুন অ্যাপ আপডেট পাওয়া গেছে (v${res.latestVersion})`
-            : `New App Update Available (v${res.latestVersion})`,
-          firstFeature,
-          'amber',
-          8000
-        );
-
-        markUpdateNotified(res);
-
-        if (
-          typeof window !== 'undefined' &&
-          'Notification' in window &&
-          Notification.permission === 'granted'
-        ) {
-          try {
-            new Notification(updateNotif.titleBn, {
-              body: firstFeature
-            });
-          } catch {}
+        if (!isBackgroundCheck || (!isSkipped && dismissedUpdateSigRef.current !== sig)) {
+          setInAppUpdatePopup(res);
         }
       } else if (!isBackgroundCheck && res.status === 'up_to_date') {
         showAppToast(
@@ -5547,8 +5558,7 @@ export default function App() {
             {/* View Switcher by Tab */}
             {activeTab === 'home' && (
               <div className="flex-1 pb-[120px]">
-                {/* Header with scenic landscape and Notification Bell */}
-                <Header
+                <HeaderTopBar
                   lang={lang}
                   user={user}
                   adminAvatar={adminAvatar}
@@ -5575,6 +5585,8 @@ export default function App() {
                     pushHistoryStep();
                   }}
                 />
+                <PullToRefresh onRefresh={refreshAllData} lang={lang}>
+                <ScenicLandscapeBanner lang={lang} weatherData={weatherData} />
 
                 {/* Tap to Check Balance Card */}
                 <BalanceCard balance={totalBalance} lang={lang} />
@@ -5821,6 +5833,7 @@ export default function App() {
                     pushHistoryStep();
                   }}
                 />
+                </PullToRefresh>
               </div>
             )}
 
@@ -7034,6 +7047,24 @@ export default function App() {
               ✕
             </button>
           </div>
+        )}
+
+        {/* In-App Update Rocket Modal */}
+        {inAppUpdatePopup && (
+          <React.Suspense fallback={null}>
+            <InAppUpdatePopup
+              updateResult={inAppUpdatePopup}
+              lang={lang}
+              onLater={() => {
+                dismissedUpdateSigRef.current = `${inAppUpdatePopup.latestVersion}_${inAppUpdatePopup.latestBuildNumber}${inAppUpdatePopup.swUpdateReady ? '_sw' : ''}`;
+                setInAppUpdatePopup(null);
+              }}
+              onSkip={() => {
+                dismissedUpdateSigRef.current = `${inAppUpdatePopup.latestVersion}_${inAppUpdatePopup.latestBuildNumber}${inAppUpdatePopup.swUpdateReady ? '_sw' : ''}`;
+                setInAppUpdatePopup(null);
+              }}
+            />
+          </React.Suspense>
         )}
 
       </div>
