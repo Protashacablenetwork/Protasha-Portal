@@ -14,9 +14,9 @@ import {
   Wallet
 } from 'lucide-react';
 import { Language, StaffAccount, UserSession } from '../types';
-import { formatCurrency, formatSignedCurrency, toBengaliNumber } from '../utils/formatters';
+import { formatCurrency, formatSignedCurrency, formatPercentage, toBengaliNumber } from '../utils/formatters';
 import { getMonthBengaliName } from '../portals/ayByay/data/categories';
-import { OwnerDividendBreakdown, recordOwnerDividendDeduction } from '../utils/ownerDueSync';
+import { OwnerDividendBreakdown, recordOwnerDueWaterfallSettlement } from '../utils/ownerDueSync';
 import { sounds } from '../utils/audio';
 
 interface OwnerDetailViewProps {
@@ -67,12 +67,25 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
     grossShare,
     signedShareAmount,
     matchedAccounts,
+    matchedStaffAccounts,
+    isAlsoStaff,
+    staffRoles,
+    monthlySalaryPayableBeforeDeduction,
+    salaryAlreadyPaidInPayroll,
+    deductedFromSalary,
+    settledFromSalary,
+    plannedFromSalary,
+    remainingSalaryPayable,
+    dueAfterSalaryDeduction,
     totalDue,
     totalCollected,
     applicableCompanyDue,
+    settledFromDividend,
+    plannedFromDividend,
     deductedAmount,
     netPayable,
     unpaidDueAfterDividend,
+    remainingUnsettledDueNow,
     transactions
   } = breakdown;
 
@@ -92,25 +105,23 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
 
   const monthLabel = isBn ? getMonthBengaliName(selectedMonth) : selectedMonth;
   const hasDue = applicableCompanyDue > 0;
-  const hasDeduction = deductedAmount > 0;
-
-  const alreadySettledThisMonth = transactions.some(
-    (t) =>
-      t.type === 'collection' &&
-      (t.reference?.includes(selectedMonth) ||
-        (t.note?.includes('লভ্যাংশ থেকে কর্তন') && t.date?.startsWith(selectedMonth)))
-  );
+  const hasDeduction = deductedAmount > 0 || deductedFromSalary > 0;
+  const totalDeductionAllSources = deductedFromSalary + deductedAmount;
+  const totalPlannedToSettle = plannedFromSalary + plannedFromDividend;
+  const totalAlreadySettled = settledFromSalary + settledFromDividend;
 
   const renderAmount = (amount: number) => formatCurrency(amount, lang);
 
   const handleConfirmSettle = async () => {
-    if (!isAdmin || isSettling || deductedAmount <= 0) return;
+    if (!isAdmin || isSettling || totalPlannedToSettle <= 0) return;
     setIsSettling(true);
     try {
-      const { settledAmount } = await recordOwnerDividendDeduction({
+      const { settledSalary, settledDividend, settledAmount } = await recordOwnerDueWaterfallSettlement({
         staffAccounts,
         matchedAccounts,
-        amountToDeduct: deductedAmount,
+        matchedStaffAccounts,
+        salaryAmountToDeduct: plannedFromSalary,
+        dividendAmountToDeduct: plannedFromDividend,
         selectedMonth,
         monthLabel,
         ownerName: owner.name,
@@ -119,15 +130,22 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
       });
       if (settledAmount > 0) {
         sounds.playSuccess();
+        const parts: string[] = [];
+        if (settledSalary > 0) {
+          parts.push(isBn ? `স্টাফ বেতন থেকে ${renderAmount(settledSalary)}` : `${renderAmount(settledSalary)} from salary`);
+        }
+        if (settledDividend > 0) {
+          parts.push(isBn ? `লভ্যাংশ থেকে ${renderAmount(settledDividend)}` : `${renderAmount(settledDividend)} from dividend`);
+        }
         setSettleMessage(
           isBn
-            ? `${renderAmount(settledAmount)} কোম্পানি পাওনা থেকে সফলভাবে কর্তন ও সমন্বয় করা হয়েছে।`
-            : `${renderAmount(settledAmount)} deducted and settled against company due.`
+            ? `${parts.join(' এবং ')} (মোট ${renderAmount(settledAmount)}) সফলভাবে সমন্বয় ও সংরক্ষণ করা হয়েছে।`
+            : `${parts.join(' and ')} (Total ${renderAmount(settledAmount)}) settled successfully.`
         );
       }
       setIsConfirmingSettle(false);
     } catch (err) {
-      console.error('Owner dividend deduction settlement failed:', err);
+      console.error('Owner due waterfall settlement failed:', err);
       setSettleMessage(
         isBn ? 'পাওনা সমন্বয় সংরক্ষণ করা যায়নি, আবার চেষ্টা করুন।' : 'Could not save deduction.'
       );
@@ -246,9 +264,16 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
               )}
 
               <div className="flex-1 min-w-0">
-                <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
-                  {owner.name}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug">
+                    {owner.name}
+                  </h3>
+                  {isAlsoStaff && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 text-[10.5px] font-extrabold whitespace-nowrap">
+                      {isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff (Same Person)'}
+                    </span>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 mt-1 flex-wrap">
                   <span
@@ -270,8 +295,9 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                     ·
                   </span>
                   <span className="font-semibold tabular-nums">
-                    {sharePercentage.toFixed(2)}% {isBn ? 'অংশীদারিত্ব' : 'Ownership'}
+                    {isBn ? toBengaliNumber(formatPercentage(sharePercentage, 'en', 2)) : formatPercentage(sharePercentage, 'en', 2)}% {isBn ? 'অংশীদারিত্ব' : 'Ownership'}
                   </span>
+                  {/* staff role badge already shown at top */}
                   <span aria-hidden="true" className="text-slate-400">
                     ·
                   </span>
@@ -339,10 +365,10 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                       ? isBn
                         ? 'লাভ ক্যাশ রিজার্ভে সংরক্ষিত (বণ্টনযোগ্য ৳ ০)'
                         : 'Retained in Cash Reserve'
-                      : hasDeduction
+                      : deductedAmount > 0
                       ? isBn
-                        ? 'কোম্পানি পাওনা কর্তনের পর চূড়ান্ত প্রাপ্য লভ্যাংশ'
-                        : 'Final Net Dividend After Due Deduction'
+                        ? 'বেতন ও লভ্যাংশ কর্তনের পর চূড়ান্ত প্রাপ্য লভ্যাংশ'
+                        : 'Final Net Dividend After Deductions'
                       : isBn
                       ? 'মালিকের প্রাপ্য নিট লভ্যাংশ'
                       : 'Owner Net Payable Dividend'}
@@ -359,14 +385,22 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                       ? isBn
                         ? `${monthLabel} মাসের মোট লাভ (${renderAmount(netProfit)}) এডমিন ক্যাশ রিজার্ভে রাখা হয়েছে`
                         : `All profit kept in admin cash reserve`
-                      : hasDeduction
+                      : deductedFromSalary > 0 && deductedAmount > 0
+                      ? isBn
+                        ? `বেতন থেকে ${renderAmount(deductedFromSalary)} ও লভ্যাংশ থেকে ${renderAmount(deductedAmount)} কর্তন করা হয়েছে`
+                        : `${renderAmount(deductedFromSalary)} from salary & ${renderAmount(deductedAmount)} from dividend deducted`
+                      : deductedFromSalary > 0
+                      ? isBn
+                        ? `স্টাফ বেতন থেকেই সম্পূর্ণ ${renderAmount(deductedFromSalary)} পাওনা কর্তন হয়েছে (লভ্যাংশ অক্ষুণ্ণ)`
+                        : `Full ${renderAmount(deductedFromSalary)} due deducted from Staff Salary`
+                      : deductedAmount > 0
                       ? isBn
                         ? `মোট শেয়ার ${renderAmount(grossShare)} থেকে ${renderAmount(deductedAmount)} কোম্পানি পাওনা কর্তন করা হয়েছে`
                         : `${renderAmount(deductedAmount)} company due deducted from ${renderAmount(grossShare)} gross dividend`
                       : hasDue
                       ? isBn
-                        ? `বকেয়া কোম্পানি পাওনা ${renderAmount(applicableCompanyDue)}`
-                        : `Pending company due ${renderAmount(applicableCompanyDue)}`
+                        ? `${monthLabel} মাসের বকেয়া কোম্পানি পাওনা ${renderAmount(applicableCompanyDue)}`
+                        : `Pending ${monthLabel} company due ${renderAmount(applicableCompanyDue)}`
                       : isBn
                       ? `${monthLabel} মাসের বণ্টনযোগ্য তহবিল (${renderAmount(resolvedDistributable)}) থেকে ${toBengaliNumber(shareUnits)}/${toBengaliNumber(totalShareUnits)} অংশ`
                       : `From ${renderAmount(resolvedDistributable)} distributable pool (${shareUnits}/${totalShareUnits} share)`}
@@ -379,7 +413,9 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
             </div>
 
             {(hasDue || hasDeduction) && (
-              <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800 bg-slate-50/80 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 text-center">
+              <div className={`grid divide-x divide-slate-100 dark:divide-slate-800 bg-slate-50/80 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 text-center ${
+                isAlsoStaff && deductedFromSalary > 0 ? 'grid-cols-4' : 'grid-cols-3'
+              }`}>
                 <div className="p-2.5 sm:p-3">
                   <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                     {isBn ? 'মোট লভ্যাংশ' : 'Gross Share'}
@@ -388,9 +424,19 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                     {renderAmount(grossShare)}
                   </p>
                 </div>
+                {isAlsoStaff && deductedFromSalary > 0 && (
+                  <div className="p-2.5 sm:p-3">
+                    <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      {isBn ? 'বেতন কর্তন' : 'Salary Deduct'}
+                    </p>
+                    <p className="text-xs sm:text-sm font-black text-indigo-600 dark:text-indigo-400 tabular-nums mt-0.5">
+                      -{renderAmount(deductedFromSalary)}
+                    </p>
+                  </div>
+                )}
                 <div className="p-2.5 sm:p-3">
                   <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                    {isBn ? 'পাওনা কর্তন' : 'Deduction'}
+                    {isBn ? 'লভ্যাংশ কর্তন' : 'Div. Deduct'}
                   </p>
                   <p className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
                     -{renderAmount(deductedAmount)}
@@ -455,7 +501,7 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                     : `Owner Share Ratio (${shareUnits} / ${totalShareUnits})`}
                 </span>
                 <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                  {sharePercentage.toFixed(2)}%
+                  {isBn ? toBengaliNumber(formatPercentage(sharePercentage, 'en', 2)) : formatPercentage(sharePercentage, 'en', 2)}%
                 </span>
               </div>
 
@@ -473,15 +519,13 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
               <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 bg-rose-50/50 dark:bg-rose-950/20">
                 <div>
                   <p className="text-slate-800 dark:text-slate-200 font-bold">
-                    {isBn ? 'মালিকের নিকট কোম্পানি পাওনা (বকেয়া)' : 'Outstanding Company Due'}
+                    {isBn ? `মালিকের নিকট কোম্পানি পাওনা (${monthLabel})` : `Company Due (${monthLabel} Only)`}
                   </p>
-                  {matchedAccounts.length > 0 && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {isBn
-                        ? `মোট পাওনা: ${renderAmount(totalDue)} · পূর্বে জমা/সমন্বয়: ${renderAmount(totalCollected)}`
-                        : `Total Due: ${renderAmount(totalDue)} · Collected: ${renderAmount(totalCollected)}`}
-                    </p>
-                  )}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                    {isBn
+                      ? `শুধু ${monthLabel} মাসের পাওনা: ${renderAmount(totalDue)} · জমা/সমন্বয়: ${renderAmount(totalCollected)}`
+                      : `${monthLabel} Total Due: ${renderAmount(totalDue)} · Collected: ${renderAmount(totalCollected)}`}
+                  </p>
                 </div>
                 <span
                   className={`font-black tabular-nums ${
@@ -492,12 +536,43 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                 </span>
               </div>
 
+              {isAlsoStaff && (
+                <>
+                  <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 bg-indigo-50/55 dark:bg-indigo-950/25">
+                    <div>
+                      <p className="text-indigo-950 dark:text-indigo-200 font-bold">
+                        {isBn ? '১ম ধাপ: স্টাফ বেতন থেকে পাওনা কর্তন' : 'Step 1: Deducted From Staff Salary'}
+                      </p>
+                      <p className="text-[11px] text-indigo-700/90 dark:text-indigo-300/90 mt-0.5 tabular-nums">
+                        {isBn
+                          ? `মাসিক প্রদেয় বেতন: ${renderAmount(monthlySalaryPayableBeforeDeduction)} · অবশিষ্ট প্রাপ্য বেতন: ${renderAmount(remainingSalaryPayable)}${salaryAlreadyPaidInPayroll ? ' (পে-রোল পরিশোধিত)' : ''}`
+                          : `Monthly Salary: ${renderAmount(monthlySalaryPayableBeforeDeduction)} · Remaining Salary: ${renderAmount(remainingSalaryPayable)}`}
+                      </p>
+                    </div>
+                    <span className="font-black text-indigo-700 dark:text-indigo-300 tabular-nums shrink-0">
+                      {deductedFromSalary > 0 ? `- ${renderAmount(deductedFromSalary)}` : renderAmount(0)}
+                    </span>
+                  </div>
+
+                  <div className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/30">
+                    <span className="text-slate-700 dark:text-slate-300 font-semibold">
+                      {isBn ? 'বেতন কর্তনের পর অবশিষ্ট কোম্পানি পাওনা' : 'Remaining Due After Salary Deduction'}
+                    </span>
+                    <span className={`font-bold tabular-nums ${dueAfterSalaryDeduction > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {renderAmount(dueAfterSalaryDeduction)}
+                    </span>
+                  </div>
+                </>
+              )}
+
               <div className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/20">
                 <span className="text-amber-900 dark:text-amber-300 font-bold">
-                  {isBn ? 'লভ্যাংশ থেকে পাওনা কর্তন' : 'Deducted From Dividend'}
+                  {isBn
+                    ? `${isAlsoStaff ? '২য় ধাপ: ' : ''}মালিকের লভ্যাংশ থেকে পাওনা কর্তন`
+                    : `${isAlsoStaff ? 'Step 2: ' : ''}Deducted From Owner Dividend`}
                 </span>
                 <span className="font-black text-amber-700 dark:text-amber-400 tabular-nums">
-                  {hasDeduction ? `- ${renderAmount(deductedAmount)}` : renderAmount(0)}
+                  {deductedAmount > 0 ? `- ${renderAmount(deductedAmount)}` : renderAmount(0)}
                 </span>
               </div>
 
@@ -516,8 +591,8 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>
                       {isBn
-                        ? 'লভ্যাংশ কর্তনের পরও অবশিষ্ট কোম্পানি পাওনা'
-                        : 'Remaining Company Due After Deduction'}
+                        ? `${isAlsoStaff ? 'বেতন ও ' : ''}লভ্যাংশ কর্তনের পরও অবশিষ্ট কোম্পানি পাওনা`
+                        : 'Remaining Company Due After All Deductions'}
                     </span>
                   </div>
                   <span className="font-black text-rose-700 dark:text-rose-300 tabular-nums">
@@ -529,101 +604,105 @@ export const OwnerDetailView: React.FC<OwnerDetailViewProps> = ({
           </div>
 
           {/* Admin Permanent Settlement Action */}
-          {isAdmin && hasDeduction && matchedAccounts.length > 0 && (
+          {isAdmin && matchedAccounts.length > 0 && (totalPlannedToSettle > 0 || totalAlreadySettled > 0) && (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
                     {isBn
-                      ? 'লভ্যাংশ থেকে কোম্পানি পাওনা স্থায়ী সমন্বয় (এডমিন)'
-                      : 'Permanent Dividend Deduction Settlement (Admin)'}
+                      ? 'কোম্পানি পাওনা স্থায়ী সমন্বয় (এডমিন)'
+                      : 'Permanent Due Deduction Settlement (Admin)'}
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    {alreadySettledThisMonth
+                    {totalPlannedToSettle === 0
                       ? isBn
-                        ? `${monthLabel} মাসের লভ্যাংশ থেকে ইতিপূর্বে পাওনা সমন্বয় এন্ট্রি করা হয়েছে। আরও কোনো বকেয়া থাকলে পুনরায় সমন্বয় করতে পারেন।`
-                        : `A deduction entry for ${monthLabel} has already been recorded. You can still settle remaining dues if needed.`
+                        ? `${monthLabel} মাসের প্রযোজ্য পাওনা সমন্বয় (মোট ${renderAmount(totalAlreadySettled)}) ইতিমধ্যেই খাতায় সংরক্ষিত রয়েছে।`
+                        : `All applicable ${monthLabel} deductions (${renderAmount(totalAlreadySettled)}) are already recorded.`
                       : isBn
-                      ? `এখানে নিশ্চিত করলে মালিকের কোম্পানি পাওনা খাতায় ${renderAmount(deductedAmount)} "লভ্যাংশ থেকে কর্তন" হিসেবে জমা রেকর্ড হবে এবং মোট বকেয়া পাওনা কমে যাবে।`
-                      : `Confirming records ${renderAmount(deductedAmount)} as settled in the owner's company due ledger.`}
+                      ? `নিশ্চিত করলে ${plannedFromSalary > 0 ? `প্রথমে স্টাফ বেতন থেকে ${renderAmount(plannedFromSalary)}` : ''}${plannedFromSalary > 0 && plannedFromDividend > 0 ? ' এবং পরে ' : ''}${plannedFromDividend > 0 ? `মালিকের লভ্যাংশ থেকে ${renderAmount(plannedFromDividend)}` : ''} কোম্পানি পাওনা খাতায় জমা হিসেবে রেকর্ড হবে।`
+                      : `Confirming records ${renderAmount(totalPlannedToSettle)} as settled in the company due ledger.`}
                   </p>
                 </div>
               </div>
 
-              {!isConfirmingSettle ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    sounds.playTap();
-                    setIsConfirmingSettle(true);
-                  }}
-                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>
-                    {isBn
-                      ? `${renderAmount(deductedAmount)} পাওনা কর্তন খাতায় সংরক্ষণ করুন`
-                      : `Record ${renderAmount(deductedAmount)} Deduction`}
-                  </span>
-                </button>
-              ) : (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-2.5">
-                  <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                    {isBn
-                      ? `আপনি কি নিশ্চিত যে ${owner.name}-এর ${monthLabel} মাসের লভ্যাংশ থেকে ${renderAmount(deductedAmount)} কেটে কোম্পানি পাওনা হিসেবে জমা রেকর্ড করবেন?`
-                      : `Confirm recording ${renderAmount(deductedAmount)} deduction from ${owner.name}'s dividend?`}
-                  </p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsConfirmingSettle(false)}
-                      disabled={isSettling}
-                      className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
-                    >
-                      {isBn ? 'বাতিল' : 'Cancel'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmSettle}
-                      disabled={isSettling}
-                      className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-[#E52E2E] text-white text-xs font-bold disabled:opacity-50"
-                    >
-                      {isSettling
-                        ? isBn
-                          ? 'সংরক্ষণ হচ্ছে...'
-                          : 'Saving...'
-                        : isBn
-                        ? 'হ্যাঁ, নিশ্চিত করুন'
-                        : 'Yes, Confirm'}
-                    </button>
+              {totalPlannedToSettle > 0 && (
+                !isConfirmingSettle ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sounds.playTap();
+                      setIsConfirmingSettle(true);
+                    }}
+                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 font-bold text-xs flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {isBn
+                        ? `${renderAmount(totalPlannedToSettle)} পাওনা কর্তন খাতায় সংরক্ষণ করুন`
+                        : `Record ${renderAmount(totalPlannedToSettle)} Deduction`}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-2.5">
+                    <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                      {isBn
+                        ? `${owner.name}-এর ${monthLabel} মাসের বকেয়া থেকে ${plannedFromSalary > 0 ? `১ম ধাপে স্টাফ বেতন থেকে ${renderAmount(plannedFromSalary)}` : ''}${plannedFromSalary > 0 && plannedFromDividend > 0 ? ' ও ' : ''}${plannedFromDividend > 0 ? `${plannedFromSalary > 0 ? '২য় ধাপে ' : ''}লভ্যাংশ থেকে ${renderAmount(plannedFromDividend)}` : ''} কেটে কোম্পানি পাওনা সমন্বয় করতে চান?`
+                        : `Confirm recording ${renderAmount(totalPlannedToSettle)} deduction from ${owner.name}'s ${monthLabel} dues?`}
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsConfirmingSettle(false)}
+                        disabled={isSettling}
+                        className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                      >
+                        {isBn ? 'বাতিল' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmSettle}
+                        disabled={isSettling}
+                        className="flex-1 min-h-[40px] py-2 px-3 rounded-xl bg-[#E52E2E] text-white text-xs font-bold disabled:opacity-50"
+                      >
+                        {isSettling
+                          ? isBn
+                            ? 'সংরক্ষণ হচ্ছে...'
+                            : 'Saving...'
+                          : isBn
+                          ? 'হ্যাঁ, নিশ্চিত করুন'
+                          : 'Yes, Confirm'}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )
               )}
             </div>
           )}
 
-          {/* Owner Company Due Ledger History */}
+          {/* Owner Current-Month-Only Company Due Ledger History */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  {isBn ? 'কোম্পানি পাওনা ও সমন্বয়ের লেনদেন খাতা' : 'Company Due & Settlement Ledger'}
+                  {isBn
+                    ? `কোম্পানি পাওনা ও সমন্বয়ের লেনদেন খাতা (${monthLabel})`
+                    : `Company Due Ledger (${monthLabel} Only)`}
                 </h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {matchedAccounts.length > 0
                     ? isBn
-                      ? `মোট ${toBengaliNumber(transactions.length)}টি লেনদেন রেকর্ড`
-                      : `${transactions.length} ledger entries`
+                      ? `শুধু ${monthLabel} মাসের ${toBengaliNumber(transactions.length)}টি লেনদেন রেকর্ড`
+                      : `${transactions.length} entries in ${monthLabel}`
                     : isBn
-                    ? 'স্টাফ কালেকশন ও কোম্পানি পাওনা খাতার সাথে যুক্ত'
-                    : 'Synced with Company Due Ledger'}
+                    ? `শুধু ${monthLabel} মাসের স্টাফ/মালিক পাওনা খাতার সাথে যুক্ত`
+                    : `Synced with ${monthLabel} Company Due Ledger`}
                 </p>
               </div>
               {matchedAccounts.length > 0 && (
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
-                  {isBn ? 'বকেয়া: ' : 'Due: '}
-                  <span className={hasDue ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}>
-                    {renderAmount(applicableCompanyDue)}
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums shrink-0">
+                  {isBn ? 'চলতি বকেয়া: ' : 'Unsettled: '}
+                  <span className={remainingUnsettledDueNow > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600'}>
+                    {renderAmount(remainingUnsettledDueNow)}
                   </span>
                 </span>
               )}

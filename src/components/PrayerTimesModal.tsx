@@ -264,6 +264,7 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
   };
 
   const handleSendSehriIftarNotifNow = () => {
+    if (!isAdmin) return;
     sounds.playTap();
     const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
     const notif = buildSehriIftarScheduleNotification(district, timings, 'daily_schedule', {
@@ -280,7 +281,9 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
       } catch {}
     }
 
-    if (onPushLocalNotification) {
+    if (onSendNotification) {
+      onSendNotification(notif);
+    } else if (onPushLocalNotification) {
       onPushLocalNotification(notif);
     }
     showLocalToast(`${district.nameBn} জেলার সেহরি ও ইফতার সময়সূচী নোটিফিকেশন পাঠানো হয়েছে`, 4000);
@@ -698,8 +701,10 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
               onTabChange={handleRamadanTabChange}
               locationSource={locationSource}
               isAutoLocating={isAutoLocating}
+              isAdmin={isAdmin}
               onOpenDistrictPicker={handleOpenPicker}
               onAutoDetectGPS={handleAutoDetect}
+              onSendNotification={isAdmin ? onSendNotification : undefined}
               onPushLocalNotification={onPushLocalNotification}
               onNotifyToast={showLocalToast}
             />
@@ -886,10 +891,12 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <p className="text-xs font-black text-white">
-                      অটো সেহরি-ইফতার নোটিফিকেশন ({fastingAutoEnabled ? 'চালু' : 'বন্ধ'})
+                      অটো সেহরি-ইফতার রিমাইন্ডার ({fastingAutoEnabled ? 'চালু' : 'বন্ধ'})
                     </p>
                     <p className="text-[11px] font-bold text-emerald-200/75 truncate">
-                      প্রতিদিন ও ৩০/১০ মিনিট আগে আপনার জেলার অটো বার্তা
+                      {isAdmin
+                        ? 'প্রতিদিন ও ৩০/১০ মিনিট আগে রিমাইন্ডার এবং এডমিন বার্তা নিয়ন্ত্রণ'
+                        : 'প্রতিদিন ও ৩০/১০ মিনিট আগে শুধুমাত্র আপনার নিজ ফোনে অ্যালার্ট'}
                     </p>
                   </div>
                 </div>
@@ -904,16 +911,18 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
                         : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
                     }`}
                   >
-                    {fastingAutoEnabled ? 'অটো চালু আছে' : 'অটো চালু করুন'}
+                    {fastingAutoEnabled ? 'রিমাইন্ডার চালু' : 'রিমাইন্ডার চালু করুন'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleSendSehriIftarNotifNow}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5 shrink-0" />
-                    <span>সময়সূচী বার্তা পাঠান</span>
-                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleSendSehriIftarNotifNow}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5 shrink-0" />
+                      <span>সময়সূচী বার্তা পাঠান</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleSwitchView('ramadan')}

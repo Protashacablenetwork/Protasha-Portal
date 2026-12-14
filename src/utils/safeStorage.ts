@@ -25,6 +25,44 @@ export const safeStorage = {
     }
   },
 
+  setCriticalItem(key: string, value: string): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      localStorage.setItem(key, value);
+      return true;
+    } catch {
+      try {
+        const disposablePrefixes = ['protyasha_img_'];
+        const disposableKeys = [
+          'protyasha_hero_cover_url',
+          'protyasha_local_ip_logs_v1',
+          'protyasha_local_threats_v1',
+          'protyasha_audit',
+          'protyasha_banners',
+          'protyasha_staff_attendance',
+          'protyasha_app_users',
+          'protyasha_transactions'
+        ];
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && disposablePrefixes.some((p) => k.startsWith(p))) {
+            localStorage.removeItem(k);
+          }
+        }
+        for (const dk of disposableKeys) {
+          if (dk !== key) {
+            localStorage.removeItem(dk);
+          }
+        }
+        localStorage.setItem(key, value);
+        return true;
+      } catch (e) {
+        console.warn(`[SafeStorage] Could not write critical '${key}':`, e);
+        return false;
+      }
+    }
+  },
+
   removeItem(key: string): boolean {
     if (typeof window === 'undefined') return false;
     try {

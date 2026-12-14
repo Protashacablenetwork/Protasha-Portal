@@ -18,7 +18,6 @@ import {
   RotateCcw,
   Sparkles,
   Search,
-  Shield,
   Printer,
   Wallet,
   CheckCircle2,
@@ -30,9 +29,9 @@ import {
   FileText,
   ChevronRight
 } from 'lucide-react';
-import { Language, StaffAccount, UserSession, QuickHisabOwner } from '../types';
+import { Language, StaffAccount, StaffAttendanceRecord, UserSession, QuickHisabOwner } from '../types';
 import { initialQuickHisabOwners } from '../data/initialData';
-import { formatCurrency, formatSignedCurrency, getLocalYearMonth, toBengaliNumber } from '../utils/formatters';
+import { formatCurrency, formatSignedCurrency, formatPercentage, getLocalYearMonth, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { compressImageFile } from '../utils/imageStorage';
 import confetti from 'canvas-confetti';
@@ -62,6 +61,7 @@ interface QuickHisabModalProps {
   onSaveStaffAccounts?: (updated: StaffAccount[]) => void;
   quickHisabOwners?: QuickHisabOwner[];
   onSaveOwners?: (updated: QuickHisabOwner[]) => void;
+  attendanceRecords?: StaffAttendanceRecord[];
   onClose: () => void;
   onSubViewChange?: (isSubView: boolean) => void;
 }
@@ -104,6 +104,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
   onSaveStaffAccounts,
   quickHisabOwners: propOwners,
   onSaveOwners,
+  attendanceRecords = [],
   onClose,
   onSubViewChange
 }) => {
@@ -1000,11 +1001,21 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Dynamic share + cash reserve + company due deduction calculations
+  // Dynamic share + cash reserve + current-month company due (salary-first -> dividend-second) calculations
   const netProfit = summary.netProfit || 0;
   const activeReserveEntry = monthlyCashReserves[selectedMonth];
   const configuredCashReserve = Math.max(0, Number(activeReserveEntry?.amount) || 0);
-  const dividendLedger = computeOwnersDividendLedger(owners, staffAccounts, netProfit, configuredCashReserve);
+  const dividendLedger = computeOwnersDividendLedger(
+    owners,
+    staffAccounts,
+    netProfit,
+    configuredCashReserve,
+    {
+      selectedMonth,
+      ayByaySalaries,
+      attendanceRecords
+    }
+  );
   const {
     totalShareUnits,
     effectiveCashReserve,
@@ -1012,10 +1023,13 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     isLoss,
     byOwnerId,
     totalCompanyDueAllOwners,
+    totalDeductedFromSalary,
     totalDeductedFromDividend,
     totalNetPayableAfterDeduction,
-    ownersWithDueCount
+    ownersWithDueCount,
+    ownersAlsoStaffCount
   } = dividendLedger;
+  const monthLabelShort = isBn ? getMonthBengaliName(selectedMonth) : selectedMonth;
 
   const hasProfitToShare = !isLoss && distributableProfit > 0;
   const fullOwnersCount = owners.filter(o => o.shareUnits === 1.0).length;
@@ -1068,36 +1082,48 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
       />
 
       {/* Header */}
-      <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-3">
+      <div className="sticky top-0 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2 min-h-[58px] flex items-center justify-between gap-2 shadow-xs shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
+            type="button"
             onClick={() => {
               sounds.playTap();
               onClose();
             }}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
+            aria-label={isBn ? 'ফিরে যান' : 'Go Back'}
+            className="min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] -ml-1 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all shrink-0"
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
           </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-tight truncate">
-                {isBn ? 'কুইক হিসাব ও লভ্যাংশ ড্যাশবোর্ড' : 'Quick Hisab & Profit Dashboard'}
-              </h2>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[15px] sm:text-base font-extrabold text-slate-900 dark:text-white leading-snug truncate">
+              {isBn ? (
+                <>
+                  কুইক হিসাব ও লভ্যাংশ
+                  <span className="hidden sm:inline"> ড্যাশবোর্ড</span>
+                </>
+              ) : (
+                <>
+                  Quick Hisab &amp; Profit
+                  <span className="hidden sm:inline"> Dashboard</span>
+                </>
+              )}
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight truncate mt-0.5 flex items-center gap-1.5">
+              <span className="truncate tabular-nums">
+                {isBn
+                  ? `${toBengaliNumber(owners.length)} মালিক · ${toBengaliNumber(totalShareUnits)} অংশ বণ্টন`
+                  : `${owners.length} Owners · ${totalShareUnits} Shares`}
+              </span>
               {isAdmin ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 whitespace-nowrap shrink-0">
-                  <Shield className="w-3 h-3 shrink-0" />
-                  {isBn ? 'এডমিন' : 'Admin'}
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold whitespace-nowrap shrink-0">
+                  · {isBn ? 'এডমিন' : 'Admin'}
                 </span>
               ) : isSubAdmin ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border border-indigo-500/30 whitespace-nowrap shrink-0">
-                  <Shield className="w-3 h-3 shrink-0" />
-                  {isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin'}
+                <span className="text-indigo-700 dark:text-indigo-400 font-bold whitespace-nowrap shrink-0">
+                  · {isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin'}
                 </span>
               ) : null}
-            </div>
-            <p className="text-[10px] text-slate-500 dark:text-slate-400">
-              {isBn ? `মোট ${owners.length} জন মালিক (${totalShareUnits} অংশ বণ্টন)` : `${owners.length} Owners (${totalShareUnits} Parts)`}
             </p>
           </div>
         </div>
@@ -1109,17 +1135,19 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
               sounds.playTap();
               setReceiptState({ isOpen: true, mode: 'master' });
             }}
-            className="h-9 px-2.5 sm:px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0"
+            className="min-h-[40px] px-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
             title={isBn ? 'মাস্টার লভ্যাংশ রশিদ ও PDF' : 'Master Receipt & PDF'}
           >
             <Printer className="w-3.5 h-3.5 shrink-0" />
             <span>{isBn ? 'রশিদ' : 'Receipt'}</span>
           </button>
           <button
+            type="button"
             onClick={() => fetchSummary(selectedMonth)}
             disabled={loading}
+            aria-label={isBn ? 'তথ্য রিফ্রেশ করুন' : 'Refresh Data'}
             title={isBn ? 'তথ্য রিফ্রেশ করুন' : 'Refresh Data'}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-[#E52E2E] hover:bg-rose-50 dark:hover:bg-rose-950/30 active:rotate-180 transition-all duration-500"
+            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-[#E52E2E] hover:bg-rose-50 dark:hover:bg-rose-950/30 active:rotate-180 transition-all duration-500 shrink-0 cursor-pointer"
           >
             <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -1540,7 +1568,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : 'text-slate-500'
               }`}>
-                {((1.0 / totalShareUnits) * 100).toFixed(2)}%
+                {isBn ? toBengaliNumber(formatPercentage((1.0 / totalShareUnits) * 100, 'en', 2)) : formatPercentage((1.0 / totalShareUnits) * 100, 'en', 2)}%
               </span>
             </div>
             <p className={`text-base sm:text-lg font-black tabular-nums ${
@@ -1591,7 +1619,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : 'text-slate-500'
               }`}>
-                {((0.5 / totalShareUnits) * 100).toFixed(2)}%
+                {isBn ? toBengaliNumber(formatPercentage((0.5 / totalShareUnits) * 100, 'en', 2)) : formatPercentage((0.5 / totalShareUnits) * 100, 'en', 2)}%
               </span>
             </div>
             <p className={`text-base sm:text-lg font-black tabular-nums ${
@@ -1741,37 +1769,56 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
             />
           </div>
 
-          {/* Company Due Deduction Summary Bar (Shown when any owner has active company due) */}
-          {totalCompanyDueAllOwners > 0 && (
+          {/* Company Due Deduction Summary Bar (Current month only: Salary first -> Dividend second) */}
+          {(totalCompanyDueAllOwners > 0 || totalDeductedFromSalary > 0 || totalDeductedFromDividend > 0) && (
             <div className="p-3.5 rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-rose-900 dark:text-rose-200">
                   {isBn
-                    ? `মালিকদের নিকট কোম্পানি পাওনা সমন্বয় (${toBengaliNumber(ownersWithDueCount)} জন)`
-                    : `Owner Company Due Adjustment (${ownersWithDueCount})`}
+                    ? `চলতি মাস (${monthLabelShort}) কোম্পানি পাওনা সমন্বয় (${toBengaliNumber(ownersWithDueCount)} জন)`
+                    : `${monthLabelShort} Company Due Adjustment (${ownersWithDueCount})`}
                 </p>
                 <span className="text-xs font-black text-rose-600 dark:text-rose-400 tabular-nums">
                   {renderAmount(totalCompanyDueAllOwners)}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-rose-200/70 dark:border-rose-900/40 text-[11px]">
+              <div className={`grid gap-2 pt-1.5 border-t border-rose-200/70 dark:border-rose-900/40 text-[11px] ${
+                totalDeductedFromSalary > 0 ? 'grid-cols-3' : 'grid-cols-2'
+              }`}>
+                {totalDeductedFromSalary > 0 && (
+                  <div>
+                    <span className="block text-[10px] text-slate-600 dark:text-slate-400">
+                      {isBn ? 'স্টাফ বেতন থেকে:' : 'From Salary:'}
+                    </span>
+                    <span className="font-bold text-indigo-700 dark:text-indigo-400 tabular-nums">
+                      -{renderAmount(totalDeductedFromSalary)}
+                    </span>
+                  </div>
+                )}
                 <div>
-                  <span className="text-slate-600 dark:text-slate-400">
-                    {isBn ? 'লভ্যাংশ থেকে কর্তন:' : 'Deducted:'}{' '}
+                  <span className="block text-[10px] text-slate-600 dark:text-slate-400">
+                    {isBn ? 'লভ্যাংশ থেকে কর্তন:' : 'From Dividend:'}
                   </span>
                   <span className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">
                     -{renderAmount(totalDeductedFromDividend)}
                   </span>
                 </div>
                 <div className="text-right">
-                  <span className="text-slate-600 dark:text-slate-400">
-                    {isBn ? 'কর্তন পর মোট প্রদেয়:' : 'Net Payable:'}{' '}
+                  <span className="block text-[10px] text-slate-600 dark:text-slate-400">
+                    {isBn ? 'কর্তন পর প্রদেয়:' : 'Net Payable:'}
                   </span>
                   <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums">
                     {renderAmount(totalNetPayableAfterDeduction)}
                   </span>
                 </div>
               </div>
+              {ownersAlsoStaffCount > 0 && (
+                <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                  {isBn
+                    ? `নিয়ম: মালিক ও স্টাফ (একই ব্যক্তি) হলে প্রথমে স্টাফ বেতন ও অবশিষ্ট পাওনা থাকলে মালিকের লভ্যাংশ থেকে কর্তন হয়।`
+                    : `Rule: For dual Owner & Staff, dues deduct from Staff Salary first, then from Dividend.`}
+                </p>
+              )}
             </div>
           )}
 
@@ -1793,8 +1840,12 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                   : isLoss
                   ? (netProfit * shareUnits) / totalShareUnits
                   : grossShare;
+                const isAlsoStaff = breakdown ? breakdown.isAlsoStaff : false;
+                const staffRoles = breakdown ? breakdown.staffRoles : [];
                 const companyDue = breakdown ? breakdown.applicableCompanyDue : 0;
+                const deductedFromSalary = breakdown ? breakdown.deductedFromSalary : 0;
                 const deductedAmount = breakdown ? breakdown.deductedAmount : 0;
+                const remainingSalaryPayable = breakdown ? breakdown.remainingSalaryPayable : 0;
                 const netPayable = breakdown ? breakdown.netPayable : grossShare;
                 const unpaidDueAfter = breakdown ? breakdown.unpaidDueAfterDividend : 0;
 
@@ -1866,11 +1917,18 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                           )}
                         </div>
 
-                        {/* Owner Info (Clean typography, zero pill sandwich) */}
+                        {/* Owner Info */}
                         <div className="flex-1 min-w-0">
-                          <p className="text-[13px] sm:text-sm font-black text-slate-900 dark:text-white leading-snug break-words">
-                            {owner.name}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-[13px] sm:text-sm font-black text-slate-900 dark:text-white leading-snug break-words">
+                              {owner.name}
+                            </p>
+                            {isAlsoStaff && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60 text-[9.5px] font-extrabold whitespace-nowrap">
+                                {isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff'}
+                              </span>
+                            )}
+                          </div>
 
                           <p className={`text-[11px] font-bold mt-0.5 tabular-nums ${
                             isHalf
@@ -1881,8 +1939,13 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                               ? (isBn ? 'অর্ধেক মালিক (০.৫ অংশ)' : '0.5 Half Share')
                               : (isBn ? `পূর্ণ মালিক (${toBengaliNumber(shareUnits)} অংশ)` : `${shareUnits} Share`)}
                             <span className="text-slate-400 dark:text-slate-500 font-semibold">
-                              {' '}· {sharePercentage.toFixed(2)}%
+                              {' '}· {isBn ? toBengaliNumber(formatPercentage(sharePercentage, 'en', 2)) : formatPercentage(sharePercentage, 'en', 2)}%
                             </span>
+                            {isAlsoStaff && (
+                              <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                                {' '}· {staffRoles.length > 0 && staffRoles[0] !== 'মালিক ও স্টাফ' && staffRoles[0] !== 'মালিক' ? staffRoles[0] : (isBn ? 'স্টাফ' : 'Staff')}
+                              </span>
+                            )}
                           </p>
 
                           {(owner.phone || owner.address) && (
@@ -1937,7 +2000,9 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                             ? (isBn ? 'লস অংশ (বণ্টন ৳ ০)' : 'Loss Share (৳ 0)')
                             : hasProfitToShare
                             ? deductedAmount > 0
-                              ? (isBn ? 'কর্তনের পর প্রাপ্য' : 'Net Payable')
+                              ? (isBn ? 'লভ্যাংশ কর্তনের পর প্রাপ্য' : 'Net Payable')
+                              : deductedFromSalary > 0
+                              ? (isBn ? 'পূর্ণ লভ্যাংশ (বেতন থেকে কর্তন)' : 'Full Dividend (Paid via Salary)')
                               : (isBn ? 'প্রাপ্য লভ্যাংশ (লাভ)' : 'Profit Share')
                             : netProfit > 0
                             ? (isBn ? 'ক্যাশে সংরক্ষিত' : 'Reserved')
@@ -1987,32 +2052,30 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Company Due Deduction Strip (Shown cleanly across bottom of card when due > 0) */}
-                    {companyDue > 0 && (
+                    {/* Current-Month Company Due Deduction Strip (Salary First -> Dividend Second) */}
+                    {(companyDue > 0 || deductedFromSalary > 0 || deductedAmount > 0) && (
                       <div className="pt-2 border-t border-rose-200/70 dark:border-rose-900/40 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10.5px] font-bold tabular-nums">
-                        {deductedAmount > 0 ? (
-                          <>
-                            <span className="text-slate-600 dark:text-slate-400">
-                              {isBn ? `মোট শেয়ার: ${renderAmount(grossShare)}` : `Gross: ${renderAmount(grossShare)}`}
-                            </span>
-                            <span className="text-rose-600 dark:text-rose-400">
-                              {isBn ? `কোম্পানি পাওনা কর্তন: -${renderAmount(deductedAmount)}` : `Due Deducted: -${renderAmount(deductedAmount)}`}
-                            </span>
-                            {unpaidDueAfter > 0 && (
-                              <span className="text-amber-600 dark:text-amber-400">
-                                {isBn ? `অবশিষ্ট পাওনা: ${renderAmount(unpaidDueAfter)}` : `Remaining Due: ${renderAmount(unpaidDueAfter)}`}
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-rose-600 dark:text-rose-400">
-                              {isBn ? `কোম্পানি পাওনা বকেয়া: ${renderAmount(companyDue)}` : `Company Due: ${renderAmount(companyDue)}`}
-                            </span>
-                            <span className="text-slate-400 font-semibold">
-                              {isBn ? 'বিস্তারিত দেখুন ›' : 'View details ›'}
-                            </span>
-                          </>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          {isBn ? `${monthLabelShort} পাওনা: ${renderAmount(companyDue)}` : `${monthLabelShort} Due: ${renderAmount(companyDue)}`}
+                        </span>
+                        {deductedFromSalary > 0 && (
+                          <span className="text-indigo-700 dark:text-indigo-400">
+                            {isBn
+                              ? `১. বেতন থেকে কর্তন: -${renderAmount(deductedFromSalary)}${remainingSalaryPayable > 0 ? ` (বাকি বেতন: ${renderAmount(remainingSalaryPayable)})` : ''}`
+                              : `1. Salary Deduct: -${renderAmount(deductedFromSalary)}`}
+                          </span>
+                        )}
+                        {deductedAmount > 0 && (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {isBn
+                              ? `${isAlsoStaff ? '২. ' : ''}লভ্যাংশ থেকে কর্তন: -${renderAmount(deductedAmount)}`
+                              : `${isAlsoStaff ? '2. ' : ''}Dividend Deduct: -${renderAmount(deductedAmount)}`}
+                          </span>
+                        )}
+                        {unpaidDueAfter > 0 && (
+                          <span className="text-rose-700 dark:text-rose-300">
+                            {isBn ? `অবশিষ্ট বকেয়া: ${renderAmount(unpaidDueAfter)}` : `Remaining Due: ${renderAmount(unpaidDueAfter)}`}
+                          </span>
                         )}
                       </div>
                     )}

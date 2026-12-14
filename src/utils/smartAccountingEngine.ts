@@ -11,7 +11,9 @@ import {
   computeOwnersDividendLedger,
   isActualStaffAccount,
   isOwnerRoleAccount,
+  normalizePersonName,
 } from './ownerDueSync';
+import { normalizeAttendanceRecord } from './staffSync';
 import type { BillServiceSummary } from '../portals/ayByay/utils/billSyncHelper';
 import type { AiEntryPayload } from '../components/AiAssistantModal';
 
@@ -715,7 +717,8 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
         quickHisabOwners,
         staffAccounts,
         ayMonthStats.netProfit,
-        cashReserveAmt
+        cashReserveAmt,
+        { selectedMonth: timeScope.monthYM, ayByaySalaries: salaries }
       );
 
       ownerMatches.slice(0, 3).forEach((owner) => {
@@ -723,8 +726,8 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
         if (div) {
           parts.push(
             isBn
-              ? `👤 ${owner.name} (শেয়ার মালিক — ${toBengaliNumber(div.shareUnits)} শেয়ার / ${toBengaliNumber(div.sharePercentage.toFixed(1))}%):\n• ${getMonthBengaliName(timeScope.monthYM)} মাসের লভ্যাংশ অংশ: ${fmtMoney(div.signedShareAmount, true)}\n• কোম্পানি বকেয়া (পাওনা): ${fmtMoney(div.applicableCompanyDue, true)}\n• লভ্যাংশ থেকে কর্তন: ${fmtMoney(div.deductedAmount, true)}\n• নিট প্রাপ্য লভ্যাংশ: ${fmtMoney(div.netPayable, true)}`
-              : `👤 ${owner.name} (${div.shareUnits} shares / ${div.sharePercentage.toFixed(1)}%):\n• Monthly Profit Share (${timeScope.monthYM}): ${fmtMoney(div.signedShareAmount, false)}\n• Company Due: ${fmtMoney(div.applicableCompanyDue, false)}\n• Deducted: ${fmtMoney(div.deductedAmount, false)}\n• Net Payable: ${fmtMoney(div.netPayable, false)}`
+              ? `👤 ${owner.name}${div.isAlsoStaff ? ' [মালিক ও স্টাফ — একই ব্যক্তি]' : ''} (শেয়ার মালিক — ${toBengaliNumber(div.shareUnits)} শেয়ার / ${toBengaliNumber(div.sharePercentage.toFixed(1))}%):\n• ${getMonthBengaliName(timeScope.monthYM)} মাসের লভ্যাংশ অংশ: ${fmtMoney(div.signedShareAmount, true)}\n• ${getMonthBengaliName(timeScope.monthYM)} মাসের কোম্পানি পাওনা: ${fmtMoney(div.applicableCompanyDue, true)}${div.isAlsoStaff ? `\n• ১ম ধাপ — স্টাফ বেতন থেকে কর্তন: ${fmtMoney(div.deductedFromSalary, true)}` : ''}\n• ${div.isAlsoStaff ? '২য় ধাপ — ' : ''}লভ্যাংশ থেকে কর্তন: ${fmtMoney(div.deductedAmount, true)}\n• নিট প্রাপ্য লভ্যাংশ: ${fmtMoney(div.netPayable, true)}`
+              : `👤 ${owner.name}${div.isAlsoStaff ? ' [Owner & Staff]' : ''} (${div.shareUnits} shares / ${div.sharePercentage.toFixed(1)}%):\n• Monthly Profit Share (${timeScope.monthYM}): ${fmtMoney(div.signedShareAmount, false)}\n• Month Company Due: ${fmtMoney(div.applicableCompanyDue, false)}${div.isAlsoStaff ? `\n• Step 1 — Deducted from Salary: ${fmtMoney(div.deductedFromSalary, false)}` : ''}\n• Deducted from Dividend: ${fmtMoney(div.deductedAmount, false)}\n• Net Payable: ${fmtMoney(div.netPayable, false)}`
           );
         }
       });
@@ -743,9 +746,15 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
           (String(s.staffId) === String(st.id) || String(s.staffName || '').trim() === st.name.trim()) &&
           s.month === timeScope.monthYM
       );
-      const attRecs = (attendanceRecords || []).filter(
-        (a) => String(a.staffId) === String(st.id) && String(a.month || a.date || '').startsWith(timeScope.monthYM)
-      );
+      const stNameNorm = normalizePersonName(st.name, true);
+      const attRecs = (attendanceRecords || [])
+        .map((a) => normalizeAttendanceRecord(a, a?.id))
+        .filter((a): a is NonNullable<typeof a> => Boolean(a))
+        .filter((a) => {
+          if (!String(a.month || a.date || '').startsWith(timeScope.monthYM)) return false;
+          if (String(a.staffId) === String(st.id)) return true;
+          return stNameNorm.length >= 2 && normalizePersonName(a.staffName, true) === stNameNorm;
+        });
       const presentDays = attRecs.filter((a) => a.status === 'present' || a.status === 'late').length;
 
       const salLine = salRec
@@ -885,7 +894,8 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
       quickHisabOwners,
       staffAccounts,
       ayMonthStats.netProfit,
-      cashReserveAmt
+      cashReserveAmt,
+      { selectedMonth: timeScope.monthYM, ayByaySalaries: salaries }
     );
 
     const perShare = ledger.totalShareUnits > 0 ? ledger.distributableProfit / ledger.totalShareUnits : 0;

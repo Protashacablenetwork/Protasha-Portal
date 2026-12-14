@@ -10,6 +10,7 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteRule ^index\.html$ - [L]
+  RewriteRule ^firebase-messaging-sw\.js$ - [L]
   RewriteCond %{REQUEST_URI} (^|/)(assets|src)/ [NC]
   RewriteRule ^ - [L]
   RewriteCond %{REQUEST_FILENAME} !-f
@@ -21,6 +22,11 @@
   <FilesMatch "^(index\.html|static-runtime\.js|version\.json)$">
     Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
     Header set Pragma "no-cache"
+  </FilesMatch>
+  <FilesMatch "^firebase-messaging-sw\.js$">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Service-Worker-Allowed "/"
   </FilesMatch>
   <FilesMatch "\.(ts|tsx|js|mjs|css|json)$">
     Header set Cache-Control "no-cache, must-revalidate, max-age=0"

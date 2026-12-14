@@ -161,7 +161,7 @@ export const WeatherModal: React.FC<WeatherModalProps> = ({
   };
 
   const handleBroadcastWeatherBulletin = () => {
-    if (!weather || !onSendWeatherNotification) return;
+    if (!isAdmin || !weather || !onSendWeatherNotification) return;
     sounds.playSuccess();
     const nowHour = new Date().getHours();
     const slot = getCurrentSlot(nowHour);

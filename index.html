@@ -19,7 +19,10 @@
     <style>
       #app-splash {
         position: fixed;
-        inset: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         background: radial-gradient(circle at 50% 35%, #fff5f6 0%, #ffffff 55%, #f8fafc 100%);
         display: flex;
         flex-direction: column;
@@ -43,7 +46,10 @@
       }
       .splash-glow {
         position: absolute;
-        inset: 4px;
+        top: 4px;
+        right: 4px;
+        bottom: 4px;
+        left: 4px;
         border-radius: 9999px;
         background: radial-gradient(circle, rgba(229, 46, 46, 0.28) 0%, rgba(244, 63, 94, 0.08) 55%, transparent 75%);
         filter: blur(10px);
@@ -51,7 +57,10 @@
       }
       .splash-orbit {
         position: absolute;
-        inset: 0;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         border-radius: 9999px;
         border: 3px solid rgba(229, 46, 46, 0.12);
         border-top-color: #E52E2E;
@@ -60,7 +69,10 @@
       }
       .splash-orbit-inner {
         position: absolute;
-        inset: 10px;
+        top: 10px;
+        right: 10px;
+        bottom: 10px;
+        left: 10px;
         border-radius: 9999px;
         border: 2px dashed rgba(244, 63, 94, 0.28);
         animation: splash-spin-rev 6s linear infinite;
@@ -228,7 +240,7 @@
                   : Promise.resolve();
                 clearCaches.then(function () {
                   if (hadController && removedAny) {
-                    var flagKey = 'pcn_sw_cleaned_270';
+                    var flagKey = 'pcn_sw_cleaned_279';
                     var already = false;
                     try { already = sessionStorage.getItem(flagKey) === '1'; } catch (e) {}
                     if (!already) {
@@ -364,7 +376,7 @@
                         var pre = document.createElement('link');
                         pre.rel = 'preload';
                         pre.as = 'script';
-                        pre.href = './static-runtime.js?v=270';
+                        pre.href = './static-runtime.js?v=279';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -387,11 +399,11 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js?v=270', '/static-runtime.js?v=270');
+                        loadRuntime('./static-runtime.js?v=279', '/static-runtime.js?v=279');
                       };
 
                       // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
-                      var EXPECTED_BUILD = 270;
+                      var EXPECTED_BUILD = 279;
                       var probeBase = function (base) {
                         var checkWithMethod = function (method) {
                           var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -441,7 +453,7 @@
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
-                        var assetTag = '?v=270';
+                        var assetTag = '?v=279';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';
@@ -528,6 +540,75 @@
             showRecovery(hint, 'Timeout waiting for #root mount', false);
           }
         }, 25000);
+      })();
+    </script>
+    <script>
+      // Lightweight ES5 runtime polyfills for older Android WebView (Chrome 64-84) & Safari 11-13
+      (function () {
+        try {
+          if (typeof globalThis === 'undefined' && typeof window !== 'undefined') {
+            window.globalThis = window;
+          }
+          if (typeof Object.hasOwn !== 'function') {
+            Object.hasOwn = function (obj, prop) {
+              return obj != null && Object.prototype.hasOwnProperty.call(obj, prop);
+            };
+          }
+          if (typeof Object.fromEntries !== 'function') {
+            Object.fromEntries = function (entries) {
+              var out = {};
+              if (entries && typeof entries[Symbol.iterator] === 'function') {
+                var it = entries[Symbol.iterator]();
+                var step;
+                while (!(step = it.next()).done) {
+                  var pair = step.value;
+                  if (pair) out[pair[0]] = pair[1];
+                }
+              }
+              return out;
+            };
+          }
+          if (typeof String.prototype.replaceAll !== 'function') {
+            String.prototype.replaceAll = function (search, replacement) {
+              var str = String(this);
+              if (search instanceof RegExp) {
+                if (!search.global) throw new TypeError('replaceAll must be called with a global RegExp');
+                return str.replace(search, replacement);
+              }
+              return str.split(String(search)).join(replacement);
+            };
+          }
+          if (typeof Array.prototype.flat !== 'function') {
+            Array.prototype.flat = function (depth) {
+              var d = depth === undefined ? 1 : Number(depth);
+              var res = [];
+              (function flatten(arr, cur) {
+                for (var i = 0; i < arr.length; i++) {
+                  if (Array.isArray(arr[i]) && cur > 0) flatten(arr[i], cur - 1);
+                  else res.push(arr[i]);
+                }
+              })(this, d);
+              return res;
+            };
+          }
+          if (typeof Array.prototype.flatMap !== 'function') {
+            Array.prototype.flatMap = function (fn, thisArg) {
+              return this.map(fn, thisArg).flat(1);
+            };
+          }
+          if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+            Promise.allSettled = function (promises) {
+              return Promise.all(
+                Array.prototype.slice.call(promises).map(function (p) {
+                  return Promise.resolve(p).then(
+                    function (value) { return { status: 'fulfilled', value: value }; },
+                    function (reason) { return { status: 'rejected', reason: reason }; }
+                  );
+                })
+              );
+            };
+          }
+        } catch (e) {}
       })();
     </script>
     <script type="module" src="/src/main.tsx"></script>

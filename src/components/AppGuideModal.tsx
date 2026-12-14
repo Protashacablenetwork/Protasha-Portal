@@ -332,7 +332,7 @@ export const AppGuideModal: React.FC<AppGuideModalProps> = ({
   return (
     <div className="fixed inset-0 z-[85] bg-slate-50 dark:bg-slate-950 overflow-y-auto animate-in fade-in duration-150">
       <header className="sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-2xl mx-auto px-4 py-3.5 space-y-3">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 space-y-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -358,54 +358,57 @@ export const AppGuideModal: React.FC<AppGuideModalProps> = ({
             </div>
           </div>
 
-          {/* Search */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={isBn ? 'ফিচার বা নিয়ম খুঁজুন (যেমন: ব্যাকআপ, বেতন, AI)...' : 'Search guide topics...'}
-              className="w-full h-10 pl-10 pr-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-            />
-          </div>
+          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+            {/* Search */}
+            <div className="relative lg:w-96 shrink-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isBn ? 'ফিচার বা নিয়ম খুঁজুন (যেমন: ব্যাকআপ, বেতন, AI)...' : 'Search guide topics...'}
+                className="w-full h-10 pl-10 pr-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+            </div>
 
-          {/* Category Filter */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            {[
-              { id: 'all', bn: 'সবগুলো', en: 'All' },
-              { id: 'accounts', bn: 'হিসাব ও রিপোর্ট', en: 'Accounts' },
-              { id: 'operations', bn: 'স্টাফ ও বিলিং', en: 'Operations' },
-              { id: 'tools', bn: 'AI, ব্যাকআপ ও টুলস', en: 'AI & Tools' },
-              { id: 'security', bn: 'নিরাপত্তা', en: 'Security' },
-            ].map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => {
-                  sounds.playTap();
-                  setSelectedCat(c.id as any);
-                }}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer transition-all ${
-                  selectedCat === c.id
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800'
-                }`}
-              >
-                {isBn ? c.bn : c.en}
-              </button>
-            ))}
+            {/* Category Filter */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {[
+                { id: 'all', bn: 'সবগুলো', en: 'All' },
+                { id: 'accounts', bn: 'হিসাব ও রিপোর্ট', en: 'Accounts' },
+                { id: 'operations', bn: 'স্টাফ ও বিলিং', en: 'Operations' },
+                { id: 'tools', bn: 'AI, ব্যাকআপ ও টুলস', en: 'AI & Tools' },
+                { id: 'security', bn: 'নিরাপত্তা', en: 'Security' },
+              ].map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    setSelectedCat(c.id as any);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold shrink-0 cursor-pointer transition-all ${
+                    selectedCat === c.id
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200/80 dark:border-slate-800'
+                  }`}
+                >
+                  {isBn ? c.bn : c.en}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-4 py-4 pb-16 space-y-2.5">
+      <main className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16">
         {filteredSections.length === 0 ? (
           <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-center text-xs text-slate-500">
             {isBn ? 'আপনার খোঁজা তথ্য পাওয়া যায়নি' : 'No matching guide sections found'}
           </div>
         ) : (
-          filteredSections.map((sec) => {
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 items-start">
+          {filteredSections.map((sec) => {
             const Icon = sec.icon;
             const expanded = expandedId === sec.id || !!searchQuery.trim();
             return (
@@ -458,7 +461,8 @@ export const AppGuideModal: React.FC<AppGuideModalProps> = ({
                 )}
               </div>
             );
-          })
+          })}
+          </div>
         )}
       </main>
     </div>

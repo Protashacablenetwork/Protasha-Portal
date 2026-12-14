@@ -53,6 +53,7 @@ import { enableNetwork, disableNetwork, doc, getDoc } from 'firebase/firestore';
 import { signInWithGoogleDrive } from '../utils/googleDrive';
 import { isFastingReminderEnabled, setFastingReminderEnabled } from '../utils/prayerTimeService';
 import { getDeviceLabel } from '../utils/deviceSession';
+import { sendFcmNotification } from '../utils/fcmClient';
 import {
   CURRENT_APP_VERSION,
   checkForAppUpdates,
@@ -67,6 +68,7 @@ import { useAppearanceSettings } from '../utils/appTheme';
 import { AppearanceModal } from './AppearanceModal';
 import { AboutAppModal } from './AboutAppModal';
 import { InAppUpdatePopup } from './InAppUpdatePopup';
+import { LOGIN_TEMPLATES_META } from '../data/loginTemplates';
 
 interface ProfileViewProps {
   user: UserSession | null;
@@ -94,6 +96,7 @@ interface ProfileViewProps {
   onBindMethods?: (data: { phone?: string; gmail?: string; pin?: string }) => Promise<{ success: boolean; message?: string }>;
   onOpenLogin?: () => void;
   onOpenFooterSettings?: () => void;
+  onOpenLoginThemeManager?: () => void;
   onOpenAppReport?: () => void;
   onUpdateChecked?: (result: UpdateCheckResult) => void;
   onSubViewChange?: (isSubView: boolean) => void;
@@ -103,8 +106,10 @@ interface ProfileViewProps {
   liveUnregisteredUsersCount?: number;
   ipLogsCount?: number;
   securityThreatCount?: number;
+  pendingOtpCount?: number;
   isSystemLocked?: boolean;
   isTabMode?: boolean;
+  isProfileOnly?: boolean;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -133,6 +138,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onBindMethods,
   onOpenLogin,
   onOpenFooterSettings,
+  onOpenLoginThemeManager,
   onOpenAppReport,
   onUpdateChecked,
   onSubViewChange,
@@ -142,8 +148,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   liveUnregisteredUsersCount = 0,
   ipLogsCount = 0,
   securityThreatCount = 0,
+  pendingOtpCount = 0,
   isSystemLocked = false,
-  isTabMode = false
+  isTabMode = false,
+  isProfileOnly = false
 }) => {
   const t = translations[lang];
   const isBn = lang === 'bn';
@@ -340,7 +348,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   }, [user?.id, user?.name, user?.avatarUrl, adminAvatar, isAdmin]);
 
   // Open Edit Profile Modal with selected tab
-  const handleOpenEditModal = (initialTab: 'info' | 'security' = 'info') => {
+  const handleOpenEditModal = (initialTab: 'info' | 'security' | 'binding' = 'info') => {
     sounds.playTap();
     setEditTab(initialTab);
     setEditName(user?.name || userName);
@@ -519,38 +527,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className={isTabMode ? "w-full bg-slate-100 dark:bg-slate-950 app-theme-shell flex flex-col select-none" : "fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 app-theme-shell flex flex-col select-none animate-in slide-in-from-right duration-200"}>
       {/* Top Header */}
       <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 app-theme-card border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <button
+            type="button"
             onClick={() => {
               sounds.playTap();
               onClose();
             }}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all"
-            aria-label="Back"
+            className="min-w-[44px] min-h-[44px] -ml-1.5 rounded-full flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all cursor-pointer"
+            aria-label={isBn ? 'ফিরে যান' : 'Back'}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
           </button>
           <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            {isBn ? 'মেনু ও প্রোফাইল' : 'Menu & Profile'}
+            {isProfileOnly
+              ? (isBn ? 'আমার প্রোফাইল' : 'My Profile')
+              : (isBn ? 'মেনু ও প্রোফাইল' : 'Menu & Profile')}
           </h2>
         </div>
 
-        {/* Dark Mode Quick Toggle */}
-        <button
-          onClick={() => {
-            sounds.playTap();
-            onToggleTheme();
-          }}
-          className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:scale-105 active:scale-95 transition-all"
-          title={isBn ? 'থিম পরিবর্তন' : 'Toggle Theme'}
-        >
-          {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
-        </button>
+        {/* Dark Mode Quick Toggle (Only in full Menu & Profile view) */}
+        {!isProfileOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              sounds.playTap();
+              onToggleTheme();
+            }}
+            className="min-w-[44px] min-h-[44px] rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:scale-105 active:scale-95 transition-all cursor-pointer"
+            title={isBn ? 'থিম পরিবর্তন' : 'Toggle Theme'}
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+          </button>
+        )}
       </div>
 
       {/* Success Notification Alert Toast */}
       {showSuccessToast && (
-        <div className="mx-4 mt-3 p-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xl shadow-emerald-600/30 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-3 duration-300">
+        <div className="mx-4 mt-3 p-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-xl shadow-emerald-600/30 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-3 duration-300 max-w-2xl sm:mx-auto w-auto">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-5 h-5 text-white" />
@@ -561,16 +575,334 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={() => setShowSuccessToast(false)}
-            className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4 text-white" />
           </button>
         </div>
       )}
 
-      {/* Profile Content */}
-      <div className={isTabMode ? "px-4 py-4 space-y-4 pb-3" : "flex-1 overflow-y-auto px-4 py-4 space-y-4 pb-8"}>
+      {isProfileOnly ? (
+        <>
+          {/* Dedicated Profile-Only Body (No Menu Clutter) */}
+          <div className="flex-1 overflow-y-auto px-4 py-5 pb-8">
+            <div className="w-full max-w-2xl mx-auto space-y-4">
+              {isLoggedIn ? (
+                <>
+                  {/* Profile Identity & Account Binding Card */}
+                  <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                    <div className="flex items-center gap-3.5 sm:gap-4">
+                      <div className="relative group shrink-0">
+                        <div className={`w-16 h-16 sm:w-18 sm:h-18 rounded-full p-0.5 shadow-md overflow-hidden flex items-center justify-center ${
+                          isAdmin
+                            ? 'bg-gradient-to-tr from-[#D32F2F] to-[#FF9800] shadow-rose-500/20'
+                            : 'bg-gradient-to-tr from-blue-600 to-indigo-600 shadow-blue-500/20'
+                        }`}>
+                          {displayAvatar ? (
+                            <img src={displayAvatar} alt="Profile" referrerPolicy="no-referrer" className="w-full h-full object-cover rounded-full" />
+                          ) : (
+                            <div className="w-full h-full rounded-full bg-white dark:bg-slate-900 flex items-center justify-center text-2xl font-black text-[#E52E2E]">
+                              {userName.slice(0, 1) || (isAdmin ? (isBn ? 'প্র' : 'P') : 'U')}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal('info')}
+                          className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#E52E2E] text-white flex items-center justify-center shadow-md ring-2 ring-white dark:ring-slate-900 active:scale-90 transition-transform cursor-pointer"
+                          title={isBn ? 'ছবি পরিবর্তন' : 'Edit photo'}
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                            {userName}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal('info')}
+                            className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-[#E52E2E] dark:hover:text-rose-400 active:scale-95 transition-all shrink-0 cursor-pointer flex items-center justify-center"
+                            title={isBn ? 'প্রোফাইল পরিবর্তন' : 'Edit Profile'}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 flex items-center gap-1.5 font-mono">
+                          <Smartphone className="w-3.5 h-3.5 text-slate-400" />
+                          <span>{user?.phone || '০১৭৭৭৮৭৭২০৭'}</span>
+                        </p>
+
+                        <div className="flex items-center gap-2 mt-1.5 flex-wrap text-[11px] font-semibold">
+                          <span className={`inline-flex items-center gap-1 ${
+                            isAdmin
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : isSubAdmin
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : isStaff
+                                  ? 'text-teal-700 dark:text-teal-300'
+                                  : 'text-blue-700 dark:text-blue-400'
+                          }`}>
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {isAdmin
+                                ? (isBn ? 'ভেরিফায়েড অ্যাডমিন' : 'Verified Admin')
+                                : isSubAdmin
+                                  ? (isBn ? 'ভেরিফায়েড সাব-অ্যাডমিন' : 'Verified Sub-Admin')
+                                  : isStaff
+                                    ? (isBn ? 'স্টাফ অ্যাকাউন্ট' : 'Staff Account')
+                                    : (isBn ? 'নিবন্ধিত সদস্য' : 'Registered Member')}
+                            </span>
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400">
+                            <Lock className="w-3 h-3 text-emerald-600" />
+                            <span>{isBn ? `১ ডিভাইস (${getDeviceLabel()})` : `1-Device (${getDeviceLabel()})`}</span>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Account Binding Status */}
+                    <div className="mt-4 p-3.5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-100 dark:border-slate-800/60">
+                      <div className="flex items-center justify-between mb-2.5">
+                        <h4 className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>{isBn ? 'একাউন্ট বাইন্ডিং স্ট্যাটাস' : 'Account Binding Status'}</span>
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal('binding')}
+                          className="text-[11px] font-bold text-[#E52E2E] dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          {isBn ? 'পরিচালনা করুন' : 'Manage'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${user?.phone ? 'bg-emerald-50/40 border-emerald-200/70 dark:bg-emerald-950/20 dark:border-emerald-900/50' : 'bg-rose-50/40 border-rose-200/70 dark:bg-rose-950/20 dark:border-rose-900/50'}`}>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Smartphone className={`w-4 h-4 shrink-0 ${user?.phone ? 'text-emerald-600' : 'text-rose-500'}`} />
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">{isBn ? 'মোবাইল নাম্বার' : 'Mobile Number'}</p>
+                              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 font-mono truncate">{user?.phone || (isBn ? 'সংযুক্ত নেই' : 'Not set')}</p>
+                            </div>
+                          </div>
+                          {user?.phone ? <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> : <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />}
+                        </div>
+                        <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${user?.gmail ? 'bg-blue-50/40 border-blue-200/70 dark:bg-blue-950/20 dark:border-blue-900/50' : 'bg-amber-50/40 border-amber-200/70 dark:bg-amber-950/20 dark:border-amber-900/50'}`}>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Cloud className={`w-4 h-4 shrink-0 ${user?.gmail ? 'text-blue-600' : 'text-amber-500'}`} />
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">{isBn ? 'জিমেইল রিকভারি' : 'Gmail Recovery'}</p>
+                              <p className="text-xs font-bold text-slate-800 dark:text-slate-100 font-mono truncate">{user?.gmail || (isBn ? 'সংযুক্ত নেই' : 'Not linked')}</p>
+                            </div>
+                          </div>
+                          {user?.gmail ? (
+                            <CheckCircle2 className="w-4 h-4 text-blue-500 shrink-0" />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal('binding')}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                            >
+                              {isBn ? 'সংযুক্ত করুন' : 'Link'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pure Profile Options Card */}
+                  <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+                    {/* Option 1: Edit Name, Photo & Mobile */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal('info')}
+                      className="w-full p-4 min-h-[64px] flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-[#E52E2E] dark:text-rose-400 flex items-center justify-center shrink-0">
+                          <User className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                            {isBn ? 'নাম, ছবি ও মোবাইল নাম্বার পরিবর্তন' : 'Edit Name, Photo & Phone'}
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {isBn ? 'আপনার প্রোফাইল নাম, প্রোফাইল ছবি ও যোগাযোগের নম্বর আপডেট করুন' : 'Update your display name, profile photo & phone number'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+                    </button>
+
+                    {/* Option 2: Change Password / PIN */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal('security')}
+                      className="w-full p-4 min-h-[64px] flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                          <KeyRound className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                            {isBn ? 'পাসওয়ার্ড / পিন পরিবর্তন' : 'Change Password / PIN'}
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {isBn ? 'একাউন্টের গোপন লগইন পিন পরিবর্তন ও সুরক্ষা নিশ্চিত করুন' : 'Update your secret login PIN and security'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+                    </button>
+
+                    {/* Option 3: Account Binding & Recovery */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditModal('binding')}
+                      className="w-full p-4 min-h-[64px] flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                          <Layers className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                            {isBn ? 'একাউন্ট বাইন্ডিং ও রিকভারি (ফোন ও জিমেইল)' : 'Account Binding & Recovery (Phone & Gmail)'}
+                          </h4>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {isBn ? 'মোবাইল ও জিমেইল সংযুক্ত করুন যেন ডিভাইস হারালেও তথ্য ফিরে পাওয়া যায়' : 'Link phone & Gmail to recover your account anytime'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+                    </button>
+                  </div>
+
+                  {/* Role-specific Profile Info */}
+                  {isStaff && (
+                    <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-teal-200/80 dark:border-teal-900/60 shadow-sm space-y-1.5">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-9 h-9 rounded-2xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                          <Shield className="w-4.5 h-4.5" />
+                        </div>
+                        <div>
+                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {isBn ? 'স্টাফ অ্যাকাউন্ট সুবিধা (পুরো অ্যাপ ও হাজিরা)' : 'Staff Account (Full App View & Attendance)'}
+                          </h4>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            {isBn
+                              ? 'নিজের হাজিরা দেওয়া (৫ মিনিট পর অটো-লক) এবং প্রোফাইল থেকে নাম, ছবি ও পিন পরিবর্তন করলে সব জায়গায় সিংক হবে।'
+                              : 'Submit daily attendance and update your profile photo, name, or PIN seamlessly.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {isSubAdmin && (
+                    <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-900/60 shadow-sm space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-9 h-9 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                            <Shield className="w-4.5 h-4.5" />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                              {isBn ? 'সাব-অ্যাডমিন অনুমোদিত অনুমতি' : 'Sub-Admin Approved Permissions'}
+                            </h4>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {isBn ? 'অ্যাডমিন প্রদত্ত সক্রিয় দায়িত্বসমূহ' : 'Active permissions assigned by Admin'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs pt-1">
+                        {SUB_ADMIN_PERMISSION_ITEMS.map((item) => {
+                          const allowed = hasSubAdminPermission(user, item.key);
+                          return (
+                            <div
+                              key={item.key}
+                              className={`flex items-center gap-1.5 ${
+                                allowed ? 'text-slate-800 dark:text-slate-200 font-semibold' : 'text-slate-400 dark:text-slate-500 line-through'
+                              }`}
+                            >
+                              {allowed ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              ) : (
+                                <X className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                              )}
+                              <span>{isBn ? item.labelBn : item.labelEn}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                /* Visitor Profile Card */
+                <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm text-center space-y-4">
+                  <div className="w-20 h-20 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center border-2 border-rose-400">
+                    <User className="w-9 h-9 text-slate-500 dark:text-slate-300" />
+                  </div>
+                  <div className="space-y-1.5 max-w-md mx-auto">
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                      {isBn ? 'সম্মানিত ভিজিটর' : 'Visitor Mode'}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {isBn
+                        ? 'আপনি বর্তমানে ভিজিটর হিসেবে অ্যাপটি দেখছেন। আপনার প্রোফাইলের নাম, ছবি, পাসওয়ার্ড / পিন এবং একাউন্ট বাইন্ডিং ব্যবহার করতে অনুগ্রহ করে লগইন অথবা রেজিস্ট্রেশন করুন।'
+                        : 'You are viewing the app as a visitor. Please login or register to customize your profile, photo, PIN, and account recovery binding.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Sticky Bottom Login / Logout Button */}
+          <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-4 py-3.5">
+            <div className="w-full max-w-2xl mx-auto">
+              {isLoggedIn ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    onLogout();
+                  }}
+                  className="w-full min-h-[48px] py-3 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-rose-600/25 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{isBn ? 'লগআউট করুন' : 'Logout'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    if (onOpenLogin) onOpenLogin();
+                  }}
+                  className="w-full min-h-[48px] py-3 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-rose-600/25 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{isBn ? 'লগইন / রেজিস্ট্রেশন করুন' : 'Login / Register'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        /* Full Menu & Profile Content */
+        <div className={isTabMode ? "px-4 py-4 space-y-4 pb-3" : "flex-1 overflow-y-auto px-4 py-4 space-y-4 pb-8"}>
         {/* User Card: Clean, High-Contrast with One Distinct Edit Button */}
         {isLoggedIn ? (
           <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm">
@@ -676,7 +1008,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                    </div>
                    <div className="flex items-center justify-between">
                      <span className="text-[10px] font-black truncate max-w-[60px]">{user?.gmail || (isBn ? 'সংযুক্ত নেই' : 'None')}</span>
-                     {user?.gmail ? <CheckCircle2 className="w-3 h-3 text-blue-500" /> : <button onClick={() => { setEditTab('binding'); setIsEditModalOpen(true); }} className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[8px] font-bold">LINK</button>}
+                      {user?.gmail ? <CheckCircle2 className="w-3 h-3 text-blue-500" /> : <button type="button" onClick={() => handleOpenEditModal('binding')} className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[8px] font-bold cursor-pointer">LINK</button>}
                    </div>
                 </div>
               </div>
@@ -685,10 +1017,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             {/* SINGLE CLEAN EDIT BUTTON: Opens the 2-option modal (No duplicate rows!) */}
             <div className="mt-3.5 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
-                onClick={() => {
-                   setEditTab('info');
-                   setIsEditModalOpen(true);
-                }}
+                type="button"
+                onClick={() => handleOpenEditModal('info')}
                 className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-rose-500/10 via-orange-500/10 to-amber-500/10 hover:from-rose-500/20 hover:to-orange-500/20 text-[#E52E2E] dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/50 text-xs font-bold flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer shadow-xs"
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -965,6 +1295,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             : `${liveRegisteredUsersCount} Online`}
                         </span>
                       </span>
+                      {pendingOtpCount > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-500 text-white animate-pulse">
+                          OTP: {isBn ? toBengaliNumber(pendingOtpCount) : pendingOtpCount}
+                        </span>
+                      )}
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {isBn
@@ -1071,6 +1406,37 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {isBn ? 'সাইটের পেজ, ক্যাটাগরি ও অ্যাকশন লিংক পরিবর্তন করুন' : 'Customize login page store, offer & help info'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400" />
+              </button>
+
+              {/* Login Page Templates, Logo & Bilingual Text Controller Row (Admin Only) */}
+              <button
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenLoginThemeManager?.();
+                }}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-[#E52E2E] flex items-center justify-center">
+                    <Palette className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'লগইন পেইজ ডিজাইন ও লোগো নিয়ন্ত্রণ' : 'Login Templates, Logo & Text'}</span>
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-900/60 text-[#E52E2E] dark:text-rose-300">
+                        {isBn
+                          ? `${toBengaliNumber(LOGIN_TEMPLATES_META.length)}টি ডিজাইন`
+                          : `${LOGIN_TEMPLATES_META.length} Themes`}
+                      </span>
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? 'লগইন টেমপ্লেট, কাস্টম লোগো/GIF ও বাংলা-ইংরেজি লেখা পরিবর্তন'
+                        : 'Control login templates, logo/GIF & bilingual copy across devices'}
                     </p>
                   </div>
                 </div>
@@ -1439,20 +1805,36 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </button>
         </div>
 
-        {/* Logout Button */}
+        {/* Login / Logout Button */}
         <div className="pt-2">
-          <button
-            onClick={() => {
-              sounds.playTap();
-              onLogout();
-            }}
-            className="w-full py-3.5 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-rose-600/30 hover:opacity-95 active:scale-98 transition-all cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>{isBn ? 'লগআউট' : 'Logout'}</span>
-          </button>
+          {isLoggedIn ? (
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                onLogout();
+              }}
+              className="w-full min-h-[46px] py-3.5 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-rose-600/30 hover:opacity-95 active:scale-98 transition-all cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>{isBn ? 'লগআউট' : 'Logout'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                if (onOpenLogin) onOpenLogin();
+              }}
+              className="w-full min-h-[46px] py-3.5 rounded-2xl bg-[#E52E2E] hover:bg-rose-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md shadow-rose-600/30 hover:opacity-95 active:scale-98 transition-all cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{isBn ? 'লগইন / রেজিস্ট্রেশন করুন' : 'Login / Register'}</span>
+            </button>
+          )}
         </div>
       </div>
+      )}
 
       {/* ============================================================== */}
       {/* 2-OPTION PROFILE EDIT MODAL:                                   */}
@@ -1860,7 +2242,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">{isBn ? 'সংযুক্ত' : 'Bound'}</span>
                         </div>
                       ) : (
-                        <button className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[10px] font-bold active:scale-95 transition-all">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sounds.playTap();
+                            setEditTab('info');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-[10px] font-bold active:scale-95 transition-all cursor-pointer"
+                        >
                           {isBn ? 'সংযুক্ত করুন' : 'Bind Phone'}
                         </button>
                       )}
@@ -2162,12 +2551,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             bodyBn: adminNewFeatures.trim() || 'নতুন সংস্করণ এবং উন্নত ফিচারসমূহ ইনস্টল করতে আপডেট করুন।',
                             bodyEn: releaseData.titleEn,
                             date: new Date().toISOString().split('T')[0],
-                            timeBn: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' }),
-                            timeEn: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+                            timeBn: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true }),
+                            timeEn: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
                             type: 'info',
                             isGlobal: true
                           };
                           await safeSetDoc(broadcastRef, { list: [newNotif, ...existingList].slice(0, 50), updatedAt: new Date().toISOString() }, { merge: true });
+
+                          void sendFcmNotification(
+                            newNotif.titleBn,
+                            newNotif.bodyBn,
+                            {
+                              notificationId: newNotif.id,
+                              type: 'update',
+                              link: '/#notifications'
+                            },
+                            true
+                          );
 
                           setSelectedUpdatePackage(null);
                           setUpdatePackageError('');

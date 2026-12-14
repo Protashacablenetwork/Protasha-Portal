@@ -22,10 +22,15 @@ import {
 } from '../types';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
+import { showConfirm } from '../utils/uiFeedback';
+import { normalizePersonName } from '../utils/ownerDueSync';
+import { normalizeAttendanceRecord, pickPreferredAttendanceRecord } from '../utils/staffSync';
 
 interface StaffAttendanceDetailViewProps {
   staff: StaffAccount;
   attendanceRecords: StaffAttendanceRecord[];
+  aliasIds?: string[];
+  otherActiveStaffIds?: string[];
   lang: Language;
   selectedMonthIdx: number;
   selectedYear: number;
@@ -204,6 +209,8 @@ const printHtmlViaIframe = (htmlContent: string) => {
 export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps> = ({
   staff,
   attendanceRecords,
+  aliasIds,
+  otherActiveStaffIds,
   lang,
   selectedMonthIdx,
   selectedYear,
@@ -223,7 +230,6 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
 
   const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
   const [logFilter, setLogFilter] = useState<'all' | 'marked' | 'present' | 'leave' | 'absent'>('marked');
-  const [confirmDeleteRecordId, setConfirmDeleteRecordId] = useState<string | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
 
   const formatNum = (n: number) => (isBn ? toBengaliNumber(n) : String(n));
@@ -232,28 +238,52 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
   const daysInMonth = new Date(selectedYear, selectedMonthIdx + 1, 0).getDate();
   const firstWeekday = new Date(selectedYear, selectedMonthIdx, 1).getDay();
 
+  const aliasIdSet = useMemo(
+    () => new Set<string>([String(staff.id), ...((aliasIds || []).map((id) => String(id)))]),
+    [staff.id, aliasIds]
+  );
+  const otherIdSet = useMemo(
+    () => new Set<string>((otherActiveStaffIds || []).map((id) => String(id)).filter((id) => !aliasIdSet.has(id))),
+    [otherActiveStaffIds, aliasIdSet]
+  );
+  const staffBaseNameNorm = useMemo(() => normalizePersonName(staff.name, true), [staff.name]);
+
+  const belongsToCurrentStaff = useMemo(() => {
+    return (rec: StaffAttendanceRecord): boolean => {
+      const sid = String(rec.staffId || '').trim();
+      if (aliasIdSet.has(sid)) return true;
+      if (otherIdSet.has(sid)) return false;
+      if (staffBaseNameNorm.length >= 2) {
+        return normalizePersonName(rec.staffName, true) === staffBaseNameNorm;
+      }
+      return false;
+    };
+  }, [aliasIdSet, otherIdSet, staffBaseNameNorm]);
+
   // Build available years from current year +/- 2 and any recorded years
   const availableYears = useMemo(() => {
     const yrs = new Set<number>([currentYear - 1, currentYear, currentYear + 1]);
-    attendanceRecords.forEach((r) => {
-      if (r.staffId === staff.id && r.date) {
+    attendanceRecords.forEach((raw) => {
+      const r = normalizeAttendanceRecord(raw, raw?.id);
+      if (r && belongsToCurrentStaff(r) && r.date) {
         const y = Number(r.date.slice(0, 4));
         if (y >= 2020 && y <= 2099) yrs.add(y);
       }
     });
     return Array.from(yrs).sort((a, b) => b - a);
-  }, [attendanceRecords, staff.id, currentYear]);
+  }, [attendanceRecords, belongsToCurrentStaff, currentYear]);
 
   // All records for this staff in selected month indexed by date
   const monthRecordMap = useMemo(() => {
     const map = new Map<string, StaffAttendanceRecord>();
-    attendanceRecords.forEach((rec) => {
-      if (rec.staffId === staff.id && rec.month === selectedMonthKey) {
-        map.set(rec.date, rec);
+    attendanceRecords.forEach((raw) => {
+      const rec = normalizeAttendanceRecord(raw, raw?.id);
+      if (rec && belongsToCurrentStaff(rec) && rec.month === selectedMonthKey) {
+        map.set(rec.date, pickPreferredAttendanceRecord(map.get(rec.date), rec, String(staff.id)));
       }
     });
     return map;
-  }, [attendanceRecords, staff.id, selectedMonthKey]);
+  }, [attendanceRecords, belongsToCurrentStaff, selectedMonthKey, staff.id]);
 
   // Full day-by-day rows for the month
   const allMonthDays = useMemo(() => {
@@ -375,12 +405,23 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
     }
   };
 
-  const handleDeleteRecord = async (recordId: string) => {
-    setIsDeletingId(recordId);
+  const handleDeleteRecord = async (record: StaffAttendanceRecord) => {
+    const ok = await showConfirm({
+      title: isBn ? 'হাজিরা মুছে ফেলবেন?' : 'Clear Attendance Entry?',
+      itemName: staff.name,
+      itemDetail: `${record.date} • ${STATUS_STYLE[record.status]?.[isBn ? 'bn' : 'en'] || record.status}`,
+      message: isBn
+        ? 'এই দিনের হাজিরা রেকর্ডটি রিসাইকেল বিনে পাঠানো হবে। প্রয়োজনে পরবর্তীতে পুনরুদ্ধার করা যাবে।'
+        : 'This attendance record will be moved to the Recycle Bin and can be restored later.',
+      confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Yes, Clear',
+      cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+      destructive: true,
+    });
+    if (!ok) return;
+    setIsDeletingId(record.id);
     try {
-      await onDeleteAttendance(recordId);
+      await onDeleteAttendance(record.id);
       sounds.playSuccess();
-      setConfirmDeleteRecordId(null);
     } finally {
       setIsDeletingId(null);
     }
@@ -411,18 +452,18 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
         const dateDisplay = `${toBengaliNumber(item.day)} ${MONTHS_BN[selectedMonthIdx]} ${toBengaliNumber(selectedYear)}`;
         const statusCellHtml = stMeta
           ? `<span class="badge" style="background:${stMeta.pdfBg};color:${stMeta.pdfColor};">${escapeHtml(stMeta.bn)}</span>`
-          : `<span style="color:#94a3b8;font-size:11px;">অচিহ্নিত</span>`;
+          : `<span style="color:#94a3b8;font-size:8.8px;">অচিহ্নিত</span>`;
 
         return `
           <tr>
             <td style="text-align:center;font-weight:700;">${toBengaliNumber(item.day)}</td>
-            <td style="text-align:left;">${escapeHtml(dateDisplay)}</td>
-            <td style="text-align:center;">${escapeHtml(WEEKDAYS_FULL_BN[item.weekdayIdx])}</td>
-            <td style="text-align:center;">${statusCellHtml}</td>
-            <td style="text-align:center;">${escapeHtml(rec?.checkInTime || '-')}</td>
-            <td style="text-align:center;">${escapeHtml(leaveText)}</td>
+            <td style="text-align:left;white-space:nowrap;">${escapeHtml(dateDisplay)}</td>
+            <td style="text-align:center;white-space:nowrap;">${escapeHtml(WEEKDAYS_FULL_BN[item.weekdayIdx])}</td>
+            <td style="text-align:center;white-space:nowrap;">${statusCellHtml}</td>
+            <td style="text-align:center;white-space:nowrap;">${escapeHtml(rec?.checkInTime || '-')}</td>
+            <td style="text-align:center;white-space:nowrap;">${escapeHtml(leaveText)}</td>
             <td style="text-align:left;">${escapeHtml(rec?.note || '-')}</td>
-            <td style="text-align:center;font-size:11px;color:#475569;">${escapeHtml(rec?.recordedBy || '-')}</td>
+            <td style="text-align:center;font-size:8.5px;color:#475569;white-space:nowrap;">${escapeHtml(rec?.recordedBy || '-')}</td>
           </tr>`;
       })
       .join('');
@@ -433,7 +474,7 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
         <div class="salary-box">
           <div><span>মূল মাসিক বেতন:</span> <strong>৳${toBengaliNumber(stats.baseSalary)}</strong></div>
           <div><span>অনুপস্থিতি/ছুটি কর্তন:</span> <strong style="color:#dc2626;">-৳${toBengaliNumber(stats.deduction)}</strong></div>
-          <div><span>সম্ভাব্য প্রদেয় বেতন:</span> <strong style="color:#059669;font-size:15px;">৳${toBengaliNumber(stats.estimatedPayable)}</strong></div>
+          <div><span>সম্ভাব্য প্রদেয় বেতন:</span> <strong style="color:#059669;font-size:12px;">৳${toBengaliNumber(stats.estimatedPayable)}</strong></div>
         </div>`
         : '';
 
@@ -445,28 +486,29 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
         <title>মাসিক স্টাফ হাজিরা রিপোর্ট - ${escapeHtml(staff.name)} - ${escapeHtml(monthTitleBn)}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap');
-          @page { size: A4 portrait; margin: 12mm; }
+          @page { size: A4 portrait; margin: 6mm; }
           * { box-sizing: border-box; }
-          body { font-family: 'Hind Siliguri', Arial, sans-serif; margin: 0; padding: 14px; color: #0f172a; background: #fff; }
-          .header { text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 10px; margin-bottom: 12px; }
-          .header h1 { margin: 0; font-size: 22px; font-weight: 700; color: #0f172a; }
-          .header p { margin: 3px 0 0; font-size: 13px; color: #475569; font-weight: 600; }
-          .meta-card { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 12.5px; }
-          .meta-col div { margin-bottom: 3px; }
+          html, body { font-family: 'Hind Siliguri', Arial, sans-serif; margin: 0; padding: 0; color: #0f172a; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .header { text-align: center; border-bottom: 1.5px solid #0f766e; padding-bottom: 5px; margin-bottom: 6px; break-inside: avoid; page-break-inside: avoid; }
+          .header h1 { margin: 0; font-size: 17px; line-height: 1.15; font-weight: 700; color: #0f172a; }
+          .header p { margin: 2px 0 0; font-size: 11px; line-height: 1.2; color: #0f766e; font-weight: 700; }
+          .meta-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px 10px; margin-bottom: 6px; font-size: 10.5px; line-height: 1.25; break-inside: avoid; page-break-inside: avoid; }
+          .meta-col div { margin-bottom: 1px; }
           .meta-label { color: #64748b; font-weight: 600; }
           .meta-val { color: #0f172a; font-weight: 700; }
-          .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 12px; }
-          .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 6px; text-align: center; background: #fff; }
-          .kpi-label { font-size: 10.5px; color: #475569; font-weight: 600; }
-          .kpi-val { font-size: 16px; font-weight: 700; margin-top: 2px; }
-          .salary-box { display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 8px 14px; margin-bottom: 12px; font-size: 13px; }
-          table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-          th, td { border: 1px solid #cbd5e1; padding: 4.5px 6px; }
-          th { background: #f1f5f9; font-weight: 700; color: #1e293b; text-align: center; }
+          .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; margin-bottom: 6px; break-inside: avoid; page-break-inside: avoid; }
+          .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 4px; text-align: center; background: #fff; }
+          .kpi-label { font-size: 9px; line-height: 1.1; color: #475569; font-weight: 600; }
+          .kpi-val { font-size: 13px; line-height: 1.15; font-weight: 700; margin-top: 1px; }
+          .salary-box { display: flex; justify-content: space-between; align-items: center; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 6px; padding: 4px 10px; margin-bottom: 6px; font-size: 10.5px; line-height: 1.2; break-inside: avoid; page-break-inside: avoid; }
+          table { width: 100%; border-collapse: collapse; font-size: 9.2px; line-height: 1.15; }
+          th, td { border: 1px solid #cbd5e1; padding: 2px 4px; vertical-align: middle; }
+          th { background: #f1f5f9; font-weight: 700; color: #1e293b; text-align: center; font-size: 9.5px; padding: 3px 4px; }
+          tr { break-inside: avoid; page-break-inside: avoid; }
           tr:nth-child(even) td { background: #f8fafc; }
-          .badge { display: inline-block; padding: 1.5px 8px; border-radius: 999px; font-weight: 700; font-size: 10.5px; }
-          .footer { margin-top: 28px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 11.5px; color: #475569; }
-          .sig-line { border-top: 1px solid #475569; width: 150px; text-align: center; padding-top: 4px; font-weight: 700; color: #0f172a; }
+          .badge { display: inline-block; padding: 0.5px 5px; border-radius: 999px; font-weight: 700; font-size: 8.5px; line-height: 1.15; }
+          .footer { margin-top: 14px; display: flex; justify-content: space-between; align-items: flex-end; font-size: 9.5px; color: #475569; break-inside: avoid; page-break-inside: avoid; }
+          .sig-line { border-top: 1px solid #475569; width: 145px; text-align: center; padding-top: 3px; font-weight: 700; color: #0f172a; }
         </style>
       </head>
       <body>
@@ -478,12 +520,10 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
         <div class="meta-card">
           <div class="meta-col">
             <div><span class="meta-label">স্টাফের নাম:</span> <span class="meta-val">${escapeHtml(staff.name)}</span></div>
-            <div><span class="meta-label">পদবী:</span> <span class="meta-val">${escapeHtml(staff.role || 'স্টাফ')}</span></div>
-            <div><span class="meta-label">মোবাইল:</span> <span class="meta-val">${escapeHtml(staff.phone || '-')}</span></div>
+            <div><span class="meta-label">পদবী:</span> <span class="meta-val">${escapeHtml(staff.role || 'স্টাফ')}</span> | <span class="meta-label">মোবাইল:</span> <span class="meta-val">${escapeHtml(staff.phone || '-')}</span></div>
           </div>
           <div class="meta-col" style="text-align:right;">
-            <div><span class="meta-label">রিপোর্ট মাস:</span> <span class="meta-val">${escapeHtml(monthTitleBn)}</span></div>
-            ${staff.userCode ? `<div><span class="meta-label">স্টাফ কোড:</span> <span class="meta-val">${escapeHtml(staff.userCode)}</span></div>` : ''}
+            <div><span class="meta-label">রিপোর্ট মাস:</span> <span class="meta-val">${escapeHtml(monthTitleBn)}</span>${staff.userCode ? ` | <span class="meta-label">কোড:</span> <span class="meta-val">${escapeHtml(staff.userCode)}</span>` : ''}</div>
             <div><span class="meta-label">উপস্থিতির হার:</span> <span class="meta-val" style="color:#0f766e;">${toBengaliNumber(stats.attendanceRate)}%</span></div>
           </div>
         </div>
@@ -502,14 +542,14 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
         <table>
           <thead>
             <tr>
-              <th style="width:34px;">দিন</th>
-              <th style="width:112px;">তারিখ</th>
-              <th style="width:78px;">বার</th>
-              <th style="width:74px;">স্ট্যাটাস</th>
-              <th style="width:72px;">সময়</th>
-              <th style="width:94px;">ছুটির ধরন</th>
+              <th style="width:28px;">দিন</th>
+              <th style="width:94px;">তারিখ</th>
+              <th style="width:68px;">বার</th>
+              <th style="width:64px;">স্ট্যাটাস</th>
+              <th style="width:56px;">সময়</th>
+              <th style="width:76px;">ছুটির ধরন</th>
               <th>নোট / মন্তব্য</th>
-              <th style="width:82px;">রেকর্ডকারী</th>
+              <th style="width:72px;">রেকর্ডকারী</th>
             </tr>
           </thead>
           <tbody>
@@ -1047,7 +1087,6 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
                 const rec = item.record;
                 const stMeta = rec ? STATUS_STYLE[rec.status] : null;
                 const canDeleteThis = Boolean(rec && canDeleteDate(item.dateIso));
-                const isConfirming = Boolean(rec && confirmDeleteRecordId === rec.id);
 
                 return (
                   <div
@@ -1127,12 +1166,13 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
                         {canDeleteThis && rec && (
                           <button
                             type="button"
+                            disabled={isDeletingId === rec.id}
                             onClick={() => {
                               sounds.playTap();
-                              setConfirmDeleteRecordId(isConfirming ? null : rec.id);
+                              void handleDeleteRecord(rec);
                             }}
                             title={isBn ? 'হাজিরা মুছুন' : 'Undo / Delete Attendance'}
-                            className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/60 flex items-center justify-center cursor-pointer active:scale-95"
+                            className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-900/60 flex items-center justify-center cursor-pointer active:scale-95 disabled:opacity-60"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                           </button>
@@ -1144,39 +1184,6 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
                       <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 rounded-xl">
                         {rec.note}
                       </p>
-                    )}
-
-                    {canDeleteThis && isConfirming && rec && (
-                      <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                          {isBn
-                            ? 'এই দিনের হাজিরা মুছে ফেলবেন?'
-                            : 'Clear attendance for this day?'}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteRecordId(null)}
-                            className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                          >
-                            {isBn ? 'না' : 'No'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isDeletingId === rec.id}
-                            onClick={() => handleDeleteRecord(rec.id)}
-                            className="h-7 px-2.5 rounded-lg bg-rose-600 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
-                          >
-                            {isDeletingId === rec.id
-                              ? isBn
-                                ? 'মুছছে...'
-                                : 'Clearing...'
-                              : isBn
-                                ? 'হ্যাঁ, মুছুন'
-                                : 'Yes, Clear'}
-                          </button>
-                        </div>
-                      </div>
                     )}
                   </div>
                 );

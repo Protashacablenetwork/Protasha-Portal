@@ -91,7 +91,24 @@ export async function generateOwnerDividendReceiptPdf({
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D unavailable');
 
-  const { owner, shareUnits, sharePercentage, isHalf, grossShare, signedShareAmount, applicableCompanyDue, deductedAmount, netPayable, unpaidDueAfterDividend } = breakdown;
+  const {
+    owner,
+    shareUnits,
+    sharePercentage,
+    isHalf,
+    grossShare,
+    signedShareAmount,
+    isAlsoStaff,
+    staffRoles,
+    monthlySalaryPayableBeforeDeduction,
+    deductedFromSalary,
+    remainingSalaryPayable,
+    dueAfterSalaryDeduction,
+    applicableCompanyDue,
+    deductedAmount,
+    netPayable,
+    unpaidDueAfterDividend
+  } = breakdown;
   const { totalShareUnits, effectiveCashReserve, distributableProfit, isLoss } = ledger;
   const hasProfitToShare = !isLoss && distributableProfit > 0;
   const monthLabel = isBn ? getMonthBengaliName(selectedMonth) : selectedMonth;
@@ -188,7 +205,21 @@ export async function generateOwnerDividendReceiptPdf({
 
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 34px ${FONT_STACK}`;
-  ctx.fillText(fitText(ctx, owner.name, 560), 232, y + 66);
+  ctx.fillText(fitText(ctx, owner.name, 520), 232, y + 66);
+
+  if (isAlsoStaff) {
+    const dualTag = isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff';
+    ctx.font = `700 17px ${FONT_STACK}`;
+    const tagW = ctx.measureText(dualTag).width + 26;
+    const tagX = Math.min(W - 110 - tagW, 246 + Math.min(520, ctx.measureText(fitText(ctx, owner.name, 520)).width));
+    ctx.fillStyle = '#e0e7ff';
+    drawRoundedRect(ctx, tagX, y + 38, tagW, 34, 10);
+    ctx.fill();
+    ctx.fillStyle = '#3730a3';
+    ctx.textAlign = 'center';
+    ctx.fillText(dualTag, tagX + tagW / 2, y + 61);
+    ctx.textAlign = 'left';
+  }
 
   ctx.fillStyle = isHalf ? '#b45309' : '#4338ca';
   ctx.font = `700 23px ${FONT_STACK}`;
@@ -199,13 +230,14 @@ export async function generateOwnerDividendReceiptPdf({
     : isBn
     ? `পূর্ণ মালিক (${toBengaliNumber(shareUnits)} / ${toBengaliNumber(totalShareUnits)} অংশ) · ${sharePercentage.toFixed(2)}%`
     : `Full Owner (${shareUnits} / ${totalShareUnits} Share) · ${sharePercentage.toFixed(2)}%`;
-  ctx.fillText(shareLabel, 232, y + 106);
+  ctx.fillText(fitText(ctx, isAlsoStaff ? `${shareLabel} · ${staffRoles[0] || (isBn ? 'স্টাফ' : 'Staff')}` : shareLabel, 850), 232, y + 106);
 
   ctx.fillStyle = '#475569';
   ctx.font = `500 21px ${FONT_STACK}`;
   const contactLine = [
     owner.phone ? `${isBn ? 'মোবাইল' : 'Phone'}: ${owner.phone}` : '',
-    owner.address ? `${isBn ? 'ঠিকানা' : 'Address'}: ${owner.address}` : ''
+    owner.address ? `${isBn ? 'ঠিকানা' : 'Address'}: ${owner.address}` : '',
+    isAlsoStaff ? `${isBn ? 'বেতন' : 'Salary'}: ${formatCurrency(monthlySalaryPayableBeforeDeduction, lang)}` : ''
   ]
     .filter(Boolean)
     .join('   ·   ');
@@ -283,20 +315,37 @@ export async function generateOwnerDividendReceiptPdf({
     bold: true
   });
 
-  if (applicableCompanyDue > 0 || deductedAmount > 0) {
+  if (applicableCompanyDue > 0 || deductedFromSalary > 0 || deductedAmount > 0 || isAlsoStaff) {
     rows.push({
-      label: isBn ? 'মালিকের নিকট কোম্পানি পাওনা (বকেয়া)' : 'Outstanding Company Due',
+      label: isBn ? `মালিকের নিকট কোম্পানি পাওনা (${monthLabel} মাস)` : `Company Due (${monthLabel})`,
       value: formatCurrency(applicableCompanyDue, lang),
       color: '#be123c'
     });
+    if (isAlsoStaff) {
+      rows.push({
+        label: isBn
+          ? `১ম ধাপ: (-) স্টাফ বেতন থেকে পাওনা কর্তন (বাকি বেতন: ${formatCurrency(remainingSalaryPayable, lang)})`
+          : `Step 1: (-) Deducted from Salary (Rem: ${formatCurrency(remainingSalaryPayable, lang)})`,
+        value: deductedFromSalary > 0 ? `- ${formatCurrency(deductedFromSalary, lang)}` : formatCurrency(0, lang),
+        color: '#4338ca',
+        bg: '#eef2ff'
+      });
+      rows.push({
+        label: isBn ? '(=) বেতন কর্তনের পর অবশিষ্ট কোম্পানি পাওনা' : '(=) Remaining Due After Salary Deduction',
+        value: formatCurrency(dueAfterSalaryDeduction, lang),
+        color: '#334155'
+      });
+    }
     rows.push({
-      label: isBn ? '(-) লভ্যাংশ থেকে কোম্পানি পাওনা কর্তন' : '(-) Deducted for Company Due',
+      label: isBn
+        ? `${isAlsoStaff ? '২য় ধাপ: ' : ''}(-) মালিকের লভ্যাংশ থেকে কোম্পানি পাওনা কর্তন`
+        : `${isAlsoStaff ? 'Step 2: ' : ''}(-) Deducted from Owner Dividend`,
       value: deductedAmount > 0 ? `- ${formatCurrency(deductedAmount, lang)}` : formatCurrency(0, lang),
       color: '#b45309'
     });
   }
 
-  const rowH = 66;
+  const rowH = rows.length >= 9 ? 58 : 66;
   const tableH = rows.length * rowH;
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 2;
@@ -357,6 +406,10 @@ export async function generateOwnerDividendReceiptPdf({
     ? isBn
       ? `পাওনা কর্তনের পর অবশিষ্ট বকেয়া: ${formatCurrency(unpaidDueAfterDividend, lang)}`
       : `Remaining due after deduction: ${formatCurrency(unpaidDueAfterDividend, lang)}`
+    : isAlsoStaff && deductedFromSalary > 0
+    ? isBn
+      ? `বেতন থেকে ${formatCurrency(deductedFromSalary, lang)} সমন্বয় · অবশিষ্ট প্রদেয় বেতন: ${formatCurrency(remainingSalaryPayable, lang)}`
+      : `Salary deducted: ${formatCurrency(deductedFromSalary, lang)} · Remaining salary: ${formatCurrency(remainingSalaryPayable, lang)}`
     : isBn
     ? `সর্বমোট ${toBengaliNumber(totalShareUnits)} অংশের অনুপাতে স্বয়ংক্রিয়ভাবে নির্ধারিত`
     : `Auto-calculated across ${totalShareUnits} total shares`;
@@ -431,6 +484,7 @@ export async function generateAllOwnersMasterReceiptPdf({
     distributableProfit,
     isLoss,
     totalGrossDividend,
+    totalDeductedFromSalary,
     totalDeductedFromDividend,
     totalNetPayableAfterDeduction
   } = ledger;
@@ -633,7 +687,8 @@ export async function generateAllOwnersMasterReceiptPdf({
       const sharePct = bd ? bd.sharePercentage : (shareUnits / totalShareUnits) * 100;
       const grossShare = bd ? bd.grossShare : 0;
       const signedShare = bd ? bd.signedShareAmount : 0;
-      const deducted = bd ? bd.deductedAmount : 0;
+      const deductedSalary = bd ? bd.deductedFromSalary : 0;
+      const deductedDividend = bd ? bd.deductedAmount : 0;
       const netPayable = bd ? bd.netPayable : 0;
 
       const ry = y + rowIdx * rowH;
@@ -652,9 +707,15 @@ export async function generateAllOwnersMasterReceiptPdf({
       ctx.fillStyle = '#0f172a';
       ctx.font = `700 19px ${FONT_STACK}`;
       ctx.fillText(fitText(ctx, owner.name, 315), colX[1] + 12, ry + 30);
-      ctx.fillStyle = '#64748b';
-      ctx.font = `500 16px ${FONT_STACK}`;
-      ctx.fillText(fitText(ctx, owner.phone || (shareUnits === 0.5 ? (isBn ? 'অর্ধেক মালিক' : 'Half') : (isBn ? 'পূর্ণ মালিক' : 'Full')), 315), colX[1] + 12, ry + 54);
+      ctx.fillStyle = bd?.isAlsoStaff ? '#4338ca' : '#64748b';
+      ctx.font = `${bd?.isAlsoStaff ? 700 : 500} 15px ${FONT_STACK}`;
+      const subText = [
+        bd?.isAlsoStaff ? (isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff') : '',
+        owner.phone || (!bd?.isAlsoStaff ? (shareUnits === 0.5 ? (isBn ? 'অর্ধেক মালিক' : 'Half') : (isBn ? 'পূর্ণ মালিক' : 'Full')) : '')
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      ctx.fillText(fitText(ctx, subText, 315), colX[1] + 12, ry + 54);
 
       ctx.textAlign = 'center';
       ctx.fillStyle = shareUnits === 0.5 ? '#b45309' : '#4338ca';
@@ -674,9 +735,25 @@ export async function generateAllOwnersMasterReceiptPdf({
         ry + 40
       );
 
-      ctx.fillStyle = deducted > 0 ? '#b45309' : '#94a3b8';
-      ctx.font = `600 18px ${FONT_STACK}`;
-      ctx.fillText(deducted > 0 ? `- ${formatCurrency(deducted, lang)}` : '—', colX[5] - 12, ry + 40);
+      if (deductedSalary > 0 && deductedDividend > 0) {
+        ctx.fillStyle = '#4338ca';
+        ctx.font = `600 14px ${FONT_STACK}`;
+        ctx.fillText(`${isBn ? 'বেতন' : 'Sal'}: -${formatCurrency(deductedSalary, lang)}`, colX[5] - 12, ry + 28);
+        ctx.fillStyle = '#b45309';
+        ctx.fillText(`${isBn ? 'লভ্যাংশ' : 'Div'}: -${formatCurrency(deductedDividend, lang)}`, colX[5] - 12, ry + 50);
+      } else if (deductedSalary > 0) {
+        ctx.fillStyle = '#4338ca';
+        ctx.font = `600 16px ${FONT_STACK}`;
+        ctx.fillText(`${isBn ? 'বেতন' : 'Sal'}: -${formatCurrency(deductedSalary, lang)}`, colX[5] - 12, ry + 40);
+      } else if (deductedDividend > 0) {
+        ctx.fillStyle = '#b45309';
+        ctx.font = `600 16px ${FONT_STACK}`;
+        ctx.fillText(`${isBn ? 'লভ্যাংশ' : 'Div'}: -${formatCurrency(deductedDividend, lang)}`, colX[5] - 12, ry + 40);
+      } else {
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = `600 18px ${FONT_STACK}`;
+        ctx.fillText('—', colX[5] - 12, ry + 40);
+      }
 
       ctx.fillStyle = isLoss ? '#dc2626' : netPayable > 0 ? '#047857' : '#334155';
       ctx.font = `800 20px ${FONT_STACK}`;
@@ -712,8 +789,25 @@ export async function generateAllOwnersMasterReceiptPdf({
         colX[4] - 12,
         y + 40
       );
-      ctx.fillStyle = '#b45309';
-      ctx.fillText(totalDeductedFromDividend > 0 ? `- ${formatCurrency(totalDeductedFromDividend, lang)}` : '—', colX[5] - 12, y + 40);
+      if (totalDeductedFromSalary > 0 && totalDeductedFromDividend > 0) {
+        ctx.font = `700 14px ${FONT_STACK}`;
+        ctx.fillStyle = '#4338ca';
+        ctx.fillText(`${isBn ? 'বেতন' : 'Sal'}: -${formatCurrency(totalDeductedFromSalary, lang)}`, colX[5] - 12, y + 26);
+        ctx.fillStyle = '#b45309';
+        ctx.fillText(`${isBn ? 'লভ্যাংশ' : 'Div'}: -${formatCurrency(totalDeductedFromDividend, lang)}`, colX[5] - 12, y + 48);
+      } else if (totalDeductedFromSalary > 0) {
+        ctx.fillStyle = '#4338ca';
+        ctx.font = `700 16px ${FONT_STACK}`;
+        ctx.fillText(`${isBn ? 'বেতন' : 'Sal'}: -${formatCurrency(totalDeductedFromSalary, lang)}`, colX[5] - 12, y + 40);
+      } else if (totalDeductedFromDividend > 0) {
+        ctx.fillStyle = '#b45309';
+        ctx.font = `700 16px ${FONT_STACK}`;
+        ctx.fillText(`${isBn ? 'লভ্যাংশ' : 'Div'}: -${formatCurrency(totalDeductedFromDividend, lang)}`, colX[5] - 12, y + 40);
+      } else {
+        ctx.fillStyle = '#b45309';
+        ctx.fillText('—', colX[5] - 12, y + 40);
+      }
+      ctx.font = `800 20px ${FONT_STACK}`;
       ctx.fillStyle = isLoss ? '#dc2626' : '#047857';
       ctx.fillText(formatCurrency(totalNetPayableAfterDeduction, lang), colX[6] - 14, y + 40);
       ctx.textAlign = 'left';

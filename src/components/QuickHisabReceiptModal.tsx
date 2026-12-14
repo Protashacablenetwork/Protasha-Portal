@@ -103,6 +103,7 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
     distributableProfit,
     isLoss,
     totalGrossDividend,
+    totalDeductedFromSalary,
     totalDeductedFromDividend,
     totalNetPayableAfterDeduction
   } = ledger;
@@ -163,7 +164,23 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
     sounds.playTap();
     let text = '';
     if (mode === 'owner' && breakdown) {
-      const { owner, shareUnits, sharePercentage, grossShare, signedShareAmount, applicableCompanyDue, deductedAmount, netPayable } = breakdown;
+      const {
+        owner,
+        shareUnits,
+        sharePercentage,
+        grossShare,
+        signedShareAmount,
+        isAlsoStaff,
+        staffRoles,
+        monthlySalaryPayableBeforeDeduction,
+        deductedFromSalary,
+        remainingSalaryPayable,
+        dueAfterSalaryDeduction,
+        applicableCompanyDue,
+        deductedAmount,
+        netPayable,
+        unpaidDueAfterDividend
+      } = breakdown;
       text = [
         '====================================',
         isBn ? '  প্রত্যাশা ক্যাবল নেটওয়ার্ক' : '  Protasha Cable Network',
@@ -173,7 +190,10 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
         '====================================',
         `${isBn ? 'রশিদ নং' : 'Receipt'}: #${receiptNo}`,
         `${isBn ? 'মাস' : 'Month'}: ${monthLabel}`,
-        `${isBn ? 'মালিকের নাম' : 'Owner'}: ${owner.name}`,
+        `${isBn ? 'মালিকের নাম' : 'Owner'}: ${owner.name}${isAlsoStaff ? (isBn ? ' [মালিক ও স্টাফ — একই ব্যক্তি]' : ' [Owner & Staff]') : ''}`,
+        isAlsoStaff
+          ? `${isBn ? 'পদবি ও বেতন' : 'Staff Role & Salary'}: ${staffRoles[0] || (isBn ? 'স্টাফ' : 'Staff')} (${renderAmt(monthlySalaryPayableBeforeDeduction)})`
+          : '',
         `${isBn ? 'শেয়ার অংশ' : 'Share'}: ${isBn ? toBengaliNumber(shareUnits) : shareUnits} / ${isBn ? toBengaliNumber(totalShareUnits) : totalShareUnits} (${sharePercentage.toFixed(2)}%)`,
         '------------------------------------',
         `${isBn ? 'মোট আয়' : 'Total Income'}: ${renderAmt(summary.totalIncome)}`,
@@ -186,11 +206,23 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
           ? `${isBn ? 'বণ্টনযোগ্য তহবিল' : 'Distributable'}: ${renderAmt(distributableProfit)}`
           : '',
         `${isLoss ? (isBn ? 'মালিকের লস অংশ' : 'Loss Share') : (isBn ? 'মালিকের মোট লভ্যাংশ' : 'Gross Dividend')}: ${isLoss ? renderSigned(signedShareAmount) : renderAmt(grossShare)}`,
-        applicableCompanyDue > 0
-          ? `${isBn ? 'কোম্পানি পাওনা কর্তন' : 'Company Due Deducted'}: -${renderAmt(deductedAmount)}`
+        (applicableCompanyDue > 0 || deductedFromSalary > 0 || deductedAmount > 0)
+          ? `${isBn ? `${monthLabel} মাসের কোম্পানি পাওনা` : `${monthLabel} Company Due`}: ${renderAmt(applicableCompanyDue)}`
+          : '',
+        isAlsoStaff && (applicableCompanyDue > 0 || deductedFromSalary > 0)
+          ? `${isBn ? '১ম ধাপ: স্টাফ বেতন থেকে কর্তন' : 'Step 1: Salary Deduction'}: -${renderAmt(deductedFromSalary)} (${isBn ? 'বাকি বেতন' : 'Rem Salary'}: ${renderAmt(remainingSalaryPayable)})`
+          : '',
+        isAlsoStaff && (applicableCompanyDue > 0 || deductedFromSalary > 0)
+          ? `${isBn ? 'বেতন কর্তনের পর অবশিষ্ট পাওনা' : 'Due After Salary'}: ${renderAmt(dueAfterSalaryDeduction)}`
+          : '',
+        (deductedAmount > 0 || (applicableCompanyDue > 0 && isAlsoStaff))
+          ? `${isBn ? `${isAlsoStaff ? '২য় ধাপ: ' : ''}লভ্যাংশ থেকে কর্তন` : 'Dividend Deduction'}: -${renderAmt(deductedAmount)}`
+          : '',
+        unpaidDueAfterDividend > 0
+          ? `${isBn ? 'কর্তনের পরও বকেয়া পাওনা' : 'Remaining Unpaid Due'}: ${renderAmt(unpaidDueAfterDividend)}`
           : '',
         '------------------------------------',
-        `${isBn ? 'চূড়ান্ত প্রাপ্য' : 'Final Net Payable'}: ${renderAmt(netPayable)}`,
+        `${isBn ? 'চূড়ান্ত প্রাপ্য নিট লভ্যাংশ' : 'Final Net Payable'}: ${renderAmt(netPayable)}`,
         '====================================',
         isBn ? 'হেল্পলাইন: ০১৭৭৭-৮৭৭২০৭' : 'Helpline: 01777-877207'
       ]
@@ -201,7 +233,12 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
         const bd = byOwnerId[String(o.id)];
         const sh = bd ? bd.shareUnits : Number(o.shareUnits) || 0;
         const val = isLoss ? renderSigned(bd?.signedShareAmount || 0) : renderAmt(bd?.netPayable || 0);
-        return `${idx + 1}. ${o.name} (${sh} অংশ) => ${val}`;
+        const tag = bd?.isAlsoStaff ? (isBn ? ' [মালিক ও স্টাফ]' : ' [Owner+Staff]') : '';
+        const dedParts = [
+          bd && bd.deductedFromSalary > 0 ? `${isBn ? 'বেতন কর্তন' : 'Sal'}: -${renderAmt(bd.deductedFromSalary)}` : '',
+          bd && bd.deductedAmount > 0 ? `${isBn ? 'লভ্যাংশ কর্তন' : 'Div'}: -${renderAmt(bd.deductedAmount)}` : ''
+        ].filter(Boolean).join(', ');
+        return `${idx + 1}. ${o.name}${tag} (${sh} অংশ)${dedParts ? ` [${dedParts}]` : ''} => ${val}`;
       });
       text = [
         '====================================',
@@ -216,6 +253,8 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
         '------------------------------------',
         ...lines,
         '------------------------------------',
+        totalDeductedFromSalary > 0 ? `${isBn ? 'মোট বেতন থেকে কর্তন' : 'Total Salary Deducted'}: -${renderAmt(totalDeductedFromSalary)}` : '',
+        totalDeductedFromDividend > 0 ? `${isBn ? 'মোট লভ্যাংশ থেকে কর্তন' : 'Total Dividend Deducted'}: -${renderAmt(totalDeductedFromDividend)}` : '',
         `${isBn ? 'সর্বমোট নিট প্রদেয়' : 'Total Net Payable'}: ${renderAmt(totalNetPayableAfterDeduction)}`,
         '===================================='
       ]
@@ -316,9 +355,16 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                     </div>
                   )}
                   <div className="min-w-0">
-                    <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
-                      {breakdown.owner.name}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-sm sm:text-base font-black text-slate-900 truncate">
+                        {breakdown.owner.name}
+                      </h3>
+                      {breakdown.isAlsoStaff && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-extrabold whitespace-nowrap">
+                          {isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff'}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-600 font-semibold">
                       {breakdown.isHalf
                         ? isBn
@@ -328,6 +374,12 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                         ? `পূর্ণ মালিক (${toBengaliNumber(breakdown.shareUnits)} / ${toBengaliNumber(totalShareUnits)} অংশ)`
                         : `Full Owner (${breakdown.shareUnits}/${totalShareUnits})`}{' '}
                       · <span className="tabular-nums">{breakdown.sharePercentage.toFixed(2)}%</span>
+                      {breakdown.isAlsoStaff && (
+                        <span className="text-indigo-700 font-bold">
+                          {' '}· {breakdown.staffRoles[0] || (isBn ? 'স্টাফ' : 'Staff')} (
+                          {isBn ? 'বেতন' : 'Salary'}: {renderAmt(breakdown.monthlySalaryPayableBeforeDeduction)})
+                        </span>
+                      )}
                     </p>
                     {(breakdown.owner.phone || breakdown.owner.address) && (
                       <p className="text-[11px] text-slate-500 truncate mt-0.5">
@@ -410,20 +462,51 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                   </span>
                 </div>
 
-                {(breakdown.applicableCompanyDue > 0 || breakdown.deductedAmount > 0) && (
+                {(breakdown.applicableCompanyDue > 0 || breakdown.deductedFromSalary > 0 || breakdown.deductedAmount > 0 || breakdown.isAlsoStaff) && (
                   <>
                     <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                      <span className="text-slate-600">{isBn ? 'কোম্পানি পাওনা (বকেয়া)' : 'Company Due'}</span>
+                      <span className="text-slate-600">
+                        {isBn ? `কোম্পানি পাওনা (${monthLabel} মাস)` : `Company Due (${monthLabel})`}
+                      </span>
                       <span className="font-bold text-rose-600 tabular-nums">
                         {renderAmt(breakdown.applicableCompanyDue)}
                       </span>
                     </div>
+                    {breakdown.isAlsoStaff && (
+                      <>
+                        <div className="px-4 py-2.5 flex items-center justify-between gap-2 bg-indigo-50/60">
+                          <div>
+                            <p className="text-indigo-900 font-semibold">
+                              {isBn ? '১ম ধাপ: (-) স্টাফ বেতন থেকে পাওনা কর্তন' : 'Step 1: (-) Deducted from Staff Salary'}
+                            </p>
+                            <p className="text-[11px] text-indigo-700 tabular-nums">
+                              {isBn
+                                ? `মাসিক বেতন: ${renderAmt(breakdown.monthlySalaryPayableBeforeDeduction)} · বাকি বেতন: ${renderAmt(breakdown.remainingSalaryPayable)}`
+                                : `Salary: ${renderAmt(breakdown.monthlySalaryPayableBeforeDeduction)} · Remaining: ${renderAmt(breakdown.remainingSalaryPayable)}`}
+                            </p>
+                          </div>
+                          <span className="font-bold text-indigo-700 tabular-nums">
+                            {breakdown.deductedFromSalary > 0 ? `- ${renderAmt(breakdown.deductedFromSalary)}` : renderAmt(0)}
+                          </span>
+                        </div>
+                        <div className="px-4 py-2 flex items-center justify-between gap-2 bg-slate-50">
+                          <span className="text-slate-700 font-semibold">
+                            {isBn ? '(=) বেতন কর্তনের পর অবশিষ্ট পাওনা' : '(=) Remaining Due After Salary'}
+                          </span>
+                          <span className="font-bold text-slate-800 tabular-nums">
+                            {renderAmt(breakdown.dueAfterSalaryDeduction)}
+                          </span>
+                        </div>
+                      </>
+                    )}
                     <div className="px-4 py-2.5 flex items-center justify-between gap-2">
                       <span className="text-amber-800 font-semibold">
-                        {isBn ? '(-) লভ্যাংশ থেকে কোম্পানি পাওনা কর্তন' : '(-) Due Deducted'}
+                        {isBn
+                          ? `${breakdown.isAlsoStaff ? '২য় ধাপ: ' : ''}(-) মালিকের লভ্যাংশ থেকে কোম্পানি পাওনা কর্তন`
+                          : `${breakdown.isAlsoStaff ? 'Step 2: ' : ''}(-) Due Deducted from Dividend`}
                       </span>
                       <span className="font-bold text-amber-700 tabular-nums">
-                        - {renderAmt(breakdown.deductedAmount)}
+                        {breakdown.deductedAmount > 0 ? `- ${renderAmt(breakdown.deductedAmount)}` : renderAmt(0)}
                       </span>
                     </div>
                   </>
@@ -459,6 +542,10 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                       ? isBn
                         ? `কর্তনের পরও বকেয়া পাওনা: ${renderAmt(breakdown.unpaidDueAfterDividend)}`
                         : `Remaining due: ${renderAmt(breakdown.unpaidDueAfterDividend)}`
+                      : breakdown.isAlsoStaff && breakdown.deductedFromSalary > 0
+                      ? isBn
+                        ? `স্টাফ বেতন থেকে ${renderAmt(breakdown.deductedFromSalary)} সমন্বয় হয়েছে · বাকি প্রাপ্য বেতন: ${renderAmt(breakdown.remainingSalaryPayable)}`
+                        : `${renderAmt(breakdown.deductedFromSalary)} deducted from salary · Remaining salary: ${renderAmt(breakdown.remainingSalaryPayable)}`
                       : isBn
                       ? `সর্বমোট ${toBengaliNumber(totalShareUnits)} অংশের অনুপাতে নির্ধারিত`
                       : `Auto-distributed across ${totalShareUnits} shares`}
@@ -539,6 +626,11 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                           </td>
                           <td className="px-3 py-2">
                             <p className="font-bold text-slate-900 leading-tight">{owner.name}</p>
+                            {bd?.isAlsoStaff && (
+                              <p className="text-[10px] font-extrabold text-indigo-700 leading-tight mt-0.5">
+                                {isBn ? 'মালিক ও স্টাফ (একই ব্যক্তি)' : 'Owner & Staff'}
+                              </p>
+                            )}
                             {owner.phone && (
                               <p className="text-[10px] text-slate-500 tabular-nums">{owner.phone}</p>
                             )}
@@ -553,8 +645,23 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                           >
                             {isLoss ? renderSigned(bd?.signedShareAmount || 0) : renderAmt(bd?.grossShare || 0)}
                           </td>
-                          <td className="px-2.5 py-2 text-right font-semibold text-amber-700 tabular-nums">
-                            {bd && bd.deductedAmount > 0 ? `-${renderAmt(bd.deductedAmount)}` : '—'}
+                          <td className="px-2.5 py-2 text-right font-semibold tabular-nums">
+                            {bd && (bd.deductedFromSalary > 0 || bd.deductedAmount > 0) ? (
+                              <div className="space-y-0.5">
+                                {bd.deductedFromSalary > 0 && (
+                                  <p className="text-[10.5px] font-bold text-indigo-700 leading-tight">
+                                    {isBn ? 'বেতন' : 'Sal'}: -{renderAmt(bd.deductedFromSalary)}
+                                  </p>
+                                )}
+                                {bd.deductedAmount > 0 && (
+                                  <p className="text-[10.5px] font-bold text-amber-700 leading-tight">
+                                    {isBn ? 'লভ্যাংশ' : 'Div'}: -{renderAmt(bd.deductedAmount)}
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
                           </td>
                           <td
                             className={`px-3 py-2 text-right font-black tabular-nums ${
@@ -577,8 +684,23 @@ export const QuickHisabReceiptModal: React.FC<QuickHisabReceiptModalProps> = ({
                       <td className={`px-3 py-2.5 text-right tabular-nums ${isLoss ? 'text-rose-600' : 'text-emerald-700'}`}>
                         {isLoss ? renderSigned(summary.netProfit) : renderAmt(totalGrossDividend)}
                       </td>
-                      <td className="px-2.5 py-2.5 text-right text-amber-700 tabular-nums">
-                        {totalDeductedFromDividend > 0 ? `-${renderAmt(totalDeductedFromDividend)}` : '—'}
+                      <td className="px-2.5 py-2.5 text-right tabular-nums">
+                        {totalDeductedFromSalary > 0 || totalDeductedFromDividend > 0 ? (
+                          <div className="space-y-0.5">
+                            {totalDeductedFromSalary > 0 && (
+                              <p className="text-[10.5px] text-indigo-700 leading-tight">
+                                {isBn ? 'বেতন' : 'Sal'}: -{renderAmt(totalDeductedFromSalary)}
+                              </p>
+                            )}
+                            {totalDeductedFromDividend > 0 && (
+                              <p className="text-[10.5px] text-amber-700 leading-tight">
+                                {isBn ? 'লভ্যাংশ' : 'Div'}: -{renderAmt(totalDeductedFromDividend)}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className={`px-3 py-2.5 text-right tabular-nums ${isLoss ? 'text-rose-600' : 'text-emerald-700'}`}>
                         {renderAmt(totalNetPayableAfterDeduction)}

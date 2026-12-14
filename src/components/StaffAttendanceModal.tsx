@@ -33,7 +33,7 @@ import {
   EyeOff
 } from 'lucide-react';
 import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
-import { db, safeSetDoc } from '../utils/firebase';
+import { db, isCloudQuotaError, safeSetDoc } from '../utils/firebase';
 import {
   AppUser,
   AttendanceStatus,
@@ -46,6 +46,7 @@ import {
 } from '../types';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
+import { showConfirm } from '../utils/uiFeedback';
 import {
   canModifyOwnedRecord,
   formatRemainingCountdown,
@@ -59,17 +60,21 @@ import { StaffAttendanceDetailView } from './StaffAttendanceDetailView';
 import { StaffMonthlyPrintPreviewModal } from './StaffMonthlyPrintPreviewModal';
 import {
   broadcastStaffLinks,
+  buildAttendanceResolver,
   deduplicateStaffAccounts,
   enrichStaffAccountsWithLoginUsers,
   findDuplicateStaffGroups,
   findMatchedStaffForUser,
   mergeDuplicateStaffAccountsInCloud,
+  normalizeAttendanceDate,
+  normalizeAttendanceRecord,
+  pickPreferredAttendanceRecord,
   readCachedStaffLinks,
   resolveStaffForLoginUser,
   syncStaffOrSubAdminUserToDirectory,
   syncStaffPinEverywhere
 } from '../utils/staffSync';
-import { isActualStaffAccount } from '../utils/ownerDueSync';
+import { isActualStaffAccount, normalizePersonName } from '../utils/ownerDueSync';
 import { getStoredUsers, saveStoredUser } from '../utils/userStorage';
 
 interface StaffAttendanceModalProps {
@@ -209,7 +214,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [activeTab, setActiveTab] = useState<'daily' | 'monthly' | 'leaves'>('daily');
   const [selectedDetailStaffId, setSelectedDetailStaffId] = useState<string | null>(null);
   const [printPreviewStaffId, setPrintPreviewStaffId] = useState<string | null>(null);
-  const [confirmDeleteDailyStaffId, setConfirmDeleteDailyStaffId] = useState<string | null>(null);
   const [isDeletingDailyId, setIsDeletingDailyId] = useState<string | null>(null);
   const [dailyFeedback, setDailyFeedback] = useState<{
     type: 'success' | 'info' | 'error';
@@ -335,7 +339,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       setIsPinControlOpen(false);
       setIsAccountManagerOpen(false);
       setIsChangeOwnPinOpen(false);
-      setConfirmDeleteDailyStaffId(null);
       setDailyFeedback(null);
       subViewHistoryDepthRef.current = 0;
       return;
@@ -410,7 +413,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [leaveNote, setLeaveNote] = useState('');
   const [leaveFeedback, setLeaveFeedback] = useState('');
   const [isSavingLeave, setIsSavingLeave] = useState(false);
-  const [confirmDeleteLeaveId, setConfirmDeleteLeaveId] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'admin';
   const isSubAdmin = user?.role === 'sub-admin';
@@ -473,6 +475,95 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     const onlyStaff = enrichedStaffAccounts.filter(isActualStaffAccount);
     return deduplicateStaffAccounts(onlyStaff, effectiveStaffLinks);
   }, [enrichedStaffAccounts, effectiveStaffLinks, nonStaffVersion]);
+
+  const normalizedAttendanceRecords = useMemo(() => {
+    return attendanceRecords
+      .map((raw) => normalizeAttendanceRecord(raw, raw?.id))
+      .filter((r): r is StaffAttendanceRecord => Boolean(r));
+  }, [attendanceRecords]);
+
+  const baseAttendanceResolver = useMemo(
+    () =>
+      buildAttendanceResolver(
+        activeStaff,
+        enrichedStaffAccounts,
+        effectiveStaffLinks,
+        effectiveLoginUsers
+      ),
+    [activeStaff, enrichedStaffAccounts, effectiveStaffLinks, effectiveLoginUsers]
+  );
+
+  // Surface any attendance records in Firestore whose staff account is inactive or missing from active directory
+  // (e.g. if deleted earlier and records remained in Firestore, or inactive profile with existing attendance).
+  const archivedStaffFromAttendance = useMemo(() => {
+    const unmatchedGroups = new Map<string, StaffAccount>();
+    const inactiveById = new Map<string, StaffAccount>();
+    enrichedStaffAccounts.forEach((s) => {
+      if (s && s.id) inactiveById.set(String(s.id), s);
+    });
+
+    normalizedAttendanceRecords.forEach((rec) => {
+      if (baseAttendanceResolver.resolvePrimaryStaff(rec)) return;
+      const sid = String(rec.staffId || '').trim();
+      const nameNorm = normalizePersonName(rec.staffName, true);
+      const groupKey = nameNorm.length >= 2 ? `name:${nameNorm}` : `id:${sid}`;
+      if (unmatchedGroups.has(groupKey)) return;
+
+      const matchedInactive =
+        inactiveById.get(sid) ||
+        enrichedStaffAccounts.find(
+          (s) => nameNorm.length >= 2 && normalizePersonName(s.name, true) === nameNorm
+        );
+
+      if (matchedInactive) {
+        unmatchedGroups.set(groupKey, {
+          ...matchedInactive,
+          isActive: false
+        });
+      } else {
+        unmatchedGroups.set(groupKey, {
+          id: sid,
+          name: rec.staffName || (isBn ? 'পূর্বের স্টাফ' : 'Archived Staff'),
+          phone: '',
+          role: rec.staffRole || (isBn ? 'পূর্বের স্টাফ' : 'Former Staff'),
+          totalDue: 0,
+          totalCollected: 0,
+          remainingDue: 0,
+          createdAt: rec.createdAt || new Date().toISOString(),
+          isActive: false,
+          transactions: []
+        });
+      }
+    });
+
+    return Array.from(unmatchedGroups.values());
+  }, [normalizedAttendanceRecords, baseAttendanceResolver, enrichedStaffAccounts, isBn]);
+
+  const archivedStaffIds = useMemo(
+    () => new Set(archivedStaffFromAttendance.map((s) => String(s.id))),
+    [archivedStaffFromAttendance]
+  );
+
+  const displayStaffList = useMemo(
+    () => [...activeStaff, ...archivedStaffFromAttendance],
+    [activeStaff, archivedStaffFromAttendance]
+  );
+
+  const displayAttendanceResolver = useMemo(
+    () =>
+      buildAttendanceResolver(
+        displayStaffList,
+        enrichedStaffAccounts,
+        effectiveStaffLinks,
+        effectiveLoginUsers
+      ),
+    [displayStaffList, enrichedStaffAccounts, effectiveStaffLinks, effectiveLoginUsers]
+  );
+
+  const allDisplayStaffIds = useMemo(
+    () => displayStaffList.map((s) => String(s.id)),
+    [displayStaffList]
+  );
 
   const duplicateGroups = useMemo(
     () => findDuplicateStaffGroups(staffAccounts, effectiveStaffLinks),
@@ -545,24 +636,43 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const selectedDetailStaff = useMemo(
     () =>
       selectedDetailStaffId
-        ? enrichedStaffAccounts.find((s) => s.id === selectedDetailStaffId) || null
+        ? displayStaffList.find((s) => s.id === selectedDetailStaffId) ||
+          enrichedStaffAccounts.find((s) => s.id === selectedDetailStaffId) ||
+          null
         : null,
-    [enrichedStaffAccounts, selectedDetailStaffId]
+    [displayStaffList, enrichedStaffAccounts, selectedDetailStaffId]
   );
 
   const printPreviewStaff = useMemo(
     () =>
       printPreviewStaffId
-        ? enrichedStaffAccounts.find((s) => s.id === printPreviewStaffId) || null
+        ? displayStaffList.find((s) => s.id === printPreviewStaffId) ||
+          enrichedStaffAccounts.find((s) => s.id === printPreviewStaffId) ||
+          null
         : null,
-    [enrichedStaffAccounts, printPreviewStaffId]
+    [displayStaffList, enrichedStaffAccounts, printPreviewStaffId]
   );
 
   const getRecordForStaffOnDate = (staffId: string, dateStr: string): StaffAttendanceRecord | undefined => {
-    return attendanceRecords.find((r) => r.staffId === staffId && r.date === dateStr);
+    const cleanDate = normalizeAttendanceDate(dateStr);
+    const targetStaff =
+      displayAttendanceResolver.primaryStaffById.get(String(staffId)) ||
+      staffByIdMap.get(String(staffId));
+    let best: StaffAttendanceRecord | undefined;
+    normalizedAttendanceRecords.forEach((r) => {
+      if (r.date !== cleanDate) return;
+      const matches = targetStaff
+        ? displayAttendanceResolver.doesRecordBelongToStaff(r, targetStaff)
+        : String(r.staffId) === String(staffId);
+      if (matches) {
+        best = pickPreferredAttendanceRecord(best, r, String(staffId));
+      }
+    });
+    return best;
   };
 
   const canModifyStaffOnDate = (staffId: string, dateStr: string): boolean => {
+    if (archivedStaffIds.has(String(staffId))) return isAdmin;
     if (isAdmin) return true;
     const existing = getRecordForStaffOnDate(staffId, dateStr);
     if (isSubAdmin) {
@@ -592,16 +702,23 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const selectedMonthKey = `${selectedYear}-${String(selectedMonthIdx + 1).padStart(2, '0')}`;
   const daysInSelectedMonth = new Date(selectedYear, selectedMonthIdx + 1, 0).getDate();
 
-  // Map staffId -> attendance record for selectedDate
+  // Map staffId -> attendance record for selectedDate (resolving aliases & normalized names)
   const dailyMap = useMemo(() => {
     const map = new Map<string, StaffAttendanceRecord>();
-    attendanceRecords.forEach((rec) => {
-      if (rec.date === selectedDate) {
-        map.set(rec.staffId, rec);
-      }
+    const cleanSelected = normalizeAttendanceDate(selectedDate) || selectedDate;
+    normalizedAttendanceRecords.forEach((rec) => {
+      if (rec.date !== cleanSelected) return;
+      const resolved = displayAttendanceResolver.resolvePrimaryStaff(rec);
+      const pid = resolved ? String(resolved.id) : String(rec.staffId);
+      map.set(pid, pickPreferredAttendanceRecord(map.get(pid), rec, pid));
     });
     return map;
-  }, [attendanceRecords, selectedDate]);
+  }, [normalizedAttendanceRecords, selectedDate, displayAttendanceResolver]);
+
+  const dailyDisplayStaff = useMemo(() => {
+    const withDailyRecordsArchived = archivedStaffFromAttendance.filter((s) => dailyMap.has(String(s.id)));
+    return [...orderedDailyStaff, ...withDailyRecordsArchived];
+  }, [orderedDailyStaff, archivedStaffFromAttendance, dailyMap]);
 
   const dailySummary = useMemo(() => {
     let present = 0;
@@ -609,7 +726,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     let halfDay = 0;
     let leave = 0;
     let absent = 0;
-    activeStaff.forEach((s) => {
+    dailyDisplayStaff.forEach((s) => {
       const rec = dailyMap.get(s.id);
       if (!rec) return;
       if (rec.status === 'present') present++;
@@ -619,68 +736,76 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       else if (rec.status === 'absent') absent++;
     });
     return {
-      total: activeStaff.length,
+      total: dailyDisplayStaff.length,
       present,
       late,
       halfDay,
       leave,
       absent,
-      unmarked: Math.max(0, activeStaff.length - (present + late + halfDay + leave + absent))
+      unmarked: Math.max(0, dailyDisplayStaff.length - (present + late + halfDay + leave + absent))
     };
-  }, [activeStaff, dailyMap]);
+  }, [dailyDisplayStaff, dailyMap]);
 
   // Monthly per-staff stats & salary deduction preview
   const monthlyStats = useMemo(() => {
-    const monthRecords = attendanceRecords.filter((r) => r.month === selectedMonthKey);
+    const monthRecords = normalizedAttendanceRecords.filter((r) => r.month === selectedMonthKey);
 
-    return activeStaff.map((staff) => {
-      const recs = monthRecords.filter((r) => r.staffId === staff.id);
-      let present = 0;
-      let late = 0;
-      let halfDay = 0;
-      let paidLeave = 0;
-      let unpaidLeave = 0;
-      let absent = 0;
+    return displayStaffList
+      .map((staff) => {
+        const byDate = new Map<string, StaffAttendanceRecord>();
+        monthRecords.forEach((r) => {
+          if (displayAttendanceResolver.doesRecordBelongToStaff(r, staff)) {
+            byDate.set(r.date, pickPreferredAttendanceRecord(byDate.get(r.date), r, String(staff.id)));
+          }
+        });
+        const recs = Array.from(byDate.values());
+        let present = 0;
+        let late = 0;
+        let halfDay = 0;
+        let paidLeave = 0;
+        let unpaidLeave = 0;
+        let absent = 0;
 
-      recs.forEach((r) => {
-        if (r.status === 'present') present++;
-        else if (r.status === 'late') late++;
-        else if (r.status === 'half_day') halfDay++;
-        else if (r.status === 'absent') absent++;
-        else if (r.status === 'leave') {
-          if (r.leaveType === 'unpaid') unpaidLeave++;
-          else paidLeave++;
-        }
-      });
+        recs.forEach((r) => {
+          if (r.status === 'present') present++;
+          else if (r.status === 'late') late++;
+          else if (r.status === 'half_day') halfDay++;
+          else if (r.status === 'absent') absent++;
+          else if (r.status === 'leave') {
+            if (r.leaveType === 'unpaid') unpaidLeave++;
+            else paidLeave++;
+          }
+        });
 
-      const totalLeave = paidLeave + unpaidLeave;
-      const markedDays = present + late + halfDay + totalLeave + absent;
-      const effectivePresent = present + late + halfDay * 0.5;
-      const attendanceRate = markedDays > 0 ? Math.round((effectivePresent / markedDays) * 100) : 0;
+        const totalLeave = paidLeave + unpaidLeave;
+        const markedDays = present + late + halfDay + totalLeave + absent;
+        const effectivePresent = present + late + halfDay * 0.5;
+        const attendanceRate = markedDays > 0 ? Math.round((effectivePresent / markedDays) * 100) : 0;
 
-      const baseSalary = Number(staff.baseSalary) || 0;
-      const dailyRate = baseSalary > 0 ? baseSalary / daysInSelectedMonth : 0;
-      const deductibleDays = absent + unpaidLeave + halfDay * 0.5;
-      const deduction = Math.round(dailyRate * deductibleDays);
-      const estimatedPayable = Math.max(0, baseSalary - deduction);
+        const baseSalary = Number(staff.baseSalary) || 0;
+        const dailyRate = baseSalary > 0 ? baseSalary / daysInSelectedMonth : 0;
+        const deductibleDays = absent + unpaidLeave + halfDay * 0.5;
+        const deduction = Math.round(dailyRate * deductibleDays);
+        const estimatedPayable = Math.max(0, baseSalary - deduction);
 
-      return {
-        staff,
-        present,
-        late,
-        halfDay,
-        paidLeave,
-        unpaidLeave,
-        totalLeave,
-        absent,
-        markedDays,
-        attendanceRate,
-        baseSalary,
-        deduction,
-        estimatedPayable
-      };
-    });
-  }, [activeStaff, attendanceRecords, selectedMonthKey, daysInSelectedMonth]);
+        return {
+          staff,
+          present,
+          late,
+          halfDay,
+          paidLeave,
+          unpaidLeave,
+          totalLeave,
+          absent,
+          markedDays,
+          attendanceRate,
+          baseSalary,
+          deduction,
+          estimatedPayable
+        };
+      })
+      .filter((item) => !archivedStaffIds.has(String(item.staff.id)) || item.markedDays > 0);
+  }, [displayStaffList, archivedStaffIds, normalizedAttendanceRecords, selectedMonthKey, daysInSelectedMonth, displayAttendanceResolver]);
 
   const monthlyTotals = useMemo(() => {
     const totalPresent = monthlyStats.reduce((sum, s) => sum + s.present + s.late, 0);
@@ -696,7 +821,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
 
   const filteredDailyStaff = useMemo(() => {
     const q = dailySearchQuery.trim().toLowerCase();
-    return orderedDailyStaff.filter((staff) => {
+    return dailyDisplayStaff.filter((staff) => {
       if (q) {
         const hay = `${staff.name || ''} ${staff.phone || ''} ${staff.role || ''} ${staff.userCode || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -711,18 +836,28 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       }
       return true;
     });
-  }, [orderedDailyStaff, dailySearchQuery, dailyStatusFilter, dailyMap]);
+  }, [dailyDisplayStaff, dailySearchQuery, dailyStatusFilter, dailyMap]);
 
   // Leave records for selected month
   const monthlyLeaveRecords = useMemo(() => {
-    return attendanceRecords
+    const filterStaff =
+      leaveFilterStaffId !== 'all'
+        ? displayAttendanceResolver.primaryStaffById.get(String(leaveFilterStaffId)) ||
+          staffByIdMap.get(String(leaveFilterStaffId))
+        : null;
+    return normalizedAttendanceRecords
       .filter((r) => {
         if (r.status !== 'leave' || r.month !== selectedMonthKey) return false;
-        if (leaveFilterStaffId !== 'all' && r.staffId !== leaveFilterStaffId) return false;
+        if (leaveFilterStaffId !== 'all') {
+          if (filterStaff) {
+            return displayAttendanceResolver.doesRecordBelongToStaff(r, filterStaff);
+          }
+          if (r.staffId !== leaveFilterStaffId) return false;
+        }
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [attendanceRecords, selectedMonthKey, leaveFilterStaffId]);
+  }, [normalizedAttendanceRecords, selectedMonthKey, leaveFilterStaffId, displayAttendanceResolver, staffByIdMap]);
 
   if (!isOpen) return null;
 
@@ -905,7 +1040,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         updatedAt: nowIso
       };
 
-      await safeSetDoc(doc(db, 'users', targetUser.id), updatedUser, { merge: true });
+      await safeSetDoc(doc(db, 'users', targetUser.id), updatedUser, { merge: true }, { critical: true });
       saveStoredUser(updatedUser);
 
       const nextLoginUsers = effectiveLoginUsers.map((u) =>
@@ -1053,7 +1188,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         globalPin: cleanGlobal,
         staffPins: cleanedStaffPins,
         updatedAt: new Date().toISOString()
-      });
+      }, undefined, { critical: true });
 
       // Sync every modified per-staff PIN with any matching `role: 'staff'` login account
       const syncJobs = activeStaff
@@ -1185,7 +1320,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const handleStaffLogout = () => {
     sounds.playTap();
     setStaffSession(null);
-    setConfirmDeleteDailyStaffId(null);
     try {
       sessionStorage.removeItem('protyasha_support_staff_session');
     } catch {}
@@ -1214,7 +1348,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     // Strictly enforce Sub-Admin (permitted entry + 30-min own record edit) and Staff (5-min today's self-attendance)
     if (subAdminBlocked || staffBlocked) {
       sounds.playTap();
-      setConfirmDeleteDailyStaffId(null);
       setEditingNoteStaffId(null);
 
       let errMsg = '';
@@ -1254,7 +1387,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       return;
     }
 
-    // If clicking the exact same active status without changing leaveType/note, offer 1-tap Undo/Delete (within allowed window)!
+    // If clicking the exact same active status without changing leaveType/note, offer 1-tap Undo/Delete via styled popup!
     if (
       existing &&
       existing.status === status &&
@@ -1262,16 +1395,13 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       noteOverride === undefined
     ) {
       sounds.playTap();
-      setConfirmDeleteDailyStaffId(confirmDeleteDailyStaffId === staff.id ? null : staff.id);
+      await handleConfirmDeleteDailyAttendance(staff, existing);
       return;
     }
-
-    sounds.playTap();
-    setConfirmDeleteDailyStaffId(null);
     const monthStr = selectedDate.slice(0, 7);
     const nowIso = new Date().toISOString();
     const record: StaffAttendanceRecord = {
-      id: sanitizeRecordId(staff.id, selectedDate),
+      id: existing?.id || sanitizeRecordId(staff.id, selectedDate),
       staffId: staff.id,
       staffName: staff.name.slice(0, 150),
       staffRole: (staff.role || '').slice(0, 150),
@@ -1293,7 +1423,28 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       createdAt: existing?.createdAt || existing?.updatedAt || nowIso,
       updatedAt: nowIso
     };
-    await onSaveAttendance(record);
+    try {
+      await onSaveAttendance(record);
+      sounds.playSuccess();
+      setDailyFeedback({
+        type: 'success',
+        text: isBn
+          ? `${staff.name}-এর হাজিরা সেভ ও সবার সাথে সিঙ্ক হয়েছে।`
+          : `Attendance saved and synced for ${staff.name}.`
+      });
+    } catch (err) {
+      setDailyFeedback({
+        type: 'error',
+        text: isCloudQuotaError(err)
+          ? isBn
+            ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (অন্য ইউজার দেখতে পাবেন না)।'
+            : 'Firestore daily write quota exceeded — attendance not saved to cloud.'
+          : isBn
+            ? 'সার্ভারে হাজিরা সেভ হয়নি — ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
+            : 'Failed to save attendance to cloud. Please check connection and retry.'
+      });
+      throw err;
+    }
   };
 
   const handleConfirmDeleteDailyAttendance = async (staff: StaffAccount, record: StaffAttendanceRecord) => {
@@ -1305,7 +1456,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
 
     if (blocked) {
       sounds.playTap();
-      setConfirmDeleteDailyStaffId(null);
       setEditingNoteStaffId(null);
       setDailyFeedback({
         type: 'error',
@@ -1319,11 +1469,26 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       });
       return;
     }
+
+    const ok = await showConfirm({
+      title: isBn ? 'হাজিরা মুছে ফেলবেন?' : 'Clear Attendance Entry?',
+      itemName: staff.name,
+      itemDetail: `${record.date === todayIso ? (isBn ? 'আজকের হাজিরা' : 'Today') : record.date} • ${
+        STATUS_META.find((m) => m.id === record.status)?.[isBn ? 'bn' : 'en'] || record.status
+      }`,
+      message: isBn
+        ? 'এই হাজিরা এন্ট্রিটি রিসাইকেল বিনে পাঠানো হবে। প্রয়োজনে পরে পুনরুদ্ধার করা যাবে।'
+        : 'This attendance entry will be moved to the Recycle Bin and can be restored later.',
+      confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Yes, Clear',
+      cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+      destructive: true,
+    });
+    if (!ok) return;
+
     setIsDeletingDailyId(record.id);
     try {
       await onDeleteAttendance(record.id);
       sounds.playSuccess();
-      setConfirmDeleteDailyStaffId(null);
       setEditingNoteStaffId((prev) => (prev === staff.id ? null : prev));
       setDailyFeedback({
         type: 'info',
@@ -1365,7 +1530,24 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       if (recordsToWrite.length > 0) {
         await onSaveBulkAttendance(recordsToWrite);
         sounds.playSuccess();
+        setDailyFeedback({
+          type: 'success',
+          text: isBn
+            ? `${toBengaliNumber(recordsToWrite.length)} জন স্টাফের হাজিরা সেভ হয়েছে।`
+            : `Saved attendance for ${recordsToWrite.length} staff.`
+        });
       }
+    } catch (err) {
+      setDailyFeedback({
+        type: 'error',
+        text: isCloudQuotaError(err)
+          ? isBn
+            ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি।'
+            : 'Daily Firestore write quota exceeded.'
+          : isBn
+            ? 'হাজিরা সার্ভারে সেভ হয়নি — আবার চেষ্টা করুন।'
+            : 'Failed to save bulk attendance.'
+      });
     } finally {
       setIsBulkSaving(false);
     }
@@ -1421,7 +1603,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       const records: StaffAttendanceRecord[] = dates.map((d) => {
         const existing = getRecordForStaffOnDate(staff.id, d);
         return {
-          id: sanitizeRecordId(staff.id, d),
+          id: existing?.id || sanitizeRecordId(staff.id, d),
           staffId: staff.id,
           staffName: staff.name.slice(0, 150),
           staffRole: (staff.role || '').slice(0, 150),
@@ -1451,6 +1633,16 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         setSelectedYear(ly);
         setSelectedMonthIdx(lm - 1);
       }
+    } catch (err) {
+      setLeaveFeedback(
+        isCloudQuotaError(err)
+          ? isBn
+            ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় ছুটি সেভ হয়নি।'
+            : 'Firestore daily write quota exceeded.'
+          : isBn
+            ? 'সার্ভারে ছুটি সেভ হয়নি। পুনরায় চেষ্টা করুন।'
+            : 'Could not save leave to cloud. Please retry.'
+      );
     } finally {
       setIsSavingLeave(false);
     }
@@ -1564,14 +1756,17 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         <title>স্টাফ হাজিরা ও বেতন রিপোর্ট - ${monthTitle}</title>
         <style>
           @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&display=swap');
-          body { font-family: 'Hind Siliguri', Arial, sans-serif; padding: 20px; color: #0f172a; }
-          h1 { margin: 0; text-align: center; font-size: 24px; font-weight: 800; }
-          .sub { text-align: center; color: #475569; font-size: 13px; margin: 4px 0 16px; }
-          table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-          th, td { border: 1px solid #94a3b8; padding: 7px 8px; text-align: center; }
+          @page { size: A4 portrait; margin: 8mm; }
+          * { box-sizing: border-box; }
+          body { font-family: 'Hind Siliguri', Arial, sans-serif; margin: 0; padding: 0; color: #0f172a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          h1 { margin: 0; text-align: center; font-size: 20px; font-weight: 800; line-height: 1.2; }
+          .sub { text-align: center; color: #475569; font-size: 12px; margin: 2px 0 10px; }
+          table { width: 100%; border-collapse: collapse; font-size: 11px; line-height: 1.2; }
+          th, td { border: 1px solid #94a3b8; padding: 4px 6px; text-align: center; }
           th { background: #f1f5f9; font-weight: 700; }
-          .foot { margin-top: 48px; display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; color: #475569; }
-          .sig { border-top: 1px solid #475569; width: 160px; text-align: center; padding-top: 4px; }
+          tr { break-inside: avoid; page-break-inside: avoid; }
+          .foot { margin-top: 20px; display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; color: #475569; break-inside: avoid; page-break-inside: avoid; }
+          .sig { border-top: 1px solid #475569; width: 150px; text-align: center; padding-top: 4px; }
         </style>
       </head>
       <body>
@@ -2076,7 +2271,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
             )}
 
             {/* Staff List */}
-            {activeStaff.length === 0 ? (
+            {dailyDisplayStaff.length === 0 ? (
               <div className="py-12 px-6 rounded-3xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
                 <Users className="w-10 h-10 text-slate-400 mx-auto" />
                 <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
@@ -2120,7 +2315,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                   const lockState = getStaffAttendanceLockState(rec, isAdmin, nowMs);
                   const isOwnCardLockedAfter5m = !isAdmin && !isSubAdmin && isOwnCard && selectedDate === todayIso && Boolean(rec) && lockState.locked;
                   const isOwnCardCountdownActive = !isAdmin && !isSubAdmin && isOwnCard && selectedDate === todayIso && Boolean(rec) && !lockState.locked;
-                  const isConfirmingDelete = confirmDeleteDailyStaffId === staff.id;
 
                   return (
                     <div
@@ -2154,6 +2348,11 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                               <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
                                 {staff.name}
                               </h4>
+                              {archivedStaffIds.has(String(staff.id)) && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                                  {isBn ? 'পূর্বের রেকর্ড' : 'Archived'}
+                                </span>
+                              )}
                               {isOwnCard && (
                                 <span className="px-1.5 py-0.5 rounded-md bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-300 text-[10px] font-extrabold shrink-0">
                                   {isBn ? 'আপনার কার্ড' : 'Your Card'}
@@ -2265,7 +2464,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                       </div>
 
                       {/* Accidental Tap Undo / Clear Attendance Action Strip */}
-                      {rec && canEditThisStaff && !isConfirmingDelete && (
+                      {rec && canEditThisStaff && (
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                             {isAdmin
@@ -2282,11 +2481,12 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={isDeletingDailyId === rec.id}
                             onClick={() => {
                               sounds.playTap();
-                              setConfirmDeleteDailyStaffId(staff.id);
+                              void handleConfirmDeleteDailyAttendance(staff, rec);
                             }}
-                            className="h-7 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200/80 dark:border-rose-800/70 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-all"
+                            className="h-7 px-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200/80 dark:border-rose-800/70 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer active:scale-95 transition-all disabled:opacity-60"
                           >
                             <RotateCcw className="w-3 h-3" />
                             <span>{isBn ? 'হাজিরা মুছুন' : 'Undo / Clear'}</span>
@@ -2303,40 +2503,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                               ? 'হাজিরা দেওয়ার ৫ মিনিট পূর্ণ হওয়ায় অপশনটি লক হয়েছে। এখন শুধুমাত্র দেখতে পারবেন।'
                               : 'Attendance locked after 5 minutes. Now view-only.'}
                           </span>
-                        </div>
-                      )}
-
-                      {/* Inline Undo / Delete Confirmation Bar */}
-                      {rec && canEditThisStaff && isConfirmingDelete && (
-                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2 animate-in fade-in duration-150">
-                          <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                            {isBn
-                              ? `${selectedDate === todayIso ? 'আজকের' : selectedDate} হাজিরা মুছে ফেলবেন?`
-                              : 'Clear this attendance entry?'}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteDailyStaffId(null)}
-                              className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                            >
-                              {isBn ? 'না' : 'No'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeletingDailyId === rec.id}
-                              onClick={() => handleConfirmDeleteDailyAttendance(staff, rec)}
-                              className="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
-                            >
-                              {isDeletingDailyId === rec.id
-                                ? isBn
-                                  ? 'মুছছে...'
-                                  : 'Clearing...'
-                                : isBn
-                                  ? 'হ্যাঁ, মুছুন'
-                                  : 'Yes, Clear'}
-                            </button>
-                          </div>
                         </div>
                       )}
 
@@ -2383,13 +2549,15 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await handleMarkStatus(
-                                staff,
-                                rec?.status || 'present',
-                                rec?.leaveType,
-                                draftNote
-                              );
-                              setEditingNoteStaffId(null);
+                              try {
+                                await handleMarkStatus(
+                                  staff,
+                                  rec?.status || 'present',
+                                  rec?.leaveType,
+                                  draftNote
+                                );
+                                setEditingNoteStaffId(null);
+                              } catch {}
                             }}
                             className="h-9 px-3.5 rounded-xl bg-teal-600 text-white text-xs font-bold cursor-pointer"
                           >
@@ -2532,9 +2700,16 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                            {item.staff.name}
-                          </h4>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                              {item.staff.name}
+                            </h4>
+                            {archivedStaffIds.has(String(item.staff.id)) && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                                {isBn ? 'পূর্বের রেকর্ড' : 'Archived'}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {item.staff.role}
                           </p>
@@ -2846,8 +3021,9 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                 </div>
               ) : (
                 monthlyLeaveRecords.map((rec) => {
-                  const isConfirming = confirmDeleteLeaveId === rec.id;
-                  const leaveStaff = staffByIdMap.get(String(rec.staffId));
+                  const leaveStaff =
+                    displayAttendanceResolver.resolvePrimaryStaff(rec) ||
+                    staffByIdMap.get(String(rec.staffId));
                   return (
                     <div
                       key={rec.id}
@@ -2894,11 +3070,36 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                             : canModifyStaffOnDate(rec.staffId, rec.date))) && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               sounds.playTap();
-                              setConfirmDeleteLeaveId(isConfirming ? null : rec.id);
+                              const ok = await showConfirm({
+                                title: isBn ? 'ছুটির এন্ট্রি মুছে ফেলবেন?' : 'Delete Leave Entry?',
+                                itemName: rec.staffName,
+                                itemDetail: `${rec.date} • ${getLeaveTypeLabel(rec.leaveType)}`,
+                                message: isBn
+                                  ? 'এই ছুটির এন্ট্রিটি রিসাইকেল বিনে পাঠানো হবে। প্রয়োজনে পরে পুনরুদ্ধার করতে পারবেন।'
+                                  : 'This leave entry will be moved to the Recycle Bin.',
+                                confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+                                cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                                destructive: true,
+                              });
+                              if (!ok) return;
+                              const liveNow = Date.now();
+                              if (isSubAdmin) {
+                                if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', liveNow).allowed) {
+                                  return;
+                                }
+                              } else {
+                                const liveLock = getStaffAttendanceLockState(rec, isAdmin, liveNow);
+                                if (!canModifyStaffOnDate(rec.staffId, rec.date) || (!isAdmin && liveLock.locked)) {
+                                  return;
+                                }
+                              }
+                              await onDeleteAttendance(rec.id);
+                              sounds.playSuccess();
                             }}
                             className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
+                            title={isBn ? 'মুছুন' : 'Delete'}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -2909,46 +3110,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                         <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 px-3 py-1.5 rounded-xl">
                           {rec.note}
                         </p>
-                      )}
-
-                      {isConfirming && (
-                        <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                            {isBn ? 'ছুটির এন্ট্রি মুছবেন?' : 'Delete this leave entry?'}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteLeaveId(null)}
-                              className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                            >
-                              {isBn ? 'না' : 'No'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const liveNow = Date.now();
-                                if (isSubAdmin) {
-                                  if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', liveNow).allowed) {
-                                    setConfirmDeleteLeaveId(null);
-                                    return;
-                                  }
-                                } else {
-                                  const liveLock = getStaffAttendanceLockState(rec, isAdmin, liveNow);
-                                  if (!canModifyStaffOnDate(rec.staffId, rec.date) || (!isAdmin && liveLock.locked)) {
-                                    setConfirmDeleteLeaveId(null);
-                                    return;
-                                  }
-                                }
-                                await onDeleteAttendance(rec.id);
-                                setConfirmDeleteLeaveId(null);
-                              }}
-                              className="h-7 px-2.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                            >
-                              {isBn ? 'হ্যাঁ' : 'Yes'}
-                            </button>
-                          </div>
-                        </div>
                       )}
                     </div>
                   );
@@ -2965,7 +3126,11 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       {selectedDetailStaff && (
         <StaffAttendanceDetailView
           staff={selectedDetailStaff}
-          attendanceRecords={attendanceRecords}
+          attendanceRecords={normalizedAttendanceRecords}
+          aliasIds={Array.from(
+            displayAttendanceResolver.aliasIdsByPrimaryId.get(String(selectedDetailStaff.id)) || [String(selectedDetailStaff.id)]
+          )}
+          otherActiveStaffIds={allDisplayStaffIds}
           lang={lang}
           selectedMonthIdx={selectedMonthIdx}
           selectedYear={selectedYear}
@@ -2989,14 +3154,17 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
             setSelectedYear(yr);
           }}
           onDeleteAttendance={async (recordId: string) => {
-            const rec = attendanceRecords.find((r) => r.id === recordId);
+            const rec = normalizedAttendanceRecords.find((r) => r.id === recordId);
             if (isSubAdmin && rec) {
               if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', Date.now()).allowed) {
                 return;
               }
             } else if (!isAdmin && rec) {
               const liveLock = getStaffAttendanceLockState(rec, false, Date.now());
-              if (rec.date !== todayIso || rec.staffId !== matchedOwnStaff?.id || liveLock.locked) {
+              const belongsToOwn =
+                Boolean(matchedOwnStaff) &&
+                displayAttendanceResolver.doesRecordBelongToStaff(rec, matchedOwnStaff!);
+              if (rec.date !== todayIso || !belongsToOwn || liveLock.locked) {
                 return;
               }
             }
@@ -3013,7 +3181,15 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       <StaffMonthlyPrintPreviewModal
         isOpen={Boolean(printPreviewStaff)}
         staff={printPreviewStaff}
-        attendanceRecords={attendanceRecords}
+        attendanceRecords={normalizedAttendanceRecords}
+        aliasIds={
+          printPreviewStaff
+            ? Array.from(
+                displayAttendanceResolver.aliasIdsByPrimaryId.get(String(printPreviewStaff.id)) || [String(printPreviewStaff.id)]
+              )
+            : undefined
+        }
+        otherActiveStaffIds={allDisplayStaffIds}
         selectedMonthIdx={selectedMonthIdx}
         selectedYear={selectedYear}
         canViewSalary={Boolean(

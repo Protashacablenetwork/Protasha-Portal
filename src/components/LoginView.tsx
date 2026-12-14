@@ -1,28 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Lock, 
-  Smartphone, 
-  ShieldCheck, 
-  X, 
-  UserPlus, 
-  LogIn, 
-  Camera, 
-  User, 
-  Eye, 
-  EyeOff, 
-  CheckCircle2, 
-  Users,
+import {
+  X,
+  UserPlus,
+  LogIn,
+  CheckCircle2,
   Store,
   Tag,
   Headphones,
   MapPin,
   Clock,
-  Phone,
-  Fingerprint
+  Phone
 } from 'lucide-react';
+import { PinResetPage } from './PinResetPage';
+import { LoginPageMode, LoginTemplatesRenderer } from './LoginTemplatesRenderer';
 import { loadFirebase, loadFirestore, loadDeviceSession, warmCloudCore } from '../utils/cloudBridge';
-import { Language, FooterConfig, UserSession, BannerAd, StaffAccount, StaffSupportSession, UserRole } from '../types';
-import { translations } from '../utils/formatters';
+import { Language, FooterConfig, UserSession, BannerAd, StaffAccount, StaffSupportSession, UserRole, LoginThemeConfig } from '../types';
+import { DEFAULT_LOGIN_THEME_CONFIG, getLoginTemplateMeta, mergeLoginThemeConfig } from '../data/loginTemplates';
 import { safeStorage } from '../utils/safeStorage';
 import { sounds } from '../utils/audio';
 import { compressImage } from '../utils/imageCompressor';
@@ -54,6 +47,7 @@ interface LoginViewProps {
   footerConfig: FooterConfig;
   banners?: BannerAd[];
   adminAvatar?: string;
+  loginThemeConfig?: LoginThemeConfig;
   onLanguageChange: (lang: Language) => void;
   onLoginSuccess: (user: UserSession) => void;
   onClose?: () => void;
@@ -63,9 +57,18 @@ interface LoginViewProps {
   sessionNotice?: string;
   onClearSessionNotice?: () => void;
   onSubViewChange?: (isSubView: boolean) => void;
+  onOpenPinReset?: (currentPhone: string) => void;
+  externalSuccessMsg?: string;
+  onClearExternalSuccessMsg?: () => void;
   isVisitorModeEnabled?: boolean;
   visitorDisabledTitle?: string;
   visitorDisabledMessage?: string;
+}
+
+function resolveInitialPageMode(cfg: LoginThemeConfig): LoginPageMode {
+  if (cfg.startPage === 'welcome') return 'welcome';
+  if (cfg.startPage === 'login') return 'login';
+  return getLoginTemplateMeta(cfg.templateId).defaultStartsWithWelcome ? 'welcome' : 'login';
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
@@ -73,24 +76,39 @@ export const LoginView: React.FC<LoginViewProps> = ({
   footerConfig,
   banners = [],
   adminAvatar,
+  loginThemeConfig,
   onLanguageChange,
   onLoginSuccess,
-  onClose,
-  onOpenStoreModal,
-  onOpenOfferModal,
-  onOpenHelpModal,
   sessionNotice,
   onClearSessionNotice,
   onSubViewChange,
+  onOpenPinReset,
+  externalSuccessMsg,
+  onClearExternalSuccessMsg,
   isVisitorModeEnabled = true,
   visitorDisabledTitle,
   visitorDisabledMessage
 }) => {
   const isBn = lang === 'bn';
-  const t = translations[lang];
+  const effectiveThemeConfig = loginThemeConfig
+    ? mergeLoginThemeConfig(loginThemeConfig)
+    : DEFAULT_LOGIN_THEME_CONFIG;
 
-  // Mode: 'login' | 'register'
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  // Mode: 'welcome' | 'login' | 'register'
+  const [pageMode, setPageMode] = useState<LoginPageMode>(() =>
+    resolveInitialPageMode(effectiveThemeConfig)
+  );
+  const lastThemeKeyRef = useRef<string>(
+    `${effectiveThemeConfig.templateId}:${effectiveThemeConfig.startPage}`
+  );
+
+  useEffect(() => {
+    const nextKey = `${effectiveThemeConfig.templateId}:${effectiveThemeConfig.startPage}`;
+    if (nextKey !== lastThemeKeyRef.current) {
+      lastThemeKeyRef.current = nextKey;
+      setPageMode(resolveInitialPageMode(effectiveThemeConfig));
+    }
+  }, [effectiveThemeConfig.templateId, effectiveThemeConfig.startPage]);
 
   // Login Form States (Remember last logged in phone number)
   const [accountNumber, setAccountNumber] = useState(() => {
@@ -101,14 +119,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   // Informational Pop-up Modal State for Store, Offer, Help, and Visitor Restriction Notice
   const [activeModal, setActiveModal] = useState<'store' | 'offer' | 'help' | 'visitor_blocked' | null>(null);
+  const [isResetPageOpen, setIsResetPageOpen] = useState(false);
 
+  const pageDepth = pageMode !== 'welcome' ? 1 : 0;
+  const modalDepth = activeModal || isResetPageOpen ? 1 : 0;
+  const subViewDepth = pageDepth + modalDepth;
   useSubViewBack(
     true,
-    activeModal ? 1 : 0,
-    () => setActiveModal(null),
+    subViewDepth,
+    () => {
+      if (activeModal) {
+        setActiveModal(null);
+      } else if (isResetPageOpen) {
+        setIsResetPageOpen(false);
+      } else if (pageMode !== 'welcome') {
+        setPageMode('welcome');
+        setErrorMsg('');
+        setCanForceAdminLogin(false);
+      }
+    },
     onSubViewChange,
     'loginModal'
   );
+
+  const closeActiveModal = () => {
+    if (typeof window !== 'undefined' && (window.history.state as any)?.appSubView === 'loginModal') {
+      window.history.back();
+    } else {
+      setActiveModal(null);
+    }
+  };
 
   // Register Form States (নাম, মোবাইল নাম্বার, ছবি, পিন)
   const [regName, setRegName] = useState('');
@@ -120,7 +160,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState(externalSuccessMsg || '');
+
+  useEffect(() => {
+    if (externalSuccessMsg) {
+      setSuccessMsg(externalSuccessMsg);
+    }
+  }, [externalSuccessMsg]);
   const [bioNotice, setBioNotice] = useState('');
   const [canForceAdminLogin, setCanForceAdminLogin] = useState(false);
 
@@ -974,616 +1020,127 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   const displayAvatar = safeStorage.getItem('protyasha_last_avatar') || adminAvatar;
 
+  if (isResetPageOpen) {
+    return (
+      <PinResetPage
+        lang={lang}
+        initialPhone={accountNumber}
+        onBack={() => {
+          if (typeof window !== 'undefined' && (window.history.state as any)?.appSubView === 'loginModal') {
+            window.history.back();
+          } else {
+            setIsResetPageOpen(false);
+          }
+        }}
+        onResetComplete={(resetPhone, msgBn, msgEn) => {
+          setAccountNumber(resetPhone);
+          setPin('');
+          setErrorMsg('');
+          setBioNotice('');
+          setEnrolledBioAccount(getEnrolledBiometricAccount(resetPhone));
+          setSuccessMsg(isBn ? msgBn : msgEn);
+          if (typeof window !== 'undefined' && (window.history.state as any)?.appSubView === 'loginModal') {
+            window.history.back();
+          } else {
+            setIsResetPageOpen(false);
+          }
+        }}
+      />
+    );
+  }
+
+  const handlePageModeChange = (next: LoginPageMode) => {
+    setPageMode(next);
+    setErrorMsg('');
+    setCanForceAdminLogin(false);
+  };
+
+  const handleFooterAction = (_kind: 'store' | 'offer' | 'help', url: string) => {
+    if (url.startsWith('tel:')) {
+      window.location.href = url;
+    } else if (url.startsWith('http')) {
+      window.open(url, '_blank');
+    } else if (url === '#store' || url === '#offer' || url === '#help') {
+      setActiveModal(url.replace('#', '') as 'store' | 'offer' | 'help');
+    } else {
+      handleVisitorLogin();
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md overflow-y-auto overflow-x-hidden select-none flex flex-col md:items-center md:justify-center p-0 md:p-6">
-      <div className="w-full md:max-w-4xl lg:max-w-5xl bg-gradient-to-br from-white via-slate-50 to-slate-100 dark:from-black dark:via-slate-950 dark:to-slate-900 md:rounded-3xl shadow-2xl flex flex-col md:flex-row md:overflow-hidden min-h-[100dvh] md:min-h-[600px] md:my-auto border-0 md:border border-slate-200/70 dark:border-slate-800">
-        
-        {/* Left Hero Sidebar on PC/Desktop monitors */}
-        <div
-          style={{
-            background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))'
-          }}
-          className="hidden md:flex md:w-5/12 p-8 text-white flex-col justify-between relative overflow-hidden shrink-0"
-        >
-          <div className="absolute -right-12 -bottom-12 w-64 h-64 bg-white/10 rounded-full blur-2xl pointer-events-none" />
-          <div className="relative z-10">
-            <div className="flex items-center gap-2 mb-6">
-              <ShieldCheck className="w-6 h-6 text-amber-300" />
-              <span className="text-xs font-extrabold tracking-wider uppercase text-amber-200">
-                {isBn ? 'ডিজিটাল সেবার স্মার্ট মাধ্যম' : 'Smart Digital Portal'}
-              </span>
-            </div>
-            
-            <h2 className="text-2xl lg:text-3xl font-black leading-tight mb-3 tracking-tight">
-              {isBn ? 'প্রত্যাশা ক্যাবল নেটওয়ার্ক' : 'Protasha Cable Network'}
-            </h2>
-            <p className="text-xs font-medium text-rose-100/90 leading-relaxed mb-6">
-              {isBn 
-                ? 'হাই-স্পিড অপটিক্যাল ফাইবার ব্রডব্যান্ড ইন্টারনেট ও ডিজিটাল ডিস নেটওয়ার্ক ব্যবস্থাপনা'
-                : 'High-speed optical fiber internet & digital dish network ledger portal'}
-            </p>
-
-            <div className="space-y-3 text-xs font-semibold">
-              <div className="flex items-center gap-2.5 bg-white/10 p-3 rounded-2xl border border-white/15">
-                <Store className="w-4.5 h-4.5 text-amber-300 shrink-0" />
-                <span>{isBn ? '২৪/৭ অটোমেটেড ক্যাবল বিল বুকিং' : '24/7 Automated Cable Billing'}</span>
-              </div>
-              <div className="flex items-center gap-2.5 bg-white/10 p-3 rounded-2xl border border-white/15">
-                <Tag className="w-4.5 h-4.5 text-amber-300 shrink-0" />
-                <span>{isBn ? 'স্মার্ট ও বাফারিংহীন ইন্টারনেট প্যাকেজ' : 'Smart Bufferless Internet Packs'}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="relative z-10 pt-6 border-t border-white/20 text-[11px] text-rose-200 font-semibold">
-            {isBn ? '© ২০২৬ প্রত্যাশা ডিজিটাল পোর্টাল' : '© 2026 Protasha Digital Portal'}
-          </div>
-        </div>
-
-        {/* Right Form Area */}
-        <div className="flex-1 flex flex-col min-h-0">
-      {/* Top Header - No Cross Button so user cannot bypass login without deliberate visitor tap */}
-      <div className="flex items-center justify-between px-4 sm:px-5 pt-3 sm:pt-4">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300">
-            <ShieldCheck className="w-4 h-4 text-[#E52E2E]" />
-            <span>{isBn ? 'প্রত্যাশা ডিজিটাল পোর্টাল' : 'Protasha Portal'}</span>
-          </div>
-        </div>
-
-        {/* Language Pill Switcher */}
-        <div className="flex p-0.5 rounded-full bg-white/90 dark:bg-slate-800/90 shadow-sm border border-slate-200/80 dark:border-slate-700">
-          <button
-            onClick={() => {
-              sounds.playTap();
-              onLanguageChange('bn');
-            }}
-            className={`px-3 py-0.5 rounded-full text-xs font-bold transition-all ${
-              lang === 'bn' ? 'bg-[#E52E2E] text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            বাংলা
-          </button>
-          <button
-            onClick={() => {
-              sounds.playTap();
-              onLanguageChange('en');
-            }}
-            className={`px-3 py-0.5 rounded-full text-xs font-bold transition-all ${
-              lang === 'en' ? 'bg-[#E52E2E] text-white shadow-xs' : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            ENG
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content Card */}
-      <div className={`px-4 sm:px-5 ${authMode === 'register' ? 'py-2.5 sm:py-3.5' : 'py-3.5 sm:py-4'} flex-1 flex flex-col justify-between`}>
-        <div>
-        {/* Brand Lockup */}
-        <div className={`flex items-center gap-3 ${authMode === 'register' ? 'mb-2.5' : 'mb-3.5'}`}>
-          <div
-            style={{
-              background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))'
-            }}
-            className={`${authMode === 'register' ? 'w-11 h-11' : 'w-13 h-13'} rounded-full p-1 shadow-lg flex items-center justify-center overflow-hidden shrink-0 transition-all`}
-          >
-            {displayAvatar ? (
-              <img src={displayAvatar} alt="Logo" className="w-full h-full object-cover rounded-full" />
-            ) : (
-              <div className="w-full h-full rounded-full bg-white dark:bg-slate-900 flex items-center justify-center">
-                <span className="text-[#E52E2E] font-black text-xl">
-                  {isBn ? 'প্র' : 'P'}
-                </span>
-              </div>
-            )}
-          </div>
-          <div className="min-w-0">
-            <h1 className={`${authMode === 'register' ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl'} font-black tracking-tight text-[#E52E2E] leading-tight truncate`}>
-              {isBn ? 'প্রত্যাশা ক্যাবল নেটওয়ার্ক' : 'Protasha Cable Network'}
-            </h1>
-            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mt-0.5">
-              {isBn ? 'স্মার্ট নেটওয়ার্ক ও হিসাব খাতা' : 'Smart Network & Ledger'}
-            </p>
-          </div>
-        </div>
-
-        {/* Tab Switcher: [লগ ইন] vs [নতুন একাউন্ট] */}
-        <div className={`grid grid-cols-2 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800/80 ${authMode === 'register' ? 'mb-2.5' : 'mb-3.5'} border border-slate-300/50 dark:border-slate-700`}>
-          <button
-            onClick={() => {
-              sounds.playTap();
-              setAuthMode('login');
-              setErrorMsg('');
-              setCanForceAdminLogin(false);
-            }}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold transition-all ${
-              authMode === 'login'
-                ? 'bg-white dark:bg-slate-900 text-[#E52E2E] shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-            }`}
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            <span>{isBn ? 'লগইন করুন' : 'Sign In'}</span>
-          </button>
-
-          <button
-            onClick={() => {
-              sounds.playTap();
-              setAuthMode('register');
-              setErrorMsg('');
-              setCanForceAdminLogin(false);
-            }}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-bold transition-all ${
-              authMode === 'register'
-                ? 'bg-white dark:bg-slate-900 text-[#E52E2E] shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-            }`}
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>{isBn ? 'নতুন একাউন্ট খুলুন' : 'Create Account'}</span>
-          </button>
-        </div>
-
-        {/* Feedback Messages */}
-        {sessionNotice && !errorMsg && (
-          <div className="mb-2.5 p-2.5 rounded-xl text-xs font-semibold text-amber-800 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-900 text-center">
-            {sessionNotice}
-          </div>
-        )}
-        {errorMsg && (
-          <div className="mb-2.5 p-2.5 rounded-xl text-xs font-semibold text-rose-700 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-center animate-shake">
-            <p>{errorMsg}</p>
-            {canForceAdminLogin && authMode === 'login' && (
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => performLogin(true)}
-                className="mt-2 w-full py-2 px-3 rounded-xl bg-[#E52E2E] hover:bg-rose-700 text-white text-xs font-bold shadow-sm active:scale-[0.98] transition-all cursor-pointer"
-              >
-                {isLoading
-                  ? (isBn ? 'লগইন হচ্ছে...' : 'Signing in...')
-                  : (isBn ? 'আগের ডিভাইস লগআউট করে এখানে লগইন করুন' : 'Sign out other device & Log in here')}
-              </button>
-            )}
-          </div>
-        )}
-        {bioNotice && !errorMsg && (
-          <div className="mb-2.5 p-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white/90 dark:bg-slate-800/90 border border-rose-200 dark:border-slate-700 text-center flex items-center justify-center gap-2">
-            <Fingerprint className="w-4 h-4 text-[#E52E2E] shrink-0" />
-            <span>{bioNotice}</span>
-          </div>
-        )}
-        {successMsg && (
-          <div className="mb-2.5 p-2.5 rounded-xl text-xs font-semibold text-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-center flex items-center justify-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>{successMsg}</span>
-          </div>
-        )}
-
-        {/* MODE 1: LOGIN FORM */}
-        {authMode === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="space-y-3 relative">
-            {/* Hidden Honeypot Trap against automated bots */}
-            <input
-              type="text"
-              name="company_website_verify"
-              value={honeypotTrap}
-              onChange={(e) => setHoneypotTrap(e.target.value)}
-              tabIndex={-1}
-              autoComplete="off"
-              aria-hidden="true"
-              className="absolute -left-[9999px] w-px h-px opacity-0 pointer-events-none"
-            />
-            {/* Phone / ID */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {isBn ? 'মোবাইল নাম্বার বা এডমিন আইডি' : 'Mobile Number or Admin ID'}
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Smartphone className="w-4 h-4 text-slate-400" />
-                </div>
-                <input
-                  type="text"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-lpignore="true"
-                  data-1password-type="off"
-                  value={accountNumber}
-                  onChange={(e) => {
-                    setAccountNumber(e.target.value);
-                    if (onClearSessionNotice) onClearSessionNotice();
-                  }}
-                  placeholder={isBn ? '০১XXXXXXXXX অথবা admin' : '01XXXXXXXXX or admin'}
-                  required
-                  className="w-full h-12 pl-10 pr-4 text-sm font-semibold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E] transition-all"
-                />
-              </div>
-            </div>
-
-            {/* PIN */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                {isBn ? 'গোপনীয় পিন নম্বর' : 'Security PIN'}
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-4 h-4 text-slate-400" />
-                </div>
-                <input
-                  ref={pinInputRef}
-                  type={showPin ? 'text' : 'password'}
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={8}
-                  autoComplete="new-password"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-lpignore="true"
-                  data-1password-type="off"
-                  value={pin}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9]/g, '');
-                    setPin(val);
-                    if (bioNotice) setBioNotice('');
-                  }}
-                  placeholder="•••••"
-                  required
-                  className="w-full h-12 pl-10 pr-11 text-center tracking-[0.3em] text-lg font-bold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E] transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPin(!showPin)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600"
-                >
-                  {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Primary PIN Login + Side-by-Side Fingerprint Button (Nagad MFS Style) */}
-            <div className="flex items-stretch gap-2.5 mt-3">
-              <button
-                type="submit"
-                disabled={isLoading || isBiometricBusy || lockoutSec > 0}
-                style={{
-                  background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))',
-                  color: 'var(--brand-on-primary, #ffffff)'
-                }}
-                className="flex-1 h-12 rounded-2xl font-bold text-sm flex items-center justify-center transition-all shadow-md hover:opacity-95 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-              >
-                {lockoutSec > 0
-                  ? (isBn ? `লক (${lockoutSec} সে.)` : `Locked (${lockoutSec}s)`)
-                  : isLoading
-                  ? (isBn ? 'যাচাই করা হচ্ছে...' : 'Verifying...')
-                  : (isBn ? 'লগইন করুন' : 'Log In')}
-              </button>
-
-              <button
-                type="button"
-                disabled={isLoading || isBiometricBusy || lockoutSec > 0}
-                onClick={handleFingerprintLogin}
-                aria-label={isBn ? 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন' : 'Login with Fingerprint'}
-                title={isBn ? 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন' : 'Login with Fingerprint'}
-                className="w-12 h-12 shrink-0 rounded-2xl bg-[#E52E2E] text-white shadow-md flex items-center justify-center active:scale-95 transition-all disabled:opacity-60 cursor-pointer"
-              >
-                <Fingerprint className={`w-6 h-6 ${isBiometricBusy ? 'animate-pulse' : ''}`} />
-              </button>
-            </div>
-
-            {/* Secondary Fingerprint Quick Action / Enrollment Toggle */}
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              {enrolledBioAccount ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={isLoading || isBiometricBusy}
-                    onClick={handleFingerprintLogin}
-                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#E52E2E] hover:underline active:opacity-80 cursor-pointer"
-                  >
-                    <Fingerprint className="w-3.5 h-3.5" />
-                    <span>
-                      {isBiometricBusy
-                        ? (isBn ? 'ফিঙ্গারপ্রিন্ট যাচাই হচ্ছে...' : 'Verifying fingerprint...')
-                        : (isBn ? 'ফিঙ্গারপ্রিন্ট দিয়ে লগইন (Login with Fingerprint)' : 'Login with Fingerprint')}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      removeBiometricAccount(enrolledBioAccount.accountId);
-                      setEnrolledBioAccount(null);
-                      setBioNotice(isBn ? 'ফিঙ্গারপ্রিন্ট সরানো হয়েছে। পিন দিয়ে লগইন করুন।' : 'Fingerprint removed. Sign in with PIN.');
-                    }}
-                    className="text-[11px] font-semibold text-slate-400 hover:text-rose-600 cursor-pointer"
-                  >
-                    {isBn ? 'বন্ধ করুন' : 'Remove'}
-                  </button>
-                </>
-              ) : (
-                <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={enableFingerprintOnLogin}
-                    onChange={(e) => setEnableFingerprintOnLogin(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-[#E52E2E] cursor-pointer"
-                  />
-                  <span>
-                    {isBn ? 'লগইনের পর ফিঙ্গারপ্রিন্ট চালু করুন (Login with Fingerprint)' : 'Enable Login with Fingerprint after PIN sign in'}
-                  </span>
-                </label>
-              )}
-            </div>
-          </form>
-        ) : (
-          /* MODE 2: REGISTRATION FORM */
-          <form onSubmit={handleRegisterSubmit} className="space-y-2">
-            {/* Photo Upload with Live Preview */}
-            <div className="flex items-center gap-2.5 p-1.5 px-2.5 bg-white/70 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700">
-              <div className="relative w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 border-2 border-rose-300 flex items-center justify-center overflow-hidden shrink-0 shadow-xs">
-                {regAvatar ? (
-                  <img src={regAvatar} alt="Profile" className="w-full h-full object-cover" />
-                ) : (
-                  <User className="w-5 h-5 text-slate-400" />
-                )}
-                <label className="absolute inset-0 bg-black/30 hover:bg-black/40 flex items-center justify-center cursor-pointer transition-colors">
-                  <Camera className="w-3.5 h-3.5 text-white drop-shadow-xs" />
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleImageUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-              <div className="flex-1 min-w-0">
-                <span className="block text-xs font-bold text-slate-800 dark:text-slate-200 leading-tight">
-                  {isBn ? 'প্রোফাইল ছবি' : 'Profile Photo'}
-                </span>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  {regAvatar ? (isBn ? '✓ ছবি সিলেক্ট হয়েছে' : '✓ Photo selected') : (isBn ? 'ক্যামেরা বা গ্যালারি থেকে ছবি দিন' : 'Upload photo from device')}
-                </p>
-              </div>
-            </div>
-
-            {/* Name */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                {isBn ? 'আপনার পূর্ণ নাম' : 'Full Name'} *
-              </label>
-              <input
-                type="text"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                placeholder={isBn ? 'যেমন: মো: সুমন হোসেন' : 'e.g. John Doe'}
-                required
-                className="w-full h-10 px-3 text-xs font-semibold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E]"
-              />
-            </div>
-
-            {/* Mobile Number */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                {isBn ? 'মোবাইল নাম্বার' : 'Mobile Number'} *
-              </label>
-              <input
-                type="tel"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-1password-type="off"
-                value={regPhone}
-                onChange={(e) => setRegPhone(e.target.value)}
-                placeholder="01XXXXXXXXX"
-                required
-                className="w-full h-10 px-3 text-xs font-semibold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E]"
-              />
-            </div>
-
-            {/* PIN Inputs (2 in a row) */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  {isBn ? 'গোপন পিন' : 'Set PIN'} *
-                </label>
-                <div className="relative">
-                  <input
-                    type={showRegPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    autoComplete="new-password"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    data-lpignore="true"
-                    data-1password-type="off"
-                    value={regPin}
-                    onChange={(e) => {
-                      const val = e.target.value.replace(/[^0-9]/g, '');
-                      setRegPin(val);
-                    }}
-                    placeholder="••••"
-                    required
-                    className="w-full h-10 pl-3 pr-8 text-center tracking-widest text-sm font-bold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowRegPin(!showRegPin)}
-                    className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400"
-                  >
-                    {showRegPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-0.5">
-                  {isBn ? 'পিন নিশ্চিত করুন' : 'Confirm PIN'} *
-                </label>
-                <input
-                  type={showRegPin ? 'text' : 'password'}
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={6}
-                  autoComplete="new-password"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  data-lpignore="true"
-                  data-1password-type="off"
-                  value={regConfirmPin}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/[^0-9]/g, '');
-                    setRegConfirmPin(val);
-                  }}
-                  placeholder="••••"
-                  required
-                  className="w-full h-10 px-3 text-center tracking-widest text-sm font-bold bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E]"
-                />
-              </div>
-            </div>
-
-            {/* Register Submit Button */}
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full h-11 rounded-2xl font-bold text-sm flex items-center justify-center transition-all bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30 hover:opacity-95 active:scale-[0.98] mt-1.5"
-            >
-              {isLoading ? (isBn ? 'অ্যাকাউন্ট তৈরি হচ্ছে...' : 'Creating...') : (isBn ? 'অ্যাকাউন্ট তৈরি করুন' : 'Create Account')}
-            </button>
-          </form>
-        )}
-        </div>
-
-        {/* ================= VISITOR MODE (লগইন ছাড়া দেখুন) ================= */}
-        <div className={`${authMode === 'register' ? 'mt-2.5 pt-2' : 'mt-3.5 pt-3'} border-t border-slate-200 dark:border-slate-800`}>
-          <button
-            type="button"
-            onClick={handleVisitorLogin}
-            className={`w-full py-2.5 px-3 rounded-2xl border shadow-2xs flex items-center justify-center gap-2 text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${
-              isVisitorModeEnabled
-                ? 'bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
-                : 'bg-rose-50/70 dark:bg-slate-800/80 hover:bg-rose-100/70 text-slate-700 dark:text-slate-200 border-rose-200 dark:border-rose-900/60'
-            }`}
-          >
-            {isVisitorModeEnabled ? (
-              <Users className="w-4 h-4 text-[#E52E2E] shrink-0" />
-            ) : (
-              <Lock className="w-4 h-4 text-[#E52E2E] shrink-0" />
-            )}
-            <span>{isBn ? 'সরাসরি ভিজিটর হিসেবে দেখুন (লগইন ছাড়া)' : 'Browse as Guest Visitor (No login needed)'}</span>
-            {!isVisitorModeEnabled && (
-              <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-[#E52E2E] text-white shrink-0">
-                {isBn ? 'বন্ধ' : 'OFF'}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Footer 3 Items */}
-      <div className={`px-4 sm:px-5 ${authMode === 'register' ? 'py-2' : 'py-2.5'} flex items-center justify-around border-t border-slate-200/60 dark:border-slate-800/80 bg-white/40 dark:bg-slate-900/40 backdrop-blur-xs shrink-0`}>
-        <button
-          type="button"
-          onClick={() => {
-            sounds.playTap();
-            const url = footerConfig.store.url || '#store';
-            if (url.startsWith('tel:')) {
-              window.location.href = url;
-            } else if (url.startsWith('http')) {
-              window.open(url, '_blank');
-            } else if (url === '#store' || url === '#offer' || url === '#help') {
-              setActiveModal(url.replace('#', '') as any);
-            } else {
-              handleVisitorLogin();
-            }
-          }}
-          className="flex flex-col items-center gap-1 group active:scale-95 transition-transform cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full border-2 border-[#E52E2E] text-[#E52E2E] flex items-center justify-center text-base bg-white/80 dark:bg-slate-800/80 shadow-xs group-hover:scale-105 transition-transform">
-            {footerConfig.store.icon || '📍'}
-          </div>
-          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-            {lang === 'bn' ? footerConfig.store.bn : footerConfig.store.en}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            sounds.playTap();
-            const url = footerConfig.offer.url || '#offer';
-            if (url.startsWith('tel:')) {
-              window.location.href = url;
-            } else if (url.startsWith('http')) {
-              window.open(url, '_blank');
-            } else if (url === '#offer' || url === '#store' || url === '#help') {
-              setActiveModal(url.replace('#', '') as any);
-            } else {
-              handleVisitorLogin();
-            }
-          }}
-          className="flex flex-col items-center gap-1 group active:scale-95 transition-transform cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full border-2 border-[#E52E2E] text-[#E52E2E] flex items-center justify-center text-base bg-white/80 dark:bg-slate-800/80 shadow-xs group-hover:scale-105 transition-transform">
-            {footerConfig.offer.icon || '🏷️'}
-          </div>
-          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-            {lang === 'bn' ? footerConfig.offer.bn : footerConfig.offer.en}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            sounds.playTap();
-            const url = footerConfig.help.url || '#help';
-            if (url.startsWith('tel:')) {
-              window.location.href = url;
-            } else if (url.startsWith('http')) {
-              window.open(url, '_blank');
-            } else if (url === '#help' || url === '#store' || url === '#offer') {
-              setActiveModal(url.replace('#', '') as any);
-            } else {
-              handleVisitorLogin();
-            }
-          }}
-          className="flex flex-col items-center gap-1 group active:scale-95 transition-transform cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-full border-2 border-[#E52E2E] text-[#E52E2E] flex items-center justify-center text-base bg-white/80 dark:bg-slate-800/80 shadow-xs group-hover:scale-105 transition-transform">
-            {footerConfig.help.icon || '❓'}
-          </div>
-          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-            {lang === 'bn' ? footerConfig.help.bn : footerConfig.help.en}
-          </span>
-        </button>
-      </div>
-
-      {/* Marquee Emergency Service & Maintenance Warning Notice at the bottom of login page */}
-      <div className="bg-amber-500 text-white text-xs font-extrabold py-2 px-3 overflow-hidden shrink-0 border-t border-amber-600 shadow-inner flex items-center gap-2">
-        <span className="bg-amber-700 text-white text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider shrink-0 font-black">
-          {isBn ? 'জরুরি নোটিশ' : 'Notice'}
-        </span>
-        {React.createElement('marquee' as any, { scrollamount: 5, className: 'flex-1' },
-          isBn
-            ? '⚠️ রক্ষণাবেক্ষণ বা বিশেষ কারণে কিছু সেবা সাময়িকভাবে বন্ধ বা সীমিত থাকতে পারে। যে কোনো প্রয়োজনে বা সহযোগিতায় ০১৭৭৭৮৭৭২০৭ নাম্বারে যোগাযোগ করুন।'
-            : '⚠️ Emergency Notice: Some services may be temporarily limited or under maintenance. For assistance, contact 01777877207.'
-        )}
-      </div>
+    <>
+      <LoginTemplatesRenderer
+        lang={lang}
+        pageMode={pageMode}
+        onChangePageMode={handlePageModeChange}
+        onLanguageChange={onLanguageChange}
+        themeConfig={effectiveThemeConfig}
+        footerConfig={footerConfig}
+        fallbackAvatar={displayAvatar}
+        accountNumber={accountNumber}
+        onAccountNumberChange={(val) => {
+          setAccountNumber(val);
+          if (onClearSessionNotice) onClearSessionNotice();
+        }}
+        pin={pin}
+        onPinChange={(val) => {
+          const cleanVal = val.replace(/[^0-9]/g, '');
+          setPin(cleanVal);
+          if (bioNotice) setBioNotice('');
+        }}
+        showPin={showPin}
+        onToggleShowPin={() => setShowPin((prev) => !prev)}
+        pinInputRef={pinInputRef}
+        honeypotTrap={honeypotTrap}
+        onHoneypotChange={setHoneypotTrap}
+        onLoginSubmit={handleLoginSubmit}
+        onForceAdminLogin={() => performLogin(true)}
+        canForceAdminLogin={canForceAdminLogin}
+        enrolledBioAccount={enrolledBioAccount}
+        isBiometricBusy={isBiometricBusy}
+        enableFingerprintOnLogin={enableFingerprintOnLogin}
+        onToggleEnableFingerprint={setEnableFingerprintOnLogin}
+        onFingerprintLogin={handleFingerprintLogin}
+        onRemoveBiometric={() => {
+          if (!enrolledBioAccount) return;
+          removeBiometricAccount(enrolledBioAccount.accountId);
+          setEnrolledBioAccount(null);
+          setBioNotice(isBn ? 'ফিঙ্গারপ্রিন্ট সরানো হয়েছে। পিন দিয়ে লগইন করুন।' : 'Fingerprint removed. Sign in with PIN.');
+        }}
+        onOpenResetPin={() => {
+          setErrorMsg('');
+          setSuccessMsg('');
+          setCanForceAdminLogin(false);
+          if (onClearExternalSuccessMsg) onClearExternalSuccessMsg();
+          if (onOpenPinReset) {
+            onOpenPinReset(accountNumber);
+          } else {
+            setIsResetPageOpen(true);
+          }
+        }}
+        regName={regName}
+        onRegNameChange={setRegName}
+        regPhone={regPhone}
+        onRegPhoneChange={setRegPhone}
+        regAvatar={regAvatar}
+        onRegAvatarUpload={handleImageUpload}
+        regPin={regPin}
+        onRegPinChange={(val) => setRegPin(val.replace(/[^0-9]/g, ''))}
+        regConfirmPin={regConfirmPin}
+        onRegConfirmPinChange={(val) => setRegConfirmPin(val.replace(/[^0-9]/g, ''))}
+        showRegPin={showRegPin}
+        onToggleShowRegPin={() => setShowRegPin((prev) => !prev)}
+        onRegisterSubmit={handleRegisterSubmit}
+        onVisitorLogin={handleVisitorLogin}
+        isVisitorModeEnabled={isVisitorModeEnabled}
+        onFooterAction={handleFooterAction}
+        isLoading={isLoading}
+        lockoutSec={lockoutSec}
+        sessionNotice={sessionNotice}
+        errorMsg={errorMsg}
+        bioNotice={bioNotice}
+        successMsg={successMsg}
+      />
 
       {/* Informational Pop-up Modal for Store, Offer, and Help */}
       {activeModal && (
@@ -1625,7 +1182,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 type="button"
                 onClick={() => {
                   sounds.playTap();
-                  setActiveModal(null);
+                  closeActiveModal();
                 }}
                 className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white active:scale-95 transition-all"
               >
@@ -1801,7 +1358,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   onClick={() => {
                     sounds.playTap();
                     setActiveModal(null);
-                    setAuthMode('register');
+                    setPageMode('register');
                     setErrorMsg('');
                     setSuccessMsg('');
                     setCanForceAdminLogin(false);
@@ -1816,7 +1373,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   onClick={() => {
                     sounds.playTap();
                     setActiveModal(null);
-                    setAuthMode('login');
+                    setPageMode('login');
                     setErrorMsg('');
                   }}
                   className="w-full py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 active:scale-98 transition-all cursor-pointer"
@@ -1830,7 +1387,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 type="button"
                 onClick={() => {
                   sounds.playTap();
-                  setActiveModal(null);
+                  closeActiveModal();
                 }}
                 className="w-full mt-4 py-3 rounded-2xl bg-[#E52E2E] hover:bg-[#D32F2F] text-white font-bold text-sm shadow-md active:scale-98 transition-all cursor-pointer"
               >
@@ -1840,8 +1397,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </div>
       )}
-        </div>
-      </div>
-    </div>
+    </>
   );
 };

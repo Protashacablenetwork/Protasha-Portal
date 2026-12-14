@@ -463,6 +463,53 @@
         "timestamp": { "type": "number" }
       },
       "required": ["id", "threatType", "severity", "titleBn", "titleEn", "details", "ip", "deviceId", "deviceLabel", "blocked", "actionTaken", "source", "createdAt", "timestamp"]
+    },
+    "PinResetRequest": {
+      "title": "PinResetRequest",
+      "description": "User PIN/password reset OTP request visible to Admin for voice verification",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "accountSource": { "type": "string", "enum": ["users", "staff"] },
+        "userName": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["admin", "sub-admin", "staff", "user", "visitor"] },
+        "otpCode": { "type": "string", "maxLength": 12 },
+        "status": { "type": "string", "enum": ["pending", "verified", "completed", "expired", "cancelled"] },
+        "attemptCount": { "type": "number" },
+        "wrongVerifyCount": { "type": "number" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 150 },
+        "ip": { "type": "string", "maxLength": 64 },
+        "lastSentAt": { "type": "number" },
+        "cooldownUntil": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "accountId", "accountSource", "userName", "phone", "role", "otpCode", "status", "attemptCount", "wrongVerifyCount", "deviceId", "deviceLabel", "ip", "lastSentAt", "cooldownUntil", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "OtpDeviceBlock": {
+      "title": "OtpDeviceBlock",
+      "description": "8-hour device lockout record after 5 failed or repeated OTP reset attempts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 150 },
+        "ip": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "userName": { "type": "string", "maxLength": 150 },
+        "attemptsUsed": { "type": "number" },
+        "blockedUntil": { "type": "number" },
+        "isBlocked": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "deviceId", "deviceLabel", "ip", "attemptsUsed", "blockedUntil", "isBlocked", "updatedAt"]
     }
   },
   "firestore": {
@@ -488,6 +535,8 @@
     "/ip_access_logs/{logId}": { "schema": "IpAccessLog", "description": "Automatic IP access logs for app launches and logins across all visitors and members" },
     "/app_presence/{presenceId}": { "schema": "AppPresence", "description": "Real-time active status and live user presence per device" },
     "/security_threats/{threatId}": { "schema": "SecurityThreatLog", "description": "Automatic cyber attack and bot intrusion threat logs" },
+    "/pin_reset_requests/{reqId}": { "schema": "PinResetRequest", "description": "PIN reset OTP requests managed via Admin User Control panel" },
+    "/otp_device_blocks/{blockId}": { "schema": "OtpDeviceBlock", "description": "8-hour device blocks for excessive OTP reset attempts" },
     "/test/{testId}": { "schema": "SettingsDocument", "description": "Connection test probe" }
   }
 }

@@ -1,6 +1,7 @@
 import { execSync } from 'child_process';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { transform as esbuildTransform } from 'esbuild';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -51,7 +52,7 @@ function mirrorDistToHtdocs() {
   };
 }
 
-const BUILD_CACHE_TAG = '270';
+const BUILD_CACHE_TAG = '280';
 
 function cacheBustBuiltIndexHtml() {
   return {
@@ -61,6 +62,28 @@ function cacheBustBuiltIndexHtml() {
       return html
         .replace(/(\.\/assets\/app\.js)(["'])/g, `$1?v=${BUILD_CACHE_TAG}$2`)
         .replace(/(\.\/assets\/app\.css)(["'])/g, `$1?v=${BUILD_CACHE_TAG}$2`);
+    },
+  };
+}
+
+function downlevelBundleCompatibility() {
+  return {
+    name: 'downlevel-bundle-compatibility',
+    apply: 'build' as const,
+    async generateBundle(_options: unknown, bundle: Record<string, { type?: string; code?: string }>) {
+      for (const [fileName, asset] of Object.entries(bundle)) {
+        if (!asset || asset.type !== 'chunk' || typeof asset.code !== 'string' || !fileName.endsWith('.js')) {
+          continue;
+        }
+        const transformed = await esbuildTransform(asset.code, {
+          loader: 'js',
+          format: 'esm',
+          target: ['chrome64', 'firefox67', 'safari11.1'],
+          minify: true,
+          legalComments: 'none',
+        });
+        asset.code = transformed.code;
+      }
     },
   };
 }
@@ -75,7 +98,8 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: 'dist',
       emptyOutDir: true,
-      target: ['es2020', 'chrome87', 'firefox78', 'safari14'],
+      target: ['chrome64', 'firefox67', 'safari11.1'],
+      cssTarget: ['chrome64', 'firefox67', 'safari11.1'],
       chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
@@ -109,7 +133,13 @@ export default defineConfig(({ mode }) => {
         'firebase/auth',
       ],
     },
-    plugins: [react(), tailwindcss(), cacheBustBuiltIndexHtml(), mirrorDistToHtdocs()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      downlevelBundleCompatibility(),
+      cacheBustBuiltIndexHtml(),
+      mirrorDistToHtdocs(),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

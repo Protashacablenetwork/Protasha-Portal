@@ -353,7 +353,7 @@ export async function generateSalaryReceiptPdf({
   ctx.fillStyle = '#94a3b8';
   ctx.font = `500 18px ${fontStack}`;
   ctx.fillText(
-    `তৈরির সময়: ${new Date().toLocaleString('bn-BD')}  •  ${config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক'} পে-রোল সিস্টেম`,
+    `তৈরির সময়: ${new Date().toLocaleString('bn-BD', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true })}  •  ${config.companyName || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক'} পে-রোল সিস্টেম`,
     W / 2,
     H - 92
   );

@@ -18,7 +18,9 @@ import { CloudOperationType, loadFirebase, loadFirestore, reportCloudError } fro
 import { safeStorage } from './safeStorage';
 import {
   broadcastStaffAccounts,
+  normalizeAttendanceRecord,
   readCachedStaffAccounts,
+  sanitizeAttendanceForRules,
   sanitizeStaffForFirestore,
   syncStaffOrSubAdminUserToDirectory,
   unmarkDeletedStaffId
@@ -427,14 +429,16 @@ export async function restoreRecycleBinItem(
       const sanitized = sanitizeStaffForFirestore({
         ...payload,
         id: payload.id || item.originalId,
+        isActive: true,
         updatedAt: nowIso
       });
       const nextDeletedIds = unmarkDeletedStaffId(sanitized.id);
-      await safeSetDoc(doc(staffDb, 'staff', sanitized.id), sanitized);
+      await safeSetDoc(doc(staffDb, 'staff', sanitized.id), sanitized, undefined, { critical: true });
       await safeSetDoc(
         doc(db, 'settings', 'staff_meta'),
         { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
-        { merge: true }
+        { merge: true },
+        { critical: true }
       ).catch(() => {});
       const current = readCachedStaffAccounts();
       const exists = current.some((s) => String(s.id) === String(sanitized.id));
@@ -495,11 +499,12 @@ export async function restoreRecycleBinItem(
         updatedAt: nowIso
       });
 
-      await safeSetDoc(doc(staffDb, 'staff', sanitizedStaff.id), sanitizedStaff);
+      await safeSetDoc(doc(staffDb, 'staff', sanitizedStaff.id), sanitizedStaff, undefined, { critical: true });
       await safeSetDoc(
         doc(db, 'settings', 'staff_meta'),
         { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
-        { merge: true }
+        { merge: true },
+        { critical: true }
       ).catch(() => {});
 
       const current = readCachedStaffAccounts();
@@ -531,12 +536,15 @@ export async function restoreRecycleBinItem(
     }
 
     case 'attendance': {
-      const rec: StaffAttendanceRecord = {
-        ...(payload as StaffAttendanceRecord),
-        id: String(payload.id || item.originalId),
-        updatedAt: nowIso
-      };
-      await safeSetDoc(doc(db, 'staff_attendance', rec.id), rec);
+      const normalized = normalizeAttendanceRecord(payload, String(payload.id || item.originalId));
+      const rec: StaffAttendanceRecord = sanitizeAttendanceForRules(
+        normalized || {
+          ...(payload as StaffAttendanceRecord),
+          id: String(payload.id || item.originalId),
+          updatedAt: nowIso
+        }
+      );
+      await safeSetDoc(doc(db, 'staff_attendance', rec.id), rec, undefined, { critical: true });
       try {
         const raw = safeStorage.getItem('protyasha_staff_attendance');
         const list: StaffAttendanceRecord[] = raw ? JSON.parse(raw) : [];

@@ -6,11 +6,12 @@ import {
   SystemLockConfig,
   SystemLockTemplateId
 } from '../types';
-import { X, Check, ShieldAlert, Sparkles, Power, Edit3, Trash2, Upload, Lock, Eye, Unlock, Palette } from 'lucide-react';
+import { ArrowLeft, Check, Sparkles, Power, Edit3, Trash2, Upload, Lock, Eye, Unlock, Palette } from 'lucide-react';
 import { sounds } from '../utils/audio';
-import { safeStorage } from '../utils/safeStorage';
 import { compressImageFile, savePersistentImage, deletePersistentImage } from '../utils/imageStorage';
+import { showConfirm } from '../utils/uiFeedback';
 import { SYSTEM_LOCK_TEMPLATES, SystemLockPopup } from './SystemLockPopup';
+import { useSubViewBack } from '../utils/useSubViewBack';
 
 interface ServiceManagerModalProps {
   isOpen: boolean;
@@ -20,11 +21,12 @@ interface ServiceManagerModalProps {
   onClose: () => void;
   onSaveServiceStatuses: (updated: Record<string, ServiceStatusConfig>) => void;
   onSaveSystemLock?: (updated: SystemLockConfig) => void;
+  onSubViewChange?: (isSubView: boolean) => void;
 }
 
 const AVAILABLE_SERVICES = [
   { id: 'visitorMode', nameBn: 'সরাসরি ভিজিটর মোড (লগইন পেইজ)', nameEn: 'Direct Visitor Mode (Login Page)', icon: '👤' },
-  { id: 'billManager', nameBn: 'বিল ম্যানেজমেন্ট প্রো', nameEn: 'Bill Management Pro', icon: '📄', defaultLogo: 'https://bill-manager.ai.studio/logo.jpg' },
+  { id: 'billManager', nameBn: 'বিল ম্যানেজমেন্ট প্রো', nameEn: 'Bill Management Pro', icon: '📄', defaultLogo: './bill-manager-logo.jpg' },
   { id: 'ayByay', nameBn: 'আয়-ব্যয় হিসাব খাতা', nameEn: 'Income & Expense Manager', icon: '💰', defaultLogo: 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' },
   { id: 'quickHisab', nameBn: 'কুইক হিসাব ও লভ্যাংশ বণ্টন', nameEn: 'Quick Hisab & Profit Share', icon: '🧮', defaultLogo: '' },
   { id: 'staffManager', nameBn: 'স্টাফ কালেকশন ও কোম্পানি পাওনা', nameEn: 'Staff Collection & Dues', icon: '👥' },
@@ -41,7 +43,8 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
   lang,
   onClose,
   onSaveServiceStatuses,
-  onSaveSystemLock
+  onSaveSystemLock,
+  onSubViewChange
 }) => {
   const [activeSection, setActiveSection] = useState<'services' | 'system_lock'>(
     systemLock?.isLocked ? 'system_lock' : 'services'
@@ -89,6 +92,20 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
       setLockDraft({ ...DEFAULT_SYSTEM_LOCK_CONFIG, ...systemLock });
     }
   }, [systemLock]);
+
+  useSubViewBack(
+    isOpen,
+    (isPreviewOpen ? 1 : 0) + (editingServiceId ? 1 : 0),
+    () => {
+      if (isPreviewOpen) {
+        setIsPreviewOpen(false);
+      } else if (editingServiceId) {
+        setEditingServiceId(null);
+      }
+    },
+    onSubViewChange,
+    'serviceMgr'
+  );
 
   if (!isOpen) return null;
   const isBn = lang === 'bn';
@@ -173,11 +190,21 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
     }
   };
 
-  const handleRemoveLogo = () => {
+  const handleRemoveLogo = async () => {
     sounds.playTap();
+    const ok = await showConfirm({
+      title: isBn ? 'কাস্টম লগো মুছে ফেলবেন?' : 'Remove Custom Logo?',
+      message: isBn
+        ? 'এই সেবার সংরক্ষিত কাস্টম লগোটি মুছে ফেলা হবে।'
+        : 'The saved custom logo for this service will be removed.',
+      confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Remove',
+      cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+      destructive: true,
+    });
+    if (!ok) return;
     setCustomLogoUrl('');
     if (editingServiceId) {
-      deletePersistentImage(`service_logo_${editingServiceId}`);
+      await deletePersistentImage(`service_logo_${editingServiceId}`);
     }
     showToast(isBn ? 'লগো সরানো হয়েছে' : 'Logo removed');
   };
@@ -212,71 +239,99 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 lg:p-6 select-none animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 w-full max-w-3xl rounded-3xl p-4 sm:p-6 shadow-2xl space-y-4 sm:space-y-5 max-h-[92vh] overflow-y-auto overflow-x-hidden border border-slate-200 dark:border-slate-800">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 sm:pb-4 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 flex items-center justify-center font-bold shrink-0">
-              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
+    <div className="fixed inset-0 z-[75] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none animate-in fade-in duration-150">
+      {/* Sticky Full-Screen Page Header */}
+      <header className="sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                if (editingServiceId) {
+                  setEditingServiceId(null);
+                } else {
+                  onClose();
+                }
+              }}
+              aria-label={isBn ? 'ফিরে যান' : 'Go back'}
+              className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-2xs shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 text-indigo-600 hidden sm:flex items-center justify-center font-bold shrink-0">
+              <Sparkles className="w-5 h-5" />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                {isBn ? 'অ্যাপ সেবা ও নোটিশ কন্ট্রোল' : 'App Services & Notice Control'}
-              </h3>
-              <p className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
-                {isBn ? 'সেবা চালু/বন্ধ রাখুন এবং কাস্টম নোটিশ বার্তা সেট করুন' : 'Enable/disable services and configure notices'}
+              <h1 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
+                {editingServiceId
+                  ? isBn ? 'সেবার কাস্টম নোটিশ সম্পাদনা' : 'Edit Service Notice'
+                  : isBn ? 'অ্যাপ সেবা ও নোটিশ কন্ট্রোল' : 'App Services & Notice Control'}
+              </h1>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 font-medium truncate">
+                {isBn ? 'সেবা চালু/বন্ধ রাখুন, লক স্ক্রিন ও কাস্টম নোটিশ বার্তা সেট করুন' : 'Enable/disable services, system lock & custom notices'}
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 shrink-0 cursor-pointer active:scale-95 transition-transform"
-          >
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
+
+          {editingServiceId && (
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                setEditingServiceId(null);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              {isBn ? 'সব সেবায় ফিরুন' : 'All Services'}
+            </button>
+          )}
         </div>
 
         {/* Section Tabs: Individual Services vs Full App Lock (7 Templates) */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-          <button
-            type="button"
-            onClick={() => {
-              sounds.playTap();
-              setActiveSection('services');
-            }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-              activeSection === 'services'
-                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{isBn ? 'আলাদা সেবা কন্ট্রোল' : 'Service Controls'}</span>
-          </button>
+        <div className="w-full px-4 sm:px-6 lg:px-10 pb-3">
+          <div className="max-w-lg grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                setActiveSection('services');
+              }}
+              className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                activeSection === 'services'
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{isBn ? 'আলাদা সেবা কন্ট্রোল' : 'Service Controls'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              sounds.playTap();
-              setEditingServiceId(null);
-              setActiveSection('system_lock');
-            }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-              activeSection === 'system_lock'
-                ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Lock className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{isBn ? 'পুরো অ্যাপ লক (৭ ডিজাইন)' : 'Full App Lock (7 Styles)'}</span>
-            {lockDraft.isLocked && (
-              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                setEditingServiceId(null);
+                setActiveSection('system_lock');
+              }}
+              className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                activeSection === 'system_lock'
+                  ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{isBn ? 'পুরো অ্যাপ লক (৭ ডিজাইন)' : 'Full App Lock (7 Styles)'}</span>
+              {lockDraft.isLocked && (
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+              )}
+            </button>
+          </div>
         </div>
+      </header>
 
+      <main className="flex-1 overflow-y-auto">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16 space-y-5">
         {/* Editing Custom Notice Sub-modal */}
         {activeSection === 'system_lock' ? (
           <div className="space-y-4">
@@ -439,7 +494,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
                   <span>{isBn ? 'ডিজাইন বা টেমপ্লেট নির্বাচন করুন (৭টি স্টাইল):' : 'Choose Design Template (7 Styles):'}</span>
                 </label>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
                 {SYSTEM_LOCK_TEMPLATES.map((tpl) => {
                   const selected = lockDraft.templateId === tpl.id;
                   return (
@@ -690,7 +745,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
             </div>
           </div>
         ) : editingServiceId ? (
-          <form onSubmit={handleSaveCustomNotice} className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
+          <form onSubmit={handleSaveCustomNotice} className="max-w-3xl mx-auto bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase">
                 {isBn ? 'কাস্টম নোটিশ ও শিরোনাম সম্পাদনা' : 'Edit Custom Notice & Title'}
@@ -813,7 +868,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
             </button>
           </form>
         ) : (
-          <div className="space-y-2.5 sm:space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {AVAILABLE_SERVICES.map(svc => {
               const status = statuses[svc.id] || { isActive: true, customMessage: '', title: '' };
               const isActive = status.isActive !== false;
@@ -821,10 +876,10 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
               return (
                 <div
                   key={svc.id}
-                  className={`p-3 sm:p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition-colors ${
+                  className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-colors shadow-2xs ${
                     isActive 
-                      ? 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700' 
-                      : 'bg-slate-200/90 dark:bg-slate-800/90 border-slate-300 dark:border-slate-700'
+                      ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800' 
+                      : 'bg-slate-100/90 dark:bg-slate-800/90 border-slate-300 dark:border-slate-700'
                   }`}
                 >
                   <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
@@ -868,7 +923,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/60 dark:border-slate-700/60 w-full sm:w-auto">
+                  <div className="flex items-center justify-end gap-2 shrink-0 pt-2.5 border-t border-slate-100 dark:border-slate-800 w-full">
                     <button
                       onClick={() => handleOpenEdit(svc.id)}
                       className="h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 cursor-pointer"
@@ -901,17 +956,8 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
             {toast}
           </div>
         )}
-
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-          <button
-            onClick={onClose}
-            className="w-full h-11 rounded-2xl bg-slate-900 dark:bg-slate-800 text-white font-bold text-xs hover:bg-slate-800 active:scale-95"
-          >
-            সম্পন্ন করুন
-          </button>
         </div>
-
-      </div>
+      </main>
 
       {/* Live Preview Overlay for any of the 7 System Lock Templates */}
       {isPreviewOpen && (

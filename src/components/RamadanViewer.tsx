@@ -44,10 +44,12 @@ interface RamadanViewerProps {
   currentTime: Date;
   activeTab: RamadanSubTab;
   onTabChange: (tab: RamadanSubTab) => void;
+  isAdmin?: boolean;
   locationSource?: LocationSourceType;
   isAutoLocating?: boolean;
   onOpenDistrictPicker?: () => void;
   onAutoDetectGPS?: () => void;
+  onSendNotification?: (notif: NotificationItem) => void;
   onPushLocalNotification?: (notif: NotificationItem) => void;
   onNotifyToast?: (msg: string) => void;
 }
@@ -58,10 +60,12 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
   currentTime,
   activeTab,
   onTabChange,
+  isAdmin = false,
   locationSource = 'default',
   isAutoLocating = false,
   onOpenDistrictPicker,
   onAutoDetectGPS,
+  onSendNotification,
   onPushLocalNotification,
   onNotifyToast
 }) => {
@@ -107,6 +111,7 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
   };
 
   const handleSendScheduleMessageNow = () => {
+    if (!isAdmin) return;
     sounds.playTap();
     const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
     const notif = buildSehriIftarScheduleNotification(district, timings, 'daily_schedule', {
@@ -123,7 +128,9 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
       } catch {}
     }
 
-    if (onPushLocalNotification) {
+    if (onSendNotification) {
+      onSendNotification(notif);
+    } else if (onPushLocalNotification) {
       onPushLocalNotification(notif);
     }
     onNotifyToast?.(`${district.nameBn} জেলার সেহরি ও ইফতারের সময়সূচী বার্তা পাঠানো হয়েছে`);
@@ -307,10 +314,12 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-black text-white leading-tight">
-                অটো সেহরি ও ইফতার নোটিফিকেশন ({autoNotifEnabled ? 'চালু' : 'বন্ধ'})
+                অটো সেহরি ও ইফতার রিমাইন্ডার ({autoNotifEnabled ? 'চালু' : 'বন্ধ'})
               </p>
               <p className="text-[11px] font-bold text-emerald-200/75 mt-0.5">
-                {district.nameBn} জেলার সময়সূচী ও ৩০/১০ মিনিট আগে অটো বার্তা
+                {isAdmin
+                  ? `${district.nameBn} জেলার সময়সূচী অ্যালার্ট ও এডমিন বার্তা নিয়ন্ত্রণ`
+                  : `${district.nameBn} জেলার ৩০/১০ মিনিট আগে শুধুমাত্র আপনার নিজ ফোনে অ্যালার্ট`}
               </p>
             </div>
           </div>
@@ -325,16 +334,18 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
                   : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
               }`}
             >
-              {autoNotifEnabled ? 'চালু আছে' : 'চালু করুন'}
+              {autoNotifEnabled ? 'রিমাইন্ডার চালু' : 'চালু করুন'}
             </button>
-            <button
-              type="button"
-              onClick={handleSendScheduleMessageNow}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>সময়সূচী বার্তা পাঠান</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleSendScheduleMessageNow}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>সময়সূচী বার্তা পাঠান</span>
+              </button>
+            )}
           </div>
         </div>
       </section>

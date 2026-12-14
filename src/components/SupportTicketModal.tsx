@@ -47,6 +47,8 @@ import {
 import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
+import { showConfirm } from '../utils/uiFeedback';
+import { sendFcmNotification } from '../utils/fcmClient';
 import {
   canModifyOwnedRecord,
   canModifySupportTicket,
@@ -168,8 +170,7 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
-  // Inline delete confirm, quick copy, & resolve prompt state
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Quick copy & resolve prompt state
   const [resolvingTicketId, setResolvingTicketId] = useState<string | null>(null);
   const [quickResolveNote, setQuickResolveNote] = useState('');
   const [quickResolverName, setQuickResolverName] = useState('');
@@ -182,7 +183,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
-  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
   // Dedicated Staff Support Login Session (allows staff to view all complaints & update status)
@@ -426,7 +426,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
       } else if (detailId) {
         setActiveDetailTicketId(null);
         setChatInput('');
-        setConfirmDeleteMsgId(null);
         subViewHistoryDepthRef.current = Math.max(0, subViewHistoryDepthRef.current - 1);
       }
     };
@@ -676,6 +675,19 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
       },
       { merge: true }
     ).catch(() => {});
+
+    if (msgType === 'message') {
+      void sendFcmNotification(
+        `টিকেট #${ticket.ticketNumber || ticket.id} • ${senderName}`,
+        trimmed.slice(0, 220),
+        {
+          ticketId: String(ticket.id),
+          ticketNumber: String(ticket.ticketNumber || ''),
+          link: '/#notifications'
+        },
+        true
+      );
+    }
   };
 
   const handleSendChatMessage = async (e?: React.FormEvent, presetText?: string) => {
@@ -702,8 +714,20 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
     const targetMsg = chatMessages.find((m) => m.id === msgId);
     if (!activeDetailTicket || !targetMsg || !canDeleteMessageForUser(targetMsg)) return;
     sounds.playTap();
+    const ok = await showConfirm({
+      title: isBn ? 'মেসেজ মুছে ফেলবেন?' : 'Delete Message?',
+      itemName: targetMsg.senderName || (isBn ? 'চ্যাট মেসেজ' : 'Chat Message'),
+      itemDetail: (targetMsg.text || '').slice(0, 80),
+      message: isBn
+        ? 'এই চ্যাট মেসেজটি টিকেট কথোপকথন থেকে মুছে ফেলা হবে।'
+        : 'This chat message will be deleted from the ticket conversation.',
+      confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+      cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+      destructive: true,
+    });
+    if (!ok) return;
+
     setChatMessages((prev) => prev.filter((m) => m.id !== msgId));
-    setConfirmDeleteMsgId(null);
 
     await safeDeleteDoc(doc(db, 'support_tickets', activeDetailTicket.id, 'messages', msgId)).catch((err) => {
       handleFirestoreError(err, OperationType.DELETE, `support_tickets/${activeDetailTicket.id}/messages/${msgId}`);
@@ -723,7 +747,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
     setActiveDetailTicketId(ticket.id);
     setDetailTab(tab);
     setChatInput('');
-    setConfirmDeleteMsgId(null);
   };
 
   const handleCopyTicketLinkQuick = async (ticket: SupportTicket) => {
@@ -1488,9 +1511,7 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
                           {canDeleteMessageForUser(msg) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setConfirmDeleteMsgId(confirmDeleteMsgId === msg.id ? null : msg.id)
-                              }
+                              onClick={() => void handleDeleteChatMessage(msg.id)}
                               className="opacity-70 hover:opacity-100 cursor-pointer"
                               title={isBn ? 'মুছুন' : 'Delete'}
                             >
@@ -1498,25 +1519,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
                             </button>
                           )}
                         </div>
-
-                        {confirmDeleteMsgId === msg.id && canDeleteMessageForUser(msg) && (
-                          <div className="mt-2 pt-2 border-t border-white/20 dark:border-slate-700 flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteMsgId(null)}
-                              className="px-2 py-0.5 rounded bg-black/20 text-[10px] font-bold cursor-pointer"
-                            >
-                              {isBn ? 'না' : 'No'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteChatMessage(msg.id)}
-                              className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              {isBn ? 'মুছুন' : 'Delete'}
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </div>
                   );
@@ -2031,7 +2033,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
               const isWorking = ticket.status === 'in_progress';
               const isReviewing = ticket.status === 'reviewing';
               const isResolvingThis = resolvingTicketId === ticket.id;
-              const isConfirmingDelete = confirmDeleteId === ticket.id;
               const msgCount = ticket.messageCount || 0;
               const badge = getStatusBadgeMeta(ticket.status);
               const modCheck = canModifySupportTicket(ticket, user, staffSession, nowTick);
@@ -2344,9 +2345,24 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
                       {modCheck.allowed && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             sounds.playTap();
-                            setConfirmDeleteId(isConfirmingDelete ? null : ticket.id);
+                            const ok = await showConfirm({
+                              title: isBn ? 'সাপোর্ট টিকেট মুছে ফেলবেন?' : 'Delete Support Ticket?',
+                              itemName: `${ticket.ticketNumber} • ${ticket.customerName}`,
+                              itemDetail: ticket.area || ticket.customerPhone || '',
+                              message: isBn
+                                ? 'এই সাপোর্ট টিকেটটি রিসাইকেল বিনে পাঠানো হবে। প্রয়োজনে পরবর্তীতে পুনরুদ্ধার করা যাবে।'
+                                : 'This support ticket will be moved to the Recycle Bin.',
+                              confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+                              cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                              destructive: true,
+                            });
+                            if (!ok) return;
+                            const freshCheck = canModifySupportTicket(ticket, user, staffSession, Date.now());
+                            if (!freshCheck.allowed) return;
+                            await onDeleteTicket(ticket.id);
+                            sounds.playSuccess();
                           }}
                           className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
                           title={isBn ? 'মুছুন' : 'Delete'}
@@ -2356,39 +2372,6 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
                       )}
                     </div>
                   </div>
-
-                  {/* Inline Delete Confirmation */}
-                  {isConfirmingDelete && modCheck.allowed && (
-                    <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                        {isBn ? 'টিকেটটি স্থায়ীভাবে মুছে ফেলবেন?' : 'Delete this ticket permanently?'}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="h-8 px-3 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 cursor-pointer"
-                        >
-                          {isBn ? 'না' : 'Cancel'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const freshCheck = canModifySupportTicket(ticket, user, staffSession, Date.now());
-                            if (!freshCheck.allowed) {
-                              setConfirmDeleteId(null);
-                              return;
-                            }
-                            await onDeleteTicket(ticket.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="h-8 px-3 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                        >
-                          {isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
 
                   {/* Inline Quick Resolve Prompt */}
                   {isResolvingThis && (

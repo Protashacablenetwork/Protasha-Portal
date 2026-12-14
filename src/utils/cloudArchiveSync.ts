@@ -1,5 +1,5 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { doc, getDoc } from 'firebase/firestore';
+import { db, safeSetDoc } from './firebase';
 import { safeStorage } from './safeStorage';
 import { getDriveAccessToken, getOrCreateBackupFolder } from './googleDrive';
 import {
@@ -384,7 +384,7 @@ async function persistArchiveId(spreadsheetId: string): Promise<void> {
     safeStorage.setItem(ARCHIVE_STORAGE_KEY, spreadsheetId);
   } catch {}
   try {
-    await setDoc(doc(db, 'settings', ARCHIVE_META_DOC_ID), {
+    await safeSetDoc(doc(db, 'settings', ARCHIVE_META_DOC_ID), {
       id: ARCHIVE_META_DOC_ID,
       archiveId: spreadsheetId,
       updatedAt: new Date().toISOString()

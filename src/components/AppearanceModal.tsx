@@ -183,7 +183,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     >
       {/* Sticky Header */}
       <header className="sticky top-0 z-20 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-2xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -208,7 +208,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-4 py-5 pb-16 space-y-6">
+      <main className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16 space-y-6">
         {/* SECTION 1: THEME STYLE */}
         <section aria-labelledby="theme-style-heading" className="space-y-3">
           <div className="flex items-center justify-between px-1">
@@ -229,7 +229,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
             {THEME_STYLES.map((item) => {
               const isSelected = settings.style === item.id;
               return (
@@ -312,8 +312,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             </span>
           </div>
 
-          <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <div className="grid grid-cols-4 gap-2 sm:gap-3">
+          <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+            <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-2 sm:gap-3">
               {ACCENT_PRESETS.map((item) => {
                 const isSelected = settings.accent === item.id;
                 return (
@@ -379,7 +379,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             </h2>
           </div>
 
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {/* Pure black (OLED) */}
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between gap-3">
               <div className="flex items-center gap-3.5 min-w-0">

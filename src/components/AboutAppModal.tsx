@@ -83,7 +83,7 @@ export const AboutAppModal: React.FC<AboutAppModalProps> = ({
     >
       {/* Sticky Header */}
       <header className="sticky top-0 z-20 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-2xl mx-auto px-4 py-3.5 flex items-center gap-3">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex items-center gap-3">
           <button
             type="button"
             onClick={() => {
@@ -106,10 +106,10 @@ export const AboutAppModal: React.FC<AboutAppModalProps> = ({
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-4 py-5 pb-16 space-y-6">
+      <main className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Hero Identity Card */}
         <section
-          className="relative overflow-hidden rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 sm:p-7 text-center shadow-sm"
+          className="lg:col-span-5 relative overflow-hidden rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8 text-center shadow-sm"
           style={{
             backgroundImage: `radial-gradient(circle at 50% 0%, rgba(${preset.ringRgb}, 0.08), transparent 62%)`,
           }}
@@ -178,6 +178,8 @@ export const AboutAppModal: React.FC<AboutAppModalProps> = ({
           </div>
         </section>
 
+        {/* Right Desktop Column: At a Glance, Capabilities & Developer */}
+        <div className="lg:col-span-7 space-y-6">
         {/* AT A GLANCE GRID */}
         <section aria-labelledby="at-a-glance-heading" className="space-y-3">
           <div className="flex items-center gap-2 px-1">
@@ -193,7 +195,7 @@ export const AboutAppModal: React.FC<AboutAppModalProps> = ({
             </h2>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
             {highlights.map((item) => {
               const Icon = item.icon;
               return (
@@ -269,6 +271,7 @@ export const AboutAppModal: React.FC<AboutAppModalProps> = ({
             </p>
           </div>
         </section>
+        </div>
       </main>
     </div>
   );

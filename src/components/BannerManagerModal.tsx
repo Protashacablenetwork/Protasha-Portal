@@ -917,31 +917,42 @@ export const BannerManagerModal: React.FC<BannerManagerModalProps> = ({
       </div>
       {/* Custom Delete Confirmation Modal */}
       {deleteConfirmId && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-5 animate-in fade-in duration-200">
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 text-center animate-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-full bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center mx-auto mb-4 border border-rose-100 dark:border-rose-900/40">
-              <Trash2 className="w-8 h-8 text-rose-600" />
+        <div
+          onClick={() => setDeleteConfirmId(null)}
+          className="fixed inset-0 z-[100] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-5 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 text-center animate-in zoom-in-95 duration-150"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center mx-auto mb-4 border border-rose-200/80 dark:border-rose-900/50">
+              <Trash2 className="w-7 h-7 text-[#E52E2E] dark:text-rose-400" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
-              {lang === 'bn' ? 'বিজ্ঞাপনটি মুছে ফেলতে চান?' : 'Confirm Delete?'}
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white mb-2">
+              {lang === 'bn' ? 'বিজ্ঞাপনটি মুছে ফেলতে চান?' : 'Delete This Banner?'}
             </h3>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-6">
               {lang === 'bn' 
-                ? 'এই বিজ্ঞাপন ব্যানারটি হোমপেজ স্লাইডার থেকে স্থায়ীভাবে সরিয়ে ফেলা হবে।' 
-                : 'This banner will be permanently removed from the homepage slider.'}
+                ? 'এই বিজ্ঞাপন ব্যানারটি হোমপেজ স্লাইডার থেকে সরিয়ে রিসাইকেল বিনে পাঠানো হবে।' 
+                : 'This banner will be removed from the homepage slider and moved to the Recycle Bin.'}
             </p>
-            <div className="flex gap-3">
+            <div className="flex gap-2.5">
               <button
+                type="button"
                 onClick={() => setDeleteConfirmId(null)}
-                className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-sm active:scale-95 transition-all"
+                className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm active:scale-[0.98] transition-all cursor-pointer"
               >
                 {lang === 'bn' ? 'বাতিল' : 'Cancel'}
               </button>
               <button
+                type="button"
                 onClick={confirmDelete}
-                className="flex-1 py-3 rounded-xl bg-[#E52E2E] text-white font-bold text-sm shadow-md shadow-rose-600/20 active:scale-95 transition-all"
+                className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-[#E52E2E] hover:bg-rose-700 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md shadow-rose-600/20 active:scale-[0.98] transition-all cursor-pointer"
               >
-                {lang === 'bn' ? 'ঠিক আছে' : 'Delete'}
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>{lang === 'bn' ? 'হ্যাঁ, মুছুন' : 'Delete'}</span>
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { Language } from '../types';
 import { formatCurrency, formatSignedCurrency, toBengaliNumber, translations } from '../utils/formatters';
 import { sounds } from '../utils/audio';
@@ -25,8 +25,21 @@ const isSalaryTx = (t: any): boolean =>
 
 export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
   const [isVisible, setIsVisible] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const isMountedRef = useRef(true);
+  const initialSyncDoneRef = useRef(false);
+  const initialSyncWaitersRef = useRef<Array<() => void>>([]);
   const t = translations[lang];
   const isBn = lang === 'bn';
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      initialSyncWaitersRef.current.forEach((resolve) => resolve());
+      initialSyncWaitersRef.current = [];
+    };
+  }, []);
 
   const now = new Date();
   const currentMonthYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -171,8 +184,19 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
                 try {
                   safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
                 } catch {}
+                if (!initialSyncDoneRef.current) {
+                  initialSyncDoneRef.current = true;
+                  initialSyncWaitersRef.current.forEach((resolve) => resolve());
+                  initialSyncWaitersRef.current = [];
+                }
               },
-              () => {}
+              () => {
+                if (!initialSyncDoneRef.current) {
+                  initialSyncDoneRef.current = true;
+                  initialSyncWaitersRef.current.forEach((resolve) => resolve());
+                  initialSyncWaitersRef.current = [];
+                }
+              }
             );
           } catch {}
 
@@ -289,6 +313,9 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
     };
   }, [ayByayTxns, ayByaySalaries, autoBillMap, currentMonthYM]);
 
+  const companySummaryNetRef = useRef(0);
+  companySummaryNetRef.current = companySummary.net;
+
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     if (isVisible) {
@@ -299,31 +326,62 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
     return () => clearTimeout(timer);
   }, [isVisible]);
 
-  const handleToggle = () => {
-    sounds.playBalanceChime();
-    const nextState = !isVisible;
-    setIsVisible(nextState);
+  const waitForInitialSync = useCallback(() => {
+    if (initialSyncDoneRef.current) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, 1400);
+      initialSyncWaitersRef.current.push(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  }, []);
 
-    if (nextState) {
-      void syncLiveBillAutoIncome();
-      import('canvas-confetti')
-        .then((mod) => {
-          const runConfetti = mod.default || (mod as any);
-          if (typeof runConfetti === 'function') {
-            runConfetti({
-              particleCount: 28,
-              spread: 45,
-              origin: { y: 0.28 },
-              colors:
-                companySummary.net < 0
-                  ? ['#E52E2E', '#DC2626', '#FB7185']
-                  : ['#059669', '#10B981', '#34D399', '#F59E0B'],
-              disableForReducedMotion: true
-            });
-          }
-        })
-        .catch(() => {});
+  const handleToggle = async () => {
+    if (isLoading) return;
+
+    if (isVisible) {
+      sounds.playTap();
+      setIsVisible(false);
+      return;
     }
+
+    sounds.playTap();
+    setIsLoading(true);
+
+    const minDelay = new Promise<void>((resolve) => setTimeout(resolve, 550));
+    const liveSyncWithTimeout = Promise.race([
+      Promise.all([syncLiveBillAutoIncome(), waitForInitialSync()]),
+      new Promise<void>((resolve) => setTimeout(resolve, 2200))
+    ]);
+
+    try {
+      await Promise.all([minDelay, liveSyncWithTimeout]);
+    } catch {}
+
+    if (!isMountedRef.current) return;
+
+    setIsLoading(false);
+    setIsVisible(true);
+    sounds.playBalanceChime();
+
+    import('canvas-confetti')
+      .then((mod) => {
+        const runConfetti = mod.default || (mod as any);
+        if (typeof runConfetti === 'function') {
+          runConfetti({
+            particleCount: 28,
+            spread: 45,
+            origin: { y: 0.28 },
+            colors:
+              companySummaryNetRef.current < 0
+                ? ['#E52E2E', '#DC2626', '#FB7185']
+                : ['#059669', '#10B981', '#34D399', '#F59E0B'],
+            disableForReducedMotion: true
+          });
+        }
+      })
+      .catch(() => {});
   };
 
   const isLoss = companySummary.net < 0;
@@ -374,20 +432,30 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
         <div className="flex items-center gap-3.5 min-w-0">
           <div
             style={
-              !isVisible
+              !isVisible || isLoading
                 ? {
                     background: 'linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to))',
                     color: 'var(--brand-on-gradient, #ffffff)'
                   }
                 : undefined
             }
-            className={`w-11 h-11 rounded-full bg-gradient-to-tr shadow-sm flex items-center justify-center text-white text-xl font-bold shrink-0 transition-colors ${iconBgClass}`}
+            className={`w-11 h-11 rounded-full bg-gradient-to-tr shadow-sm flex items-center justify-center text-white text-xl font-bold shrink-0 transition-colors ${
+              isLoading ? 'animate-pulse' : ''
+            } ${iconBgClass}`}
           >
-            ৳
+            {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : '৳'}
           </div>
 
           <div className="flex flex-col justify-center min-w-0">
-            {isVisible ? (
+            {isLoading ? (
+              <div className="animate-in fade-in duration-150 min-w-0 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  <span>{isBn ? 'ব্যালেন্স লোড হচ্ছে...' : 'Loading balance...'}</span>
+                </div>
+                <div className="h-5 w-32 rounded-lg bg-slate-200/90 dark:bg-slate-700/80 animate-pulse" />
+                <div className="h-2.5 w-44 max-w-full rounded bg-slate-100 dark:bg-slate-800 animate-pulse" />
+              </div>
+            ) : isVisible ? (
               <div className="animate-in fade-in zoom-in-95 duration-200 min-w-0">
                 <span
                   className={`text-[11px] font-bold block -mb-0.5 truncate ${
@@ -434,7 +502,17 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
 
         {/* Right Side: Toggle indicator */}
         <div className="pr-1 text-slate-500 dark:text-slate-300 hover:text-slate-700 dark:hover:text-white transition-colors shrink-0">
-          {isVisible ? (
+          {isLoading ? (
+            <div
+              style={{
+                backgroundColor: 'var(--brand-soft-bg)',
+                color: 'var(--brand-text)'
+              }}
+              className="w-8 h-8 rounded-full flex items-center justify-center"
+            >
+              <Loader2 className="w-4 h-4 animate-spin" />
+            </div>
+          ) : isVisible ? (
             <div
               className={`flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full ${
                 isLoss

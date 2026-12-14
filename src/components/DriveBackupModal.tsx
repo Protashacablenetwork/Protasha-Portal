@@ -835,9 +835,9 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[75] bg-slate-50 dark:bg-slate-950 overflow-y-auto animate-in fade-in duration-150">
-      {/* Sticky Minimal Top Header matching Screenshot 1 */}
+      {/* Sticky Minimal Top Header */}
       <header className="sticky top-0 z-20 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-2xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -875,7 +875,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
         </div>
 
         {/* Compact Navigation Tabs */}
-        <div className="max-w-2xl mx-auto px-4 pb-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="w-full px-4 sm:px-6 lg:px-10 pb-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {[
             { id: 'overview', labelBn: 'সারাংশ', labelEn: 'Overview', icon: Cloud },
             { id: 'drive', labelBn: 'গুগল ড্রাইভ', labelEn: 'Google Drive', icon: UploadCloud },
@@ -907,7 +907,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="max-w-2xl mx-auto px-4 py-5 pb-20 space-y-4">
+      <main className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-20 space-y-5">
         {/* Status Toast Alert */}
         {statusMessage && (
           <div
@@ -939,9 +939,10 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
           </div>
         )}
 
-        {/* TAB 1: OVERVIEW (Matches Attachment 1 Design + Real Cross-Device Cloud Snapshot) */}
+        {/* TAB 1: OVERVIEW (Full-Screen 2-Column PC Layout + Real Cross-Device Cloud Snapshot) */}
         {activeTab === 'overview' && (
-          <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 space-y-4">
             {/* Primary Backup Status Summary Card */}
             <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm space-y-4">
               {/* Top Cloud + Account Row */}
@@ -1088,8 +1089,11 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
                 </>
               )}
             </button>
+            </div>
 
-            {/* Bottom Card: ডেটা ফিরিয়ে আনুন (matching Screenshot 1) */}
+            {/* Right Column on PC: Restore & Transfer Assurance */}
+            <div className="lg:col-span-5 space-y-4">
+            {/* Bottom Card: ডেটা ফিরিয়ে আনুন */}
             <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm space-y-4">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
@@ -1138,13 +1142,14 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
                 </p>
               </div>
             </div>
+            </div>
           </div>
         )}
 
         {/* TAB 2: GOOGLE DRIVE BACKUP & RESTORE */}
         {activeTab === 'drive' && (
-          <div className="space-y-4">
-            <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5 p-4 sm:p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-3">
                   <div className="w-11 h-11 rounded-2xl bg-blue-600 text-white flex items-center justify-center shrink-0">
@@ -1233,7 +1238,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
             </div>
 
             {/* Drive File History List */}
-            <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm">
+            <div className="lg:col-span-7 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-3 shadow-sm">
               <div className="flex items-center justify-between">
                 <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-2">
                   <span>{isBn ? 'গুগল ড্রাইভে সংরক্ষিত ব্যাকআপসমূহ' : 'Saved Google Drive Backups'}</span>
@@ -1336,8 +1341,8 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
 
         {/* TAB 3: LOCAL OFFLINE JSON BACKUP & RESTORE */}
         {activeTab === 'local' && (
-          <div className="space-y-4">
-            <div className="p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 space-y-3 shadow-sm">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+            <div className="p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 flex flex-col justify-between gap-4 shadow-sm">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 flex items-center justify-center shrink-0">
                   <Download className="w-5 h-5" />
@@ -1365,7 +1370,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
               </button>
             </div>
 
-            <div className="p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 space-y-3 shadow-sm">
+            <div className="p-5 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 flex flex-col justify-between gap-4 shadow-sm">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 flex items-center justify-center shrink-0">
                   <UploadCloud className="w-5 h-5" />
@@ -1393,7 +1398,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
 
         {/* TAB 4: 2-LAYER SECURITY */}
         {activeTab === 'security' && (
-          <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
             <div className="p-4 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 flex items-start gap-3 shadow-sm">
               <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 font-bold">
                 ১

@@ -6,6 +6,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import dotenv from 'dotenv';
+import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp, cert as adminCert } from 'firebase-admin/app';
+import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
 
 dotenv.config();
 
@@ -539,6 +541,416 @@ app.get('/api/app-version', (_req: express.Request, res: express.Response) => {
     });
 });
 
+// ============================================================
+// FIREBASE CLOUD MESSAGING (FCM) BACKEND API & PUSH NOTIFICATIONS
+// ============================================================
+interface StoredFcmDevice {
+    token: string;
+    userId?: string;
+    role?: string;
+    platform?: 'web' | 'android' | 'ios';
+    updatedAt: string;
+}
+
+const fcmTokenFilePath = path.join(__dirname, 'data', 'fcm_tokens.json');
+const registeredFcmDevices = new Map<string, StoredFcmDevice>();
+
+const loadFcmTokensFromDisk = () => {
+    try {
+        if (fs.existsSync(fcmTokenFilePath)) {
+            const raw = fs.readFileSync(fcmTokenFilePath, 'utf-8');
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+                parsed.forEach((item) => {
+                    if (item && typeof item.token === 'string' && item.token.trim().length > 10) {
+                        registeredFcmDevices.set(item.token.trim(), {
+                            token: item.token.trim(),
+                            userId: typeof item.userId === 'string' ? item.userId : undefined,
+                            role: typeof item.role === 'string' ? item.role : undefined,
+                            platform: item.platform === 'android' || item.platform === 'ios' ? item.platform : 'web',
+                            updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+                        });
+                    }
+                });
+            }
+        }
+    } catch {}
+};
+
+const saveFcmTokensToDisk = () => {
+    try {
+        const dir = path.dirname(fcmTokenFilePath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        const list = Array.from(registeredFcmDevices.values()).slice(-1000);
+        fs.writeFileSync(fcmTokenFilePath, JSON.stringify(list, null, 2), 'utf-8');
+    } catch {}
+};
+
+loadFcmTokensFromDisk();
+
+let adminInitialized = false;
+try {
+    if (!getAdminApps().length) {
+        const configPath = path.join(__dirname, 'firebase-applet-config.json');
+        const fbConfig = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf-8')) : null;
+        const serviceAccountRaw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+        if (serviceAccountRaw && serviceAccountRaw.trim().startsWith('{')) {
+            const sa = JSON.parse(serviceAccountRaw);
+            initializeAdminApp({
+                credential: adminCert(sa),
+                projectId: sa.project_id || fbConfig?.projectId,
+                storageBucket: fbConfig?.storageBucket,
+            });
+            adminInitialized = true;
+        } else if (fbConfig?.projectId && fbConfig.projectId !== 'remixed-project-id') {
+            initializeAdminApp({
+                projectId: fbConfig.projectId,
+                storageBucket: fbConfig.storageBucket,
+            });
+            adminInitialized = true;
+        }
+    } else {
+        adminInitialized = true;
+    }
+} catch (e) {
+    console.warn('Firebase Admin SDK initialization notice:', e);
+}
+
+app.get('/api/fcm/status', (_req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+        success: true,
+        adminInitialized,
+        registeredDevices: registeredFcmDevices.size,
+        webPushReady: true,
+    });
+});
+
+app.post('/api/fcm/register-token', (req: express.Request, res: express.Response) => {
+    try {
+        const { token, userId, role, platform } = req.body || {};
+        if (typeof token === 'string' && token.trim().length > 10) {
+            const cleanToken = token.trim();
+            registeredFcmDevices.set(cleanToken, {
+                token: cleanToken,
+                userId: typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 128) : undefined,
+                role: typeof role === 'string' && role.trim() ? role.trim().slice(0, 40) : undefined,
+                platform: platform === 'android' || platform === 'ios' ? platform : 'web',
+                updatedAt: new Date().toISOString(),
+            });
+            if (registeredFcmDevices.size > 1000) {
+                const firstKey = registeredFcmDevices.keys().next().value;
+                if (firstKey) registeredFcmDevices.delete(firstKey);
+            }
+            saveFcmTokensToDisk();
+            return res.json({ success: true, totalTokens: registeredFcmDevices.size });
+        }
+        return res.status(400).json({ success: false, message: 'Valid device FCM token required' });
+    } catch (err: any) {
+        return res.status(500).json({ success: false, message: err?.message || 'Failed to register token' });
+    }
+});
+
+app.post('/api/fcm/unregister-token', (req: express.Request, res: express.Response) => {
+    try {
+        const { token } = req.body || {};
+        if (typeof token === 'string' && registeredFcmDevices.delete(token.trim())) {
+            saveFcmTokensToDisk();
+        }
+        return res.json({ success: true, totalTokens: registeredFcmDevices.size });
+    } catch {
+        return res.status(500).json({ success: false });
+    }
+});
+
+const fcmMediaDir = path.join(__dirname, 'data', 'fcm_media');
+const fcmMediaCache = new Map<string, { buffer: Buffer; mime: string }>();
+
+const getRequestOrigin = (req: express.Request): string => {
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https';
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    const envAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (host && !host.startsWith('localhost') && !host.startsWith('127.0.0.1')) {
+        return `${proto}://${host}`;
+    }
+    if (envAppUrl) return envAppUrl;
+    return host ? `${proto}://${host}` : '';
+};
+
+const storeFcmMediaDataUrl = (dataUrl: string, req: express.Request): string | undefined => {
+    const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+    if (!match) return undefined;
+
+    const rawType = match[1].toLowerCase();
+    const ext = rawType === 'jpeg' ? 'jpg' : rawType;
+    const mime = rawType === 'jpg' ? 'image/jpeg' : `image/${rawType}`;
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (!buffer.length || buffer.length > 2_500_000) return undefined;
+
+    const fileName = `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    fcmMediaCache.set(fileName, { buffer, mime });
+    if (fcmMediaCache.size > 80) {
+        const oldestKey = fcmMediaCache.keys().next().value;
+        if (oldestKey) fcmMediaCache.delete(oldestKey);
+    }
+
+    try {
+        if (!fs.existsSync(fcmMediaDir)) {
+            fs.mkdirSync(fcmMediaDir, { recursive: true });
+        }
+        fs.writeFileSync(path.join(fcmMediaDir, fileName), buffer);
+        const existingFiles = fs
+            .readdirSync(fcmMediaDir)
+            .filter((f) => /^notif_[a-z0-9_]+\.(jpg|png|webp|gif)$/i.test(f))
+            .map((f) => ({ name: f, mtime: fs.statSync(path.join(fcmMediaDir, f)).mtimeMs }))
+            .sort((a, b) => a.mtime - b.mtime);
+        while (existingFiles.length > 80) {
+            const oldest = existingFiles.shift();
+            if (oldest) {
+                try {
+                    fs.unlinkSync(path.join(fcmMediaDir, oldest.name));
+                } catch {}
+            }
+        }
+    } catch {}
+
+    const origin = getRequestOrigin(req);
+    return origin ? `${origin}/api/fcm/media/${fileName}` : `/api/fcm/media/${fileName}`;
+};
+
+const resolvePushImageUrl = (rawImage: unknown, req: express.Request): string | undefined => {
+    if (typeof rawImage !== 'string') return undefined;
+    const trimmed = rawImage.trim();
+    if (!trimmed) return undefined;
+    if (/^https?:\/\//i.test(trimmed)) {
+        return trimmed.slice(0, 1500);
+    }
+    if (trimmed.startsWith('/')) {
+        const origin = getRequestOrigin(req);
+        return origin ? `${origin}${trimmed.slice(0, 500)}` : trimmed.slice(0, 500);
+    }
+    if (/^data:image\//i.test(trimmed)) {
+        return storeFcmMediaDataUrl(trimmed, req);
+    }
+    return undefined;
+};
+
+app.get('/api/fcm/media/:fileName', (req: express.Request, res: express.Response) => {
+    const fileName = path.basename(String(req.params.fileName || ''));
+    if (!/^notif_[a-z0-9_]+\.(jpg|png|webp|gif)$/i.test(fileName)) {
+        return res.status(400).send('Invalid media filename');
+    }
+
+    const ext = path.extname(fileName).slice(1).toLowerCase();
+    const mimeMap: Record<string, string> = {
+        jpg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+        gif: 'image/gif',
+    };
+    const mime = mimeMap[ext] || 'image/jpeg';
+
+    const cached = fcmMediaCache.get(fileName);
+    if (cached) {
+        res.setHeader('Content-Type', cached.mime);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        return res.send(cached.buffer);
+    }
+
+    const filePath = path.join(fcmMediaDir, fileName);
+    if (fs.existsSync(filePath)) {
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        return res.sendFile(filePath);
+    }
+
+    return res.status(404).send('Media not found');
+});
+
+app.post('/api/fcm/upload-media', (req: express.Request, res: express.Response) => {
+    try {
+        const { image } = req.body || {};
+        const url = resolvePushImageUrl(image, req);
+        if (!url) {
+            return res.status(400).json({ success: false, message: 'Valid image required' });
+        }
+        return res.json({ success: true, url });
+    } catch (err: any) {
+        return res.status(500).json({ success: false, message: err?.message || 'Media upload failed' });
+    }
+});
+
+app.post('/api/fcm/send', async (req: express.Request, res: express.Response) => {
+    try {
+        const { title, body, image, imageUrl, token, targetUserIds, data, broadcast } = req.body || {};
+        if (!title || !body) {
+            return res.status(400).json({ success: false, message: 'Title and body are required' });
+        }
+
+        const cleanTitle = String(title).trim().slice(0, 140);
+        const cleanBody = String(body).trim().slice(0, 500);
+        const candidateImage = image || imageUrl || (data && (data.image || data.imageUrl));
+        const resolvedImageUrl = resolvePushImageUrl(candidateImage, req);
+        const fcmHttpImageUrl =
+            resolvedImageUrl && /^https?:\/\//i.test(resolvedImageUrl) ? resolvedImageUrl : undefined;
+
+        const safeData: Record<string, string> =
+            data && typeof data === 'object'
+                ? Object.fromEntries(
+                      Object.entries(data)
+                          .filter(([, v]) => typeof v !== 'string' || !v.startsWith('data:image/'))
+                          .map(([k, v]) => {
+                              const key = String(k).slice(0, 64);
+                              const maxLen = key === 'link' || key === 'image' || key === 'imageUrl' ? 1500 : 300;
+                              return [key, String(v ?? '').slice(0, maxLen)];
+                          })
+                  )
+                : {};
+        if (!safeData.link) {
+            safeData.link = '/#notifications';
+        }
+        safeData.title = cleanTitle;
+        safeData.body = cleanBody;
+        if (fcmHttpImageUrl) {
+            safeData.image = fcmHttpImageUrl;
+        } else if (resolvedImageUrl && resolvedImageUrl.startsWith('/')) {
+            safeData.image = resolvedImageUrl;
+        }
+
+        let targetTokens: string[] = [];
+        if (typeof token === 'string' && token.trim()) {
+            targetTokens = [token.trim()];
+        } else if (Array.isArray(targetUserIds) && targetUserIds.length > 0 && broadcast !== true) {
+            const idSet = new Set(targetUserIds.map((id) => String(id).trim()));
+            targetTokens = Array.from(registeredFcmDevices.values())
+                .filter((d) => d.userId && idSet.has(d.userId))
+                .map((d) => d.token);
+        } else {
+            targetTokens = Array.from(registeredFcmDevices.keys());
+        }
+
+        let sentCount = 0;
+        let failureCount = 0;
+        let permissionError = false;
+
+        if (adminInitialized && targetTokens.length > 0) {
+            const messaging = getAdminMessaging(getAdminApp());
+            // Send in chunks of 500 (FCM multicast limit)
+            for (let i = 0; i < targetTokens.length; i += 500) {
+                const chunkTokens = targetTokens.slice(i, i + 500);
+                try {
+                    const response = await messaging.sendEachForMulticast({
+                        notification: {
+                            title: cleanTitle,
+                            body: cleanBody,
+                            ...(fcmHttpImageUrl ? { imageUrl: fcmHttpImageUrl } : {}),
+                        },
+                        data: safeData,
+                        android: {
+                            priority: 'high',
+                            notification: {
+                                channelId: 'protyasha_messages',
+                                sound: 'default',
+                                defaultSound: true,
+                                priority: 'high',
+                                visibility: 'public',
+                                ...(fcmHttpImageUrl ? { imageUrl: fcmHttpImageUrl } : {}),
+                            },
+                        },
+                        webpush: {
+                            headers: {
+                                Urgency: 'high',
+                            },
+                            notification: {
+                                title: cleanTitle,
+                                body: cleanBody,
+                                icon: '/favicon.ico',
+                                badge: '/favicon.ico',
+                                ...(fcmHttpImageUrl ? { image: fcmHttpImageUrl } : {}),
+                            },
+                            fcmOptions: {
+                                link: safeData.link,
+                            },
+                        },
+                        apns: {
+                            payload: {
+                                aps: {
+                                    sound: 'default',
+                                    ...(fcmHttpImageUrl ? { 'mutable-content': 1 } : {}),
+                                },
+                            },
+                            ...(fcmHttpImageUrl
+                                ? {
+                                      fcmOptions: {
+                                          imageUrl: fcmHttpImageUrl,
+                                      },
+                                  }
+                                : {}),
+                        },
+                        tokens: chunkTokens,
+                    });
+                    sentCount += response.successCount;
+                    failureCount += response.failureCount;
+
+                    // Clean up expired or unregistered tokens
+                    let pruned = false;
+                    response.responses.forEach((r, idx) => {
+                        if (!r.success && r.error) {
+                            const code = r.error.code || '';
+                            if (
+                                code === 'messaging/registration-token-not-registered' ||
+                                code === 'messaging/invalid-registration-token'
+                            ) {
+                                registeredFcmDevices.delete(chunkTokens[idx]);
+                                pruned = true;
+                            } else if (
+                                code === 'messaging/authentication-error' ||
+                                String(r.error.message || '').includes('PERMISSION_DENIED') ||
+                                String(r.error.message || '').includes('default credentials')
+                            ) {
+                                permissionError = true;
+                            }
+                        }
+                    });
+                    if (pruned) saveFcmTokensToDisk();
+                } catch (adminErr: any) {
+                    const msg = String(adminErr?.message || '');
+                    if (
+                        msg.includes('PERMISSION_DENIED') ||
+                        msg.includes('default credentials') ||
+                        adminErr?.code === 'messaging/authentication-error'
+                    ) {
+                        permissionError = true;
+                    }
+                    failureCount += chunkTokens.length;
+                    console.warn('FCM multicast dispatch notice:', msg);
+                }
+            }
+        }
+
+        return res.json({
+            success: !permissionError,
+            sentCount,
+            failureCount,
+            totalRegistered: registeredFcmDevices.size,
+            adminInitialized,
+            permissionError,
+            imageUrl: fcmHttpImageUrl || resolvedImageUrl || null,
+            message: permissionError
+                ? 'Server lacks Firebase Cloud Messaging IAM/service-account permission.'
+                : 'Notification dispatched to registered FCM devices.',
+        });
+    } catch (err: any) {
+        console.error('FCM send error:', err);
+        return res.status(500).json({ success: false, message: err?.message || 'Failed to send push notification' });
+    }
+});
+
 // Vite integration
 if (!isProd) {
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -618,7 +1030,11 @@ export class ErrorOverlay {}
 } else {
     const staticRoot = path.join(__dirname, buildDir);
     const applyStaticHeaders = (res: express.Response, filePath: string) => {
-        if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
+        if (filePath.endsWith('firebase-messaging-sw.js')) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+        } else if (filePath.endsWith('index.html') || filePath.endsWith('version.json')) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         } else if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) {
             res.setHeader('Content-Type', 'application/javascript; charset=utf-8');

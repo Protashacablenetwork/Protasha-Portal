@@ -29,22 +29,24 @@ export async function cloudSet(
   pathSegments: [string, ...string[]],
   data: any,
   options?: SetOptions,
-  useStaffDb = false
+  useStaffDb = false,
+  critical = false
 ): Promise<void> {
   const [{ db, staffDb, safeSetDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
   const targetDb = useStaffDb ? staffDb : db;
   const [first, ...rest] = pathSegments;
-  return safeSetDoc(doc(targetDb, first, ...rest), data, options);
+  return safeSetDoc(doc(targetDb, first, ...rest), data, options, { critical });
 }
 
 export async function cloudDelete(
   pathSegments: [string, ...string[]],
-  useStaffDb = false
+  useStaffDb = false,
+  critical = false
 ): Promise<void> {
   const [{ db, staffDb, safeDeleteDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
   const targetDb = useStaffDb ? staffDb : db;
   const [first, ...rest] = pathSegments;
-  return safeDeleteDoc(doc(targetDb, first, ...rest));
+  return safeDeleteDoc(doc(targetDb, first, ...rest), { critical });
 }
 
 export async function reportCloudError(

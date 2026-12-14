@@ -114,7 +114,7 @@ const normalizeAyByayTx = (t: AyByayTransaction): Transaction => {
   let timeStr = '';
   if (createdMs > 0) {
     try {
-      timeStr = new Date(createdMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      timeStr = new Date(createdMs).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
     } catch {
       timeStr = '';
     }

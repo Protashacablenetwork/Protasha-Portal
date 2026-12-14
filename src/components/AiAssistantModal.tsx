@@ -13,6 +13,7 @@ import {
 import { Language, StaffAccount, Transaction, UserSession } from '../types';
 import { canAddTransactions } from '../utils/permissions';
 import { sounds } from '../utils/audio';
+import { showConfirm } from '../utils/uiFeedback';
 import { toBengaliNumber, getLocalYearMonth, getLocalDateString } from '../utils/formatters';
 import { getPrevMonthKey } from '../portals/ayByay/data/categories';
 import { db, staffDb } from '../utils/firebase';
@@ -405,9 +406,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[80] flex flex-col bg-[#F7F6F2] dark:bg-slate-950 animate-in fade-in duration-150">
-      {/* Header matching Attachment 2 */}
-      <header className="sticky top-0 z-20 bg-[#F7F6F2]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 px-4 py-3">
-        <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
+      {/* Header */}
+      <header className="sticky top-0 z-20 bg-[#F7F6F2]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 px-4 sm:px-6 lg:px-10 py-3">
+        <div className="w-full flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -448,9 +449,20 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               sounds.playTap();
-              setMessages([welcomeMsg]);
+              const ok = await showConfirm({
+                title: isBn ? 'চ্যাট ইতিহাস মুছে ফেলবেন?' : 'Clear Chat History?',
+                message: isBn
+                  ? 'বর্তমান AI কথোপকথনের সব মেসেজ মুছে ফেলা হবে।'
+                  : 'All messages in the current conversation will be cleared.',
+                confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Clear Chat',
+                cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                destructive: true,
+              });
+              if (ok) {
+                setMessages([welcomeMsg]);
+              }
             }}
             className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
             title={isBn ? 'চ্যাট পরিষ্কার করুন' : 'Clear chat'}
@@ -462,8 +474,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
       {/* Permission Hint if Read-Only */}
       {!canWrite && (
-        <div className="max-w-2xl mx-auto w-full px-4 pt-2">
-          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
+        <div className="w-full px-4 sm:px-6 lg:px-10 pt-2.5">
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3.5 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span>
               {isBn
@@ -475,8 +487,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       )}
 
       {/* Messages Area */}
-      <main className="flex-1 overflow-y-auto px-4 py-4">
-        <div className="max-w-2xl mx-auto space-y-3.5">
+      <main className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-10 py-5">
+        <div className="w-full space-y-4">
           {messages.map((msg) => {
             const isUser = msg.role === 'user';
             return (
@@ -485,7 +497,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 className={`flex flex-col ${isUser ? 'items-end' : 'items-start'} animate-in fade-in slide-in-from-bottom-1 duration-150`}
               >
                 <div
-                  className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-2xs ${
+                  className={`max-w-[88%] sm:max-w-[76%] lg:max-w-[62%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-2xs ${
                     isUser
                       ? 'bg-[#1D4ED8] text-white rounded-br-md font-medium'
                       : msg.isError
@@ -556,11 +568,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         </div>
       </main>
 
-      {/* Bottom Sticky Input Area matching Attachment 2 */}
-      <footer className="sticky bottom-0 z-20 bg-[#F7F6F2]/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200/70 dark:border-slate-800/80 px-4 pt-2.5 pb-4 space-y-2.5">
-        <div className="max-w-2xl mx-auto space-y-2.5">
+      {/* Bottom Sticky Input Area */}
+      <footer className="sticky bottom-0 z-20 bg-[#F7F6F2]/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200/70 dark:border-slate-800/80 px-4 sm:px-6 lg:px-10 pt-2.5 pb-4 space-y-2.5">
+        <div className="w-full space-y-2.5">
           {/* Quick Suggestion Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="flex items-center lg:flex-wrap gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {quickSuggestions.map((prompt) => (
               <button
                 key={prompt}

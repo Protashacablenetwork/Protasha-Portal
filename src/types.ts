@@ -591,3 +591,129 @@ export const DEFAULT_SYSTEM_LOCK_CONFIG: SystemLockConfig = {
   estimatedTime: 'শীঘ্রই চালু হবে',
   updatedAt: ''
 };
+
+export type PinResetStatus = 'pending' | 'verified' | 'completed' | 'expired' | 'cancelled';
+
+export interface PinResetRequest {
+  id: string;
+  accountId: string;
+  accountSource: 'users' | 'staff';
+  userName: string;
+  phone: string;
+  role: UserRole;
+  otpCode: string;
+  status: PinResetStatus;
+  attemptCount: number;
+  wrongVerifyCount: number;
+  deviceId: string;
+  deviceLabel: string;
+  ip: string;
+  lastSentAt: number;
+  cooldownUntil: number;
+  expiresAt: number;
+  verifiedAt?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OtpDeviceBlock {
+  id: string;
+  deviceId: string;
+  deviceLabel: string;
+  ip: string;
+  phone?: string | null;
+  userName?: string | null;
+  attemptsUsed: number;
+  blockedUntil: number;
+  isBlocked: boolean;
+  reason?: string | null;
+  updatedAt: string;
+}
+
+export type LoginTemplateId =
+  | 'classic'
+  | 'sunset_coral'
+  | 'crimson_fitness'
+  | 'sky_neumorphic'
+  | 'blush_character'
+  | 'cyan_wave'
+  | 'pcn_telecom_red'
+  | 'pcn_portal_showcase'
+  | 'ice_frost_3d'
+  | 'emerald_fintech'
+  | 'midnight_glass'
+  | 'royal_violet_split'
+  | 'bengal_heritage'
+  | 'fiber_aurora_router'
+  | 'onu_prism_lounge'
+  | 'crimson_ftth_core'
+  | 'emerald_gpon_link'
+  | 'solar_amber_mesh'
+  | 'midnight_noc_hub';
+
+export type LoginTemplateStartPage = 'auto' | 'welcome' | 'login';
+
+export type LoginColorOverrideMode = 'solid' | 'gradient';
+
+export interface LoginTemplateColorOverride {
+  mode: LoginColorOverrideMode;
+  primary: string;
+  secondary: string;
+  gradientAngle?: number;
+}
+
+export interface LoginTemplateLocaleCopy {
+  brandTitle: string;
+  brandSubtitle: string;
+  portalBadge: string;
+  welcomeBadge: string;
+  welcomeTitle: string;
+  welcomeSubtitle: string;
+  welcomeLoginBtn: string;
+  welcomeRegisterBtn: string;
+  loginTitle: string;
+  loginSubtitle: string;
+  phoneLabel: string;
+  phonePlaceholder: string;
+  pinLabel: string;
+  loginBtn: string;
+  resetPinLink: string;
+  noAccountPrompt: string;
+  goToRegisterLink: string;
+  registerTitle: string;
+  registerSubtitle: string;
+  nameLabel: string;
+  namePlaceholder: string;
+  regPhoneLabel: string;
+  regPhonePlaceholder: string;
+  setPinLabel: string;
+  confirmPinLabel: string;
+  registerBtn: string;
+  hasAccountPrompt: string;
+  goToLoginLink: string;
+  visitorBtn: string;
+  noticeTag: string;
+  noticeText: string;
+  sidebarTagline: string;
+  featureOne: string;
+  featureTwo: string;
+  copyright: string;
+}
+
+export interface LoginThemeConfig {
+  templateId: LoginTemplateId;
+  startPage: LoginTemplateStartPage;
+  logoUrl: string;
+  showNoticeBar: boolean;
+  showFooterLinks: boolean;
+  templateColors?: Partial<Record<LoginTemplateId, LoginTemplateColorOverride>>;
+  copy: {
+    bn: LoginTemplateLocaleCopy;
+    en: LoginTemplateLocaleCopy;
+  };
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+

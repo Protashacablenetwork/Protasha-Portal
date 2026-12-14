@@ -673,5 +673,76 @@ service cloud.firestore {
       allow create, update: if isValidId(backupId) && isValidCloudBackup(incoming());
       allow delete: if isValidId(backupId);
     }
+
+    function isValidPinResetRequest(data) {
+      return data.keys().hasAll([
+          'id', 'accountId', 'accountSource', 'userName', 'phone', 'role',
+          'otpCode', 'status', 'attemptCount', 'wrongVerifyCount', 'deviceId',
+          'deviceLabel', 'ip', 'lastSentAt', 'cooldownUntil', 'expiresAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'accountId', 'accountSource', 'userName', 'phone', 'role',
+          'otpCode', 'status', 'attemptCount', 'wrongVerifyCount', 'deviceId',
+          'deviceLabel', 'ip', 'lastSentAt', 'cooldownUntil', 'expiresAt',
+          'verifiedAt', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128 &&
+        data.accountSource in ['users', 'staff'] &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 150 &&
+        data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 32 &&
+        data.role in ['admin', 'sub-admin', 'staff', 'user', 'visitor'] &&
+        data.otpCode is string && data.otpCode.size() >= 4 && data.otpCode.size() <= 12 &&
+        data.status in ['pending', 'verified', 'completed', 'expired', 'cancelled'] &&
+        data.attemptCount is number && data.attemptCount >= 0 && data.attemptCount <= 20 &&
+        data.wrongVerifyCount is number && data.wrongVerifyCount >= 0 && data.wrongVerifyCount <= 20 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 150 &&
+        data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+        data.lastSentAt is number &&
+        data.cooldownUntil is number &&
+        data.expiresAt is number &&
+        data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('verifiedAt' in data) || data.verifiedAt == null || (data.verifiedAt is string && data.verifiedAt.size() <= 64)) &&
+        (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 64));
+    }
+
+    function isValidOtpDeviceBlock(data) {
+      return data.keys().hasAll([
+          'id', 'deviceId', 'deviceLabel', 'ip', 'attemptsUsed',
+          'blockedUntil', 'isBlocked', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'deviceId', 'deviceLabel', 'ip', 'phone', 'userName',
+          'attemptsUsed', 'blockedUntil', 'isBlocked', 'reason', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 150 &&
+        data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64 &&
+        data.attemptsUsed is number && data.attemptsUsed >= 0 && data.attemptsUsed <= 50 &&
+        data.blockedUntil is number &&
+        data.isBlocked is bool &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('userName' in data) || data.userName == null || (data.userName is string && data.userName.size() <= 150)) &&
+        (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 300));
+    }
+
+    match /pin_reset_requests/{reqId} {
+      allow get: if isValidId(reqId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(reqId) && isValidPinResetRequest(incoming());
+      allow delete: if isValidId(reqId);
+    }
+
+    match /otp_device_blocks/{blockId} {
+      allow get: if isValidId(blockId);
+      allow list: if isActiveRequest();
+      allow create, update: if isValidId(blockId) && isValidOtpDeviceBlock(incoming());
+      allow delete: if isValidId(blockId);
+    }
   }
 }

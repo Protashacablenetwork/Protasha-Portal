@@ -13,6 +13,23 @@
       ]
     },
     {
+      "source": "/firebase-messaging-sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, max-age=0"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        },
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        }
+      ]
+    },
+    {
       "source": "/assets/(.*)",
       "headers": [
         {
@@ -32,7 +49,7 @@
       "destination": "/version.json"
     },
     {
-      "source": "/((?!assets/|version\\.json|favicon\\.ico|ay-byay\\.html|bill-manager-pro\\.html).*)",
+      "source": "/((?!api/|assets/|firebase-messaging-sw\\.js|version\\.json|favicon\\.ico|bill-manager-logo\\.jpg|ay-byay\\.html|bill-manager-pro\\.html).*)",
       "destination": "/index.html"
     }
   ]

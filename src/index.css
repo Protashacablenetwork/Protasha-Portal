@@ -208,9 +208,14 @@
     size: A4 portrait;
     margin: 10mm 12mm;
   }
+  @page attendanceSheetPage {
+    size: A4 portrait;
+    margin: 6mm;
+  }
   body.has-staff-print-portal #root,
   body.has-quickhisab-print-portal #root,
-  body.has-aybyay-print-portal #root {
+  body.has-aybyay-print-portal #root,
+  body.has-attendance-print-portal #root {
     display: none !important;
   }
   #staff-print-portal-root,
@@ -218,7 +223,9 @@
   #quickhisab-print-portal-root,
   #quickhisab-print-portal-root *,
   #aybyay-print-portal-root,
-  #aybyay-print-portal-root * {
+  #aybyay-print-portal-root *,
+  #attendance-print-portal-root,
+  #attendance-print-portal-root * {
     visibility: visible !important;
   }
   #staff-print-portal-root,
@@ -302,7 +309,63 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
-  #printable-attendance-sheet,
+  #attendance-print-portal-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    animation: none !important;
+    transform: none !important;
+  }
+  #printable-attendance-sheet {
+    page: attendanceSheetPage;
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    font-family: 'Hind Siliguri', 'Plus Jakarta Sans', sans-serif;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  #printable-attendance-sheet .overflow-x-auto {
+    overflow: visible !important;
+  }
+  #printable-attendance-sheet table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 9.2px !important;
+    line-height: 1.15 !important;
+  }
+  #printable-attendance-sheet th,
+  #printable-attendance-sheet td {
+    padding: 2px 4px !important;
+    font-size: 9.2px !important;
+    line-height: 1.15 !important;
+  }
+  #printable-attendance-sheet tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
   #printable-owner-statement {
     position: absolute;
     left: 0;
@@ -2226,6 +2289,95 @@ html.theme-wallpaper-tint.theme-oled-black body {
   color: #10b981 !important;
 }
 
+/* ============================================================
+   ANIMATED LOGIN HARDWARE & FIBER TEMPLATE KEYFRAMES
+   ============================================================ */
+@keyframes loginBackdropPan {
+  0%, 100% {
+    transform: scale(1.06) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.12) translate3d(-1.5%, -1.2%, 0);
+  }
+}
 
+@keyframes loginFiberFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0);
+  }
+}
 
+@keyframes loginGlowBreathe {
+  0%, 100% {
+    opacity: 0.48;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.06);
+  }
+}
 
+@keyframes loginRingOrbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes loginSignalSweep {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.login-anim-bg-pan {
+  animation: loginBackdropPan 18s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-anim-float {
+  animation: loginFiberFloat 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.login-anim-glow {
+  animation: loginGlowBreathe 4.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.login-anim-orbit {
+  animation: loginRingOrbit 16s linear infinite;
+  will-change: transform;
+}
+
+.login-anim-sweep {
+  animation: loginSignalSweep 6.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-anim-bg-pan,
+  .login-anim-float,
+  .login-anim-glow,
+  .login-anim-orbit,
+  .login-anim-sweep {
+    animation: none !important;
+  }
+}

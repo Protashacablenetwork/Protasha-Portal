@@ -11,6 +11,7 @@ import { Language, SubAdminPermissionKey, UserSession } from '../types';
 import { sounds } from '../utils/audio';
 import { toBengaliNumber } from '../utils/formatters';
 import { hasSubAdminPermission, isStaffSessionActive } from '../utils/permissions';
+import { getBillManagerLogoUrl } from '../portals/billManager/utils';
 
 interface PrimaryFeatureCardsProps {
   lang: Language;
@@ -46,12 +47,19 @@ export const PrimaryFeatureCards: React.FC<PrimaryFeatureCardsProps> = ({
   const isAyByayLocked = !canViewAll && (isAyByayRestricted || serviceStatuses.ayByay?.isActive === false || String(serviceStatuses.ayByay?.isActive) === 'false');
   const isQuickHisabLocked = !canViewAll && (isQuickHisabRestricted || serviceStatuses.quickHisab?.isActive === false || String(serviceStatuses.quickHisab?.isActive) === 'false');
 
+  const defaultBillLogo = getBillManagerLogoUrl();
+  const rawBillLogo = serviceStatuses.billManager?.logoUrl;
+  const billLogoSrc =
+    !rawBillLogo || String(rawBillLogo).includes('bill-manager.ai.studio')
+      ? defaultBillLogo
+      : rawBillLogo;
+
   return (
     <div className="px-4 pt-1 pb-3 select-none space-y-2.5 sm:space-y-3.5">
       {/* 2 Main Feature Cards side by side in 1 single row (grid-cols-2) */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
         
-        {/* Card 1: বিল ম্যানেজমেন্ট প্রো */}
+        {/* Card 1: বিল ম্যানেজমেন্ট প্রো (Fixed signature orange gradient, theme-independent) */}
         <div
           onClick={() => {
             sounds.playTap();
@@ -59,37 +67,36 @@ export const PrimaryFeatureCards: React.FC<PrimaryFeatureCardsProps> = ({
           }}
           role="button"
           tabIndex={0}
-          style={
-            !isBillLocked
-              ? {
-                  background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))',
-                  boxShadow: '0 10px 24px -8px rgba(var(--brand-ring-rgb), 0.45)',
-                  borderColor: 'rgba(255, 255, 255, 0.22)'
-                }
-              : undefined
-          }
           className={`group relative overflow-hidden rounded-3xl p-3 sm:p-4 text-white shadow-md cursor-pointer border active:scale-[0.98] transition-all flex flex-col justify-between min-h-[105px] sm:min-h-[115px] ${
             isBillLocked
               ? 'bg-slate-500/80 grayscale border-slate-400/30'
-              : 'hover:shadow-lg'
+              : 'bg-gradient-to-br from-[#9A3412] via-[#C2410C] to-[#F97316] shadow-orange-950/35 border-orange-300/40 hover:shadow-lg hover:shadow-orange-900/45'
           }`}
         >
           {/* Subtle decorative background icon */}
-          <div className="absolute right-2 -bottom-1 text-white/12 pointer-events-none group-hover:text-white/20 transition-colors">
+          <div className="absolute right-2 -bottom-1 text-orange-100/15 pointer-events-none group-hover:text-orange-100/25 transition-colors">
             <Zap className="w-14 h-14 sm:w-18 sm:h-18 stroke-[1.2]" />
           </div>
 
-          {/* Top row: Icon only */}
+          {/* Top row: Official Logo matching Ay-Byay card */}
           <div className="flex items-center justify-between relative z-10">
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-black/20 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
-              <Zap className="w-4 h-4 stroke-[2.2]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-white shadow-xs p-0.5 flex items-center justify-center border border-orange-200/70 overflow-hidden shrink-0 group-hover:scale-105 transition-transform">
+              <img
+                src={billLogoSrc}
+                alt="বিল ম্যানেজমেন্ট প্রো লোগো"
+                className="w-full h-full object-contain rounded-lg"
+                onError={(e) => {
+                  e.currentTarget.onerror = null;
+                  e.currentTarget.src = defaultBillLogo;
+                }}
+              />
             </div>
             {isBillRestricted ? (
               <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-black/40 text-white">
                 {isBn ? 'সীমিত' : 'Locked'}
               </span>
             ) : (
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-black/20 backdrop-blur-md flex items-center justify-center text-white group-hover:translate-x-0.5 transition-transform">
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/15 backdrop-blur-md flex items-center justify-center text-orange-50 group-hover:translate-x-0.5 transition-transform">
                 <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
               </div>
             )}
@@ -97,10 +104,10 @@ export const PrimaryFeatureCards: React.FC<PrimaryFeatureCardsProps> = ({
 
           {/* Card Content */}
           <div className="relative z-10 mt-2">
-            <h3 className="text-xs sm:text-sm md:text-base font-black tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)] leading-snug">
+            <h3 className="text-xs sm:text-sm md:text-base font-black tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.38)] leading-snug">
               {isBn ? 'বিল ম্যানেজমেন্ট প্রো' : 'Bill Management Pro'}
             </h3>
-            <p className="text-[10px] sm:text-[11px] text-white/95 font-semibold mt-0.5 truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.25)]">
+            <p className="text-[10px] sm:text-[11px] text-orange-50/95 font-medium mt-0.5 truncate drop-shadow-[0_1px_1px_rgba(0,0,0,0.22)]">
               {isBillRestricted
                 ? isBn ? 'অনুমতি সীমাবদ্ধ' : 'Access restricted'
                 : isBn ? 'স্মার্ট বিলিং ও কালেকশন' : 'Smart Billing System'}

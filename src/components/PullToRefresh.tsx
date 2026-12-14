@@ -323,7 +323,7 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
             <div className="flex items-center gap-1.5">
               <span className={`w-1.5 h-1.5 rounded-full ${isReady ? 'bg-emerald-400 animate-ping' : 'bg-sky-400'}`} />
               <span className="text-[11px] font-black tracking-tight text-white uppercase">
-                {isBn ? 'সিস্টেম সিংক' : 'System Sync'}
+                {isBn ? 'রিফ্রেশ' : 'Refresh'}
               </span>
               <span className="text-[9px] font-mono px-1.5 py-0.2 rounded-md bg-white/10 text-sky-300">
                 {Math.round(pullProgress * 100)}%

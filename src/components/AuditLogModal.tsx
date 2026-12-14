@@ -30,9 +30,10 @@ import {
   SecurityBlocklistConfig,
   SecurityThreatLog
 } from '../types';
-import { formatTransactionDate, toBengaliNumber } from '../utils/formatters';
+import { formatTime12HourFromMs, formatTransactionDate, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
-import { isPresenceLive } from '../utils/presenceAndIpLog';
+import { isPresenceLive, normalizePhoneDigits } from '../utils/presenceAndIpLog';
+import { DeviceSessionRecord, getSessionLastActiveMs, isDeviceSessionLive } from '../utils/deviceSession';
 import { showConfirm } from '../utils/uiFeedback';
 
 interface AuditLogModalProps {
@@ -40,6 +41,7 @@ interface AuditLogModalProps {
   logs: AuditLog[];
   ipLogs?: IpAccessLog[];
   presenceRecords?: AppPresenceRecord[];
+  activeSessions?: Record<string, DeviceSessionRecord>;
   securityThreats?: SecurityThreatLog[];
   securityBlocklist?: SecurityBlocklistConfig;
   isAdmin?: boolean;
@@ -57,7 +59,8 @@ interface AuditLogModalProps {
 function formatDateTimeFromMs(ms: number, lang: Language): string {
   if (!ms || Number.isNaN(ms)) return lang === 'bn' ? 'অজানা' : 'Unknown';
   const d = new Date(ms);
-  const timeStr = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (Number.isNaN(d.getTime())) return lang === 'bn' ? 'অজানা' : 'Unknown';
+  const timeStr = formatTime12HourFromMs(d, 'en');
   const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   return formatTransactionDate(dateStr, timeStr, lang);
 }
@@ -174,6 +177,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
   logs,
   ipLogs = [],
   presenceRecords = [],
+  activeSessions = {},
   securityThreats = [],
   securityBlocklist = { blockedIps: [], blockedDeviceIds: [], updatedAt: '' },
   isAdmin = false,
@@ -210,24 +214,75 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
     liveRegistered,
     liveUnregistered,
     recentOffline,
-    liveDeviceIdSet
+    liveDeviceIdSet,
+    liveUserIdSet,
+    livePhoneSet
   } = useMemo(() => {
-    const live = presenceRecords.filter((rec) => isPresenceLive(rec, nowMs));
+    const liveFromPresence = presenceRecords.filter((rec) => isPresenceLive(rec, nowMs));
+    const deviceIds = new Set<string>();
+    const userIds = new Set<string>();
+    const phones = new Set<string>();
+
+    for (const rec of liveFromPresence) {
+      if (rec.deviceId) deviceIds.add(rec.deviceId);
+      if (rec.userId) userIds.add(String(rec.userId).trim());
+      const norm = normalizePhoneDigits(rec.userPhone);
+      if (norm) phones.add(norm);
+    }
+
+    const synthesizedFromSessions: AppPresenceRecord[] = [];
+    for (const sess of Object.values(activeSessions)) {
+      if (!isDeviceSessionLive(sess, nowMs)) continue;
+      const uid = String(sess.userId || '').trim();
+      const ph = normalizePhoneDigits(sess.phone);
+      const dev = String(sess.deviceId || '').trim();
+      if ((dev && deviceIds.has(dev)) || (uid && userIds.has(uid)) || (ph && phones.has(ph))) {
+        continue;
+      }
+      if (dev) deviceIds.add(dev);
+      if (uid) userIds.add(uid);
+      if (ph) phones.add(ph);
+      const activeMs = getSessionLastActiveMs(sess) || nowMs;
+      synthesizedFromSessions.push({
+        id: `sess_${sess.accountKey}`,
+        deviceId: dev || sess.accountKey,
+        deviceLabel: sess.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device'),
+        ip: '',
+        location: '',
+        isRegistered: true,
+        userType: 'registered',
+        role: sess.role || 'user',
+        userId: uid,
+        userName: sess.name || sess.phone || (isBn ? 'নিবন্ধিত সদস্য' : 'Member'),
+        userPhone: sess.phone || '',
+        currentScreen: isBn ? 'সক্রিয় সেশন' : 'Active Session',
+        isOnline: true,
+        startedAt: Number(sess.loginAt || activeMs),
+        lastActiveAt: activeMs,
+        updatedAt: sess.updatedAt || new Date(activeMs).toISOString()
+      });
+    }
+
+    const live = [...liveFromPresence, ...synthesizedFromSessions].sort(
+      (a, b) => Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0)
+    );
     const reg = live.filter((rec) => rec.isRegistered || rec.userType === 'registered');
     const unreg = live.filter((rec) => !rec.isRegistered && rec.userType !== 'registered');
     const offline = presenceRecords
-      .filter((rec) => !isPresenceLive(rec, nowMs))
+      .filter((rec) => !isPresenceLive(rec, nowMs) && !(rec.deviceId && deviceIds.has(rec.deviceId)))
       .sort((a, b) => Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0))
       .slice(0, 25);
-    const idSet = new Set(live.map((rec) => rec.deviceId));
+
     return {
       liveRecords: live,
       liveRegistered: reg,
       liveUnregistered: unreg,
       recentOffline: offline,
-      liveDeviceIdSet: idSet
+      liveDeviceIdSet: deviceIds,
+      liveUserIdSet: userIds,
+      livePhoneSet: phones
     };
-  }, [presenceRecords, nowMs]);
+  }, [presenceRecords, activeSessions, nowMs, isBn]);
 
   const filteredIpLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -655,7 +710,11 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
             ) : (
               filteredIpLogs.map((entry) => {
                 const badge = getRoleBadgeMeta(entry.role, entry.userType, lang);
-                const isLive = liveDeviceIdSet.has(entry.deviceId);
+                const entryPhone = normalizePhoneDigits(entry.userPhone);
+                const isLive =
+                  liveDeviceIdSet.has(entry.deviceId) ||
+                  Boolean(entry.userId && liveUserIdSet.has(String(entry.userId).trim())) ||
+                  Boolean(entryPhone && livePhoneSet.has(entryPhone));
                 const eventLabel =
                   entry.eventType === 'login'
                     ? isBn
@@ -699,9 +758,22 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                       {isAdmin && onDeleteIpLog && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             sounds.playTap();
-                            onDeleteIpLog(entry.id);
+                            const ok = await showConfirm({
+                              title: isBn ? 'IP অ্যাক্সেস লগ মুছে ফেলবেন?' : 'Delete IP Access Log?',
+                              itemName: entry.ip || 'unknown',
+                              itemDetail: `${entry.userName}${entry.deviceLabel ? ` • ${entry.deviceLabel}` : ''}`,
+                              message: isBn
+                                ? 'এই IP অ্যাক্সেস লগ এন্ট্রিটি স্থায়ীভাবে মুছে ফেলা হবে।'
+                                : 'This IP access log entry will be permanently deleted.',
+                              confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+                              cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                              destructive: true,
+                            });
+                            if (ok) {
+                              await onDeleteIpLog(entry.id);
+                            }
                           }}
                           className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center text-slate-400 shrink-0 cursor-pointer"
                           title={isBn ? 'মুছুন' : 'Delete'}
@@ -1063,9 +1135,22 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                       {isAdmin && onDeleteSecurityThreat && (
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             sounds.playTap();
-                            onDeleteSecurityThreat(threat.id);
+                            const ok = await showConfirm({
+                              title: isBn ? 'নিরাপত্তা লগ মুছে ফেলবেন?' : 'Delete Security Threat Log?',
+                              itemName: isBn ? threat.titleBn : threat.titleEn,
+                              itemDetail: `IP: ${threat.ip || 'unknown'}${threat.deviceLabel ? ` • ${threat.deviceLabel}` : ''}`,
+                              message: isBn
+                                ? 'এই নিরাপত্তা হুমকির লগ এন্ট্রিটি স্থায়ীভাবে মুছে ফেলা হবে।'
+                                : 'This security threat log entry will be permanently deleted.',
+                              confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+                              cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                              destructive: true,
+                            });
+                            if (ok) {
+                              await onDeleteSecurityThreat(threat.id);
+                            }
                           }}
                           className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center text-slate-400 shrink-0 cursor-pointer"
                           title={isBn ? 'মুছুন' : 'Delete'}
@@ -1155,8 +1240,10 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
             ) : (
               filteredAuditLogs.map((log) => {
                 const d = new Date(log.time);
-                const timeStr = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
-                const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                const timeStr = !Number.isNaN(d.getTime()) ? formatTime12HourFromMs(d, 'en') : '';
+                const dateStr = !Number.isNaN(d.getTime())
+                  ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+                  : '';
 
                 return (
                   <div

@@ -28,6 +28,8 @@ import { Language, NotificationItem, UserSession } from '../types';
 import { formatCurrency, translations, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { compressImage } from '../utils/imageCompressor';
+import { BellRing } from 'lucide-react';
+import { getNotificationPermissionState, requestPushPermission } from '../utils/fcmClient';
 import promoWeekend from '../assets/images/protyasha_weekend_add_money_banner_1792226649420.jpg';
 
 interface NotificationsModalProps {
@@ -78,6 +80,8 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const [previewError, setPreviewError] = useState(false);
   const [alsoShowAsPopup, setAlsoShowAsPopup] = useState(false);
   const [formError, setFormError] = useState('');
+  const [pushPerm, setPushPerm] = useState(() => getNotificationPermissionState());
+  const [isEnablingPush, setIsEnablingPush] = useState(false);
 
   const isBn = lang === 'bn';
 
@@ -167,6 +171,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!notifTitle.trim()) {
       setFormError(isBn ? 'শিরোনাম পূরণ করুন' : 'Please enter title');
       return;
@@ -343,6 +348,51 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
 
       {/* Notifications Scroll List */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3 pb-24">
+
+        {/* Device Notification Bar Permission Prompt */}
+        {(pushPerm === 'default' || pushPerm === 'denied') && (
+          <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                  {pushPerm === 'denied'
+                    ? (isBn ? 'ফোনের নোটিফিকেশন বার অনুমতি বন্ধ রয়েছে' : 'Device notifications blocked')
+                    : (isBn ? 'ফোনের নোটিফিকেশন বারে সরাসরি বার্তা পান' : 'Get messages in phone notification bar')}
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                  {pushPerm === 'denied'
+                    ? (isBn ? 'ব্রাউজার সেটিংস থেকে Notification Allow করলে যেকোনো বার্তা সরাসরি নোটিফিকেশন বারে আসবে।' : 'Allow Notifications in browser settings to receive push alerts.')
+                    : (isBn ? 'অ্যাপ বন্ধ থাকলেও নতুন বার্তা বা নোটিশ সরাসরি নোটিফিকেশন বারে পৌঁছাবে।' : 'Receive alerts even when the app is closed.')}
+                </p>
+              </div>
+            </div>
+            {pushPerm === 'default' && (
+              <button
+                type="button"
+                disabled={isEnablingPush}
+                onClick={async () => {
+                  sounds.playTap();
+                  setIsEnablingPush(true);
+                  try {
+                    const res = await requestPushPermission({ userId: user?.id, role: user?.role });
+                    setPushPerm(res.permission);
+                    if (res.permission === 'granted') {
+                      sounds.playSuccess();
+                    }
+                  } finally {
+                    setIsEnablingPush(false);
+                  }
+                }}
+                className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold shadow-xs active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+              >
+                {isEnablingPush ? '...' : (isBn ? 'চালু করুন' : 'Enable')}
+              </button>
+            )}
+          </div>
+        )}
         
         {/* Admin Compose Notification CTA Button */}
         {isAdmin && !isComposing && (

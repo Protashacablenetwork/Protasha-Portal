@@ -7,6 +7,7 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   enableNetwork,
+  setLogLevel,
   doc,
   getDocFromServer,
   setDoc,
@@ -47,26 +48,53 @@ export const db = (() => {
 // Unified reference to the active provisioned Firestore database
 export const staffDb = db;
 
+try {
+  setLogLevel('silent');
+} catch {}
+
 export const auth = getAuth(app);
 
 export const FIRESTORE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${databaseId}/data?openUpgradeDialog=true`;
 
-const QUOTA_KEY = 'firestore_quota_exceeded';
-const QUOTA_RESET_KEY = 'firestore_quota_reset_time';
+const QUOTA_TIMESTAMP_KEY = 'firestore_quota_exceeded_timestamp';
 let sessionQuotaExceeded = false;
 
-// Clear any legacy localStorage quota lockouts on boot
-try {
-  safeStorage.removeItem(QUOTA_KEY);
-  safeStorage.removeItem(QUOTA_RESET_KEY);
-} catch {}
-
 export function isFirestoreQuotaExceeded(): boolean {
-  return sessionQuotaExceeded;
+  if (sessionQuotaExceeded) return true;
+  try {
+    const tsStr = safeStorage.getItem(QUOTA_TIMESTAMP_KEY);
+    if (tsStr) {
+      const ts = Number(tsStr);
+      // Quotas in Firebase free tier reset at 00:00 PST daily.
+      // If quota was hit within the last 10 minutes, pause background writes briefly to prevent retry floods:
+      if (Date.now() - ts < 10 * 60 * 1000) {
+        sessionQuotaExceeded = true;
+        return true;
+      } else {
+        safeStorage.removeItem(QUOTA_TIMESTAMP_KEY);
+      }
+    }
+  } catch {}
+  return false;
 }
 
 export function setFirestoreQuotaExceeded() {
-  sessionQuotaExceeded = true;
+  if (!sessionQuotaExceeded) {
+    sessionQuotaExceeded = true;
+    try {
+      safeStorage.setItem(QUOTA_TIMESTAMP_KEY, String(Date.now()));
+    } catch {}
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('protyasha-firestore-quota-exceeded'));
+    }
+  }
+}
+
+export function clearFirestoreQuotaExceeded() {
+  sessionQuotaExceeded = false;
+  try {
+    safeStorage.removeItem(QUOTA_TIMESTAMP_KEY);
+  } catch {}
 }
 
 export enum OperationType {
@@ -118,24 +146,38 @@ export function stripUndefined<T>(value: T): T {
   return value;
 }
 
+export class CloudQuotaExceededError extends Error {
+  readonly code = 'resource-exhausted';
+  constructor(message = 'Firestore daily write quota limit exceeded') {
+    super(message);
+    this.name = 'CloudQuotaExceededError';
+  }
+}
+
+export function isCloudQuotaError(error: unknown): boolean {
+  if (error instanceof CloudQuotaExceededError) return true;
+  const errMsg = error instanceof Error ? error.message : String(error || '');
+  const errCode = (error as any)?.code;
+  return (
+    errMsg.includes('RESOURCE_EXHAUSTED') ||
+    errMsg.includes('Quota limit exceeded') ||
+    errMsg.includes('quota metric') ||
+    errMsg.includes('Free daily write units') ||
+    errCode === 8 ||
+    errCode === 'resource-exhausted'
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): boolean {
   const errMsg = error instanceof Error ? error.message : String(error);
-  const isQuota =
-    errMsg.includes('RESOURCE_EXHAUSTED') ||
-    errMsg.includes('Quota limit exceeded') ||
-    errMsg.includes('quota metric') ||
-    (error as any)?.code === 8 ||
-    (error as any)?.code === 'resource-exhausted';
+  const isQuota = isCloudQuotaError(error);
 
   if (isQuota) {
-    if (!sessionQuotaExceeded) {
-      setFirestoreQuotaExceeded();
-      console.warn('[Firestore Quota Notice]: Daily free tier read/write quota reached.');
-    }
+    setFirestoreQuotaExceeded();
     return true;
   }
 
@@ -168,52 +210,88 @@ function notifyCloudMutation(path: string | null) {
   } catch {}
 }
 
+export interface SafeWriteOptions {
+  critical?: boolean;
+}
+
 // Safe Firestore write helper that strips undefined and reports structured errors
 export async function safeSetDoc(
   docRef: DocumentReference<any>,
   data: any,
-  options?: SetOptions
+  options?: SetOptions,
+  writeOptions?: SafeWriteOptions
 ): Promise<void> {
   const cleanData = stripUndefined(data);
+  const isCritical = Boolean(writeOptions?.critical);
+  // For non-critical background writes, bypass network request during quota backoff to avoid retry floods.
+  // For critical user writes (attendance, transactions, restore), still attempt cloud write and throw on quota failure.
+  if (!isCritical && isFirestoreQuotaExceeded()) {
+    notifyCloudMutation(docRef?.path || null);
+    return;
+  }
   try {
     if (options) {
       await setDoc(docRef, cleanData, options);
     } else {
       await setDoc(docRef, cleanData);
     }
+    if (isFirestoreQuotaExceeded()) {
+      clearFirestoreQuotaExceeded();
+    }
     notifyCloudMutation(docRef?.path || null);
   } catch (err: any) {
     const wasQuota = handleFirestoreError(err, OperationType.WRITE, docRef?.path || null);
-    if (!wasQuota) {
-      throw err;
+    if (wasQuota) {
+      if (isCritical) {
+        throw new CloudQuotaExceededError();
+      }
+      notifyCloudMutation(docRef?.path || null);
+      return;
     }
+    throw err;
   }
 }
 
 // Safe Firestore delete helper that reports structured errors
-export async function safeDeleteDoc(docRef: DocumentReference<any>): Promise<void> {
+export async function safeDeleteDoc(
+  docRef: DocumentReference<any>,
+  writeOptions?: SafeWriteOptions
+): Promise<void> {
+  const isCritical = Boolean(writeOptions?.critical);
+  if (!isCritical && isFirestoreQuotaExceeded()) {
+    notifyCloudMutation(docRef?.path || null);
+    return;
+  }
   try {
     await deleteDoc(docRef);
+    if (isFirestoreQuotaExceeded()) {
+      clearFirestoreQuotaExceeded();
+    }
     notifyCloudMutation(docRef?.path || null);
   } catch (err: any) {
     const wasQuota = handleFirestoreError(err, OperationType.DELETE, docRef?.path || null);
-    if (!wasQuota) {
-      throw err;
+    if (wasQuota) {
+      if (isCritical) {
+        throw new CloudQuotaExceededError();
+      }
+      notifyCloudMutation(docRef?.path || null);
+      return;
     }
+    throw err;
   }
 }
 
 // Validate connection to the newly provisioned Firestore database on boot
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (isFirestoreQuotaExceeded()) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    clearFirestoreQuotaExceeded();
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('[Firestore Offline Notice]: Client operating with local persistence.');
-    } else {
-      console.warn('[Firestore Connection Notice]:', error instanceof Error ? error.message : error);
-    }
+    handleFirestoreError(error, OperationType.GET, 'test/connection');
     return false;
   }
 }

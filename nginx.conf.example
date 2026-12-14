@@ -19,6 +19,14 @@ server {
         add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
     }
 
+    # Serve Firebase Messaging Service Worker cleanly without caching
+    location = /firebase-messaging-sw.js {
+        add_header Content-Type "application/javascript; charset=utf-8" always;
+        add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+        add_header Service-Worker-Allowed "/" always;
+        try_files $uri =404;
+    }
+
     # Rewrite nested SPA asset requests (e.g. /track/assets/app.js -> /assets/app.js)
     location ~* ^/.+/assets/(.+)$ {
         rewrite ^/.+/assets/(.+)$ /assets/$1 last;

@@ -16,6 +16,7 @@ import {
 import {
   db,
   handleFirestoreError,
+  isFirestoreQuotaExceeded,
   OperationType,
   safeDeleteDoc,
   safeSetDoc
@@ -605,13 +606,19 @@ export async function clearAllSecurityThreats(
   try {
     safeStorage.removeItem(LOCAL_THREATS_KEY);
   } catch {}
+  if (isFirestoreQuotaExceeded()) {
+    fetch('/api/security/clear', { method: 'POST' }).catch(() => {});
+    return;
+  }
   const list = (currentList || []).filter((t) => t?.id && t.source !== 'server');
   for (let i = 0; i < list.length; i += 400) {
     const batch = writeBatch(db);
     list.slice(i, i + 400).forEach((item) => {
       batch.delete(doc(db, 'security_threats', item.id));
     });
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch {}
   }
   fetch('/api/security/clear', { method: 'POST' }).catch(() => {});
 }

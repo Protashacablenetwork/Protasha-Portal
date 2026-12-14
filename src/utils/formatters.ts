@@ -44,12 +44,68 @@ export function formatSignedCurrency(amount: number, lang: Language): string {
   return num < 0 ? `-৳ ${formatted}` : `৳ ${formatted}`;
 }
 
+export function formatTime12Hour(timeStr: string, lang: Language): string {
+  const raw = String(timeStr || '').trim();
+  if (!raw) return '';
+
+  // Normalize Bengali digits to ASCII before parsing
+  const ascii = toEnglishNumber(raw).replace(/\s+/g, ' ').trim();
+
+  // Already has AM / PM (case-insensitive)
+  const ampmMatch = ascii.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let h = parseInt(ampmMatch[1], 10);
+    const m = parseInt(ampmMatch[2], 10);
+    const period = ampmMatch[3].toUpperCase();
+    if (Number.isFinite(h) && Number.isFinite(m)) {
+      if (h === 0) h = 12;
+      else if (h > 12) h = h % 12 || 12;
+      const formatted = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+      return lang === 'bn' ? toBengaliNumber(formatted) : formatted;
+    }
+  }
+
+  // Handle 24-hour HH:mm or HH:mm:ss format
+  const h24Match = ascii.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24Match) {
+    const h24 = parseInt(h24Match[1], 10);
+    const m = parseInt(h24Match[2], 10);
+    if (Number.isFinite(h24) && Number.isFinite(m) && h24 >= 0 && h24 <= 24 && m >= 0 && m <= 59) {
+      const normalizedH24 = h24 === 24 ? 0 : h24;
+      const period = normalizedH24 >= 12 ? 'PM' : 'AM';
+      const h12 = normalizedH24 % 12 || 12;
+      const formatted = `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+      return lang === 'bn' ? toBengaliNumber(formatted) : formatted;
+    }
+  }
+
+  return lang === 'bn' ? toBengaliNumber(raw) : raw;
+}
+
+export function formatTime12HourFromMs(input: number | Date | string, lang: Language): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  let hours = d.getHours();
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  const period = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  const formatted = `${String(hours).padStart(2, '0')}:${minutes} ${period}`;
+  return lang === 'bn' ? toBengaliNumber(formatted) : formatted;
+}
+
+export function formatDateTime12Hour(input: number | Date | string, lang: Language): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  const dateStr = getLocalDateString(d);
+  const timeStr = formatTime12HourFromMs(d, 'en');
+  return formatTransactionDate(dateStr, timeStr, lang);
+}
+
 export function formatTransactionDate(dateStr: string, timeStr: string, lang: Language): string {
   if (!dateStr) return '';
   const parts = dateStr.split('-');
   if (parts.length < 3) return dateStr;
   
-  const year = parts[0];
   const monthIdx = parseInt(parts[1], 10) - 1;
   const day = parts[2];
 
@@ -62,16 +118,17 @@ export function formatTransactionDate(dateStr: string, timeStr: string, lang: La
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
 
+  const formattedTime = formatTime12Hour(timeStr || '', lang);
+
   if (lang === 'bn') {
     const d = toBengaliNumber(parseInt(day, 10));
     const m = monthsBn[monthIdx] || '';
-    const t = toBengaliNumber(timeStr || '');
-    return `${m} ${d}${t ? `, ${t}` : ''}`;
+    return `${m} ${d}${formattedTime ? `, ${formattedTime}` : ''}`;
   }
 
   const d = parseInt(day, 10);
   const m = monthsEn[monthIdx] || '';
-  return `${m} ${d}${timeStr ? `, ${timeStr}` : ''}`;
+  return `${m} ${d}${formattedTime ? `, ${formattedTime}` : ''}`;
 }
 
 export function getGreeting(lang: Language): string {
@@ -236,3 +293,12 @@ export const translations = {
     notifications: 'Notifications'
   }
 };
+
+
+export function formatPercentage(num: number, lang: Language, decimals: number = 2): string {
+  const str = num.toFixed(decimals);
+  if (lang === 'bn') {
+    return toBengaliNumber(str);
+  }
+  return str;
+}

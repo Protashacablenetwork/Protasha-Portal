@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  X, 
+  ArrowLeft, 
   Users, 
   Search, 
   Edit2, 
@@ -20,7 +20,12 @@ import {
   MonitorSmartphone,
   LogOut as LogOutIcon,
   Wifi,
-  Activity
+  Activity,
+  KeyRound,
+  Copy,
+  Unlock,
+  Clock,
+  Ban
 } from 'lucide-react';
 import { db, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../utils/firebase';
 import { collection, getDocs, onSnapshot, doc, query, where } from 'firebase/firestore';
@@ -34,8 +39,18 @@ import {
   SubAdminPermissionKey,
   SubAdminPermissions,
   SUB_ADMIN_PERMISSION_ITEMS,
-  DEFAULT_SUB_ADMIN_PERMISSIONS
+  DEFAULT_SUB_ADMIN_PERMISSIONS,
+  PinResetRequest,
+  OtpDeviceBlock
 } from '../types';
+import {
+  subscribePinResetRequests,
+  subscribeOtpDeviceBlocks,
+  adminCancelPinResetRequest,
+  adminDeletePinResetRequest,
+  adminUnblockOtpDevice,
+  formatRemainingDuration
+} from '../utils/pinResetOtp';
 import { sounds } from '../utils/audio';
 import { safeStorage } from '../utils/safeStorage';
 import { compressImage } from '../utils/imageCompressor';
@@ -45,14 +60,19 @@ import { archiveToRecycleBin } from '../utils/recycleBin';
 import {
   subscribeActiveDeviceSessions,
   getSessionAccountKey,
+  getSessionLastActiveMs,
   adminForceReleaseSession,
+  isDeviceSessionLive,
+  matchActiveSessionForUser,
   DeviceSessionRecord
 } from '../utils/deviceSession';
 import {
   isPresenceLive,
-  matchPresenceForUser
+  matchPresenceForUser,
+  normalizePhoneDigits
 } from '../utils/presenceAndIpLog';
-import { formatTransactionDate, toBengaliNumber } from '../utils/formatters';
+import { formatTime12HourFromMs, formatTransactionDate, toBengaliNumber } from '../utils/formatters';
+import { initialAppUsers } from '../data/initialData';
 import {
   deduplicateStaffAccounts,
   readCachedStaffAccounts,
@@ -74,6 +94,7 @@ interface UserManagementModalProps {
   staffAccounts?: StaffAccount[];
   staffLinks?: Record<string, string>;
   presenceRecords?: AppPresenceRecord[];
+  activeSessions?: Record<string, DeviceSessionRecord>;
   onClose: () => void;
   onUserUpdated?: (user: AppUser) => void;
   onSubViewChange?: (isSubView: boolean) => void;
@@ -86,6 +107,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   staffAccounts: propStaffAccounts,
   staffLinks: propStaffLinks,
   presenceRecords = [],
+  activeSessions: propActiveSessions,
   onClose,
   onUserUpdated,
   onSubViewChange
@@ -108,7 +130,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [activeSessions, setActiveSessions] = useState<Record<string, DeviceSessionRecord>>({});
+  const [activeSessions, setActiveSessions] = useState<Record<string, DeviceSessionRecord>>(
+    () => propActiveSessions || {}
+  );
   const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -127,12 +151,23 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   // New User State
   const [isAddingNew, setIsAddingNew] = useState(false);
 
+  // OTP Requests & Device Blocks Tab State
+  const [activeMgmtTab, setActiveMgmtTab] = useState<'users' | 'otp'>('users');
+  const [otpRequests, setOtpRequests] = useState<PinResetRequest[]>([]);
+  const [otpBlocks, setOtpBlocks] = useState<OtpDeviceBlock[]>([]);
+  const [copiedOtpId, setCopiedOtpId] = useState<string | null>(null);
+  const [unblockingDeviceId, setUnblockingDeviceId] = useState<string | null>(null);
+
   useSubViewBack(
     isOpen,
-    editingUser || isAddingNew ? 1 : 0,
+    editingUser || isAddingNew ? 1 : activeMgmtTab === 'otp' ? 1 : 0,
     () => {
-      setEditingUser(null);
-      setIsAddingNew(false);
+      if (editingUser || isAddingNew) {
+        setEditingUser(null);
+        setIsAddingNew(false);
+      } else if (activeMgmtTab === 'otp') {
+        setActiveMgmtTab('users');
+      }
     },
     onSubViewChange,
     'userMgmt'
@@ -221,41 +256,209 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       });
     } catch {}
 
+    let unsubOtpRequests: (() => void) | null = null;
+    try {
+      unsubOtpRequests = subscribePinResetRequests((items) => {
+        setOtpRequests(items);
+      });
+    } catch {}
+
+    let unsubOtpBlocks: (() => void) | null = null;
+    try {
+      unsubOtpBlocks = subscribeOtpDeviceBlocks((items) => {
+        setOtpBlocks(items);
+      });
+    } catch {}
+
     const ticker = window.setInterval(() => setNowMs(Date.now()), 10_000);
 
     return () => {
       window.clearInterval(ticker);
       if (unsub) unsub();
       if (unsubSessions) unsubSessions();
+      if (unsubOtpRequests) unsubOtpRequests();
+      if (unsubOtpBlocks) unsubOtpBlocks();
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    if (propActiveSessions && Object.keys(propActiveSessions).length > 0) {
+      setActiveSessions((prev) => ({ ...prev, ...propActiveSessions }));
+    }
+  }, [propActiveSessions]);
+
+  const directoryUsers = React.useMemo(() => {
+    const merged: AppUser[] = [...users];
+    const seenIds = new Set(merged.map((u) => String(u.id || '').trim()).filter(Boolean));
+    const seenPhones = new Set(merged.map((u) => normalizePhoneDigits(u.phone)).filter(Boolean));
+    const links = propStaffLinks || readCachedStaffLinks();
+    const linkedStaffIds = new Set(
+      merged
+        .map((u) => links[u.id])
+        .filter(Boolean)
+    );
+
+    // Ensure default admin account is represented if missing from users collection
+    for (const defUser of initialAppUsers) {
+      if (defUser.role !== 'admin') continue;
+      const ph = normalizePhoneDigits(defUser.phone);
+      if (!seenIds.has(defUser.id) && (!ph || !seenPhones.has(ph))) {
+        merged.unshift(defUser);
+        seenIds.add(defUser.id);
+        if (ph) seenPhones.add(ph);
+      }
+    }
+
+    // Include active staff accounts from Staff directory so all staff show live online/offline status
+    for (const staff of effectiveStaffList) {
+      if (!staff || staff.isActive === false) continue;
+      const ph = normalizePhoneDigits(staff.phone);
+      if (seenIds.has(staff.id) || linkedStaffIds.has(staff.id) || (ph && seenPhones.has(ph))) {
+        continue;
+      }
+      const syntheticStaff: AppUser = {
+        id: staff.id,
+        name: staff.name || (isBn ? 'স্টাফ সদস্য' : 'Staff Member'),
+        phone: staff.phone || '',
+        pin: String((staff as unknown as { pin?: string }).pin || '1234'),
+        avatarUrl: staff.avatarUrl,
+        role: 'staff',
+        status: 'active',
+        createdAt: staff.createdAt
+      };
+      merged.push(syntheticStaff);
+      seenIds.add(syntheticStaff.id);
+      if (ph) seenPhones.add(ph);
+    }
+
+    return merged;
+  }, [users, effectiveStaffList, propStaffLinks, isBn]);
+
   if (!isOpen) return null;
 
-  const liveAll = presenceRecords.filter((r) => isPresenceLive(r, nowMs));
-  const liveRegisteredCount = liveAll.filter((r) => r.isRegistered || r.userType === 'registered').length;
-  const liveUnregisteredCount = liveAll.filter((r) => !r.isRegistered && r.userType !== 'registered').length;
-
-  const isUserCurrentlyOnline = (u: AppUser): boolean => {
-    const matched = matchPresenceForUser(u, presenceRecords, nowMs);
-    if (matched && isPresenceLive(matched, nowMs)) return true;
-    const sk = getSessionAccountKey({ id: u.id, phone: u.phone, role: u.role });
-    const sess = activeSessions[sk];
-    return Boolean(sess && nowMs - Number(sess.lastActiveAt || 0) <= 95_000);
+  const isCurrentLoggedInUser = (u: AppUser): boolean => {
+    if (!currentUser || currentUser.role === 'visitor') return false;
+    if (currentUser.id && u.id && currentUser.id === u.id) return true;
+    const cuDigits = normalizePhoneDigits(currentUser.phone);
+    const uDigits = normalizePhoneDigits(u.phone);
+    return Boolean(cuDigits && uDigits && cuDigits === uDigits);
   };
 
-  // Filtered users
-  const filteredUsers = users.filter(u => {
-    const matchesSearch = u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      u.phone.includes(searchQuery);
-    const matchesRole =
-      roleFilter === 'all'
-        ? true
-        : roleFilter === 'online'
-        ? isUserCurrentlyOnline(u)
-        : u.role === roleFilter;
-    return matchesSearch && matchesRole;
-  });
+  const isUserCurrentlyOnline = (u: AppUser): boolean => {
+    if (isCurrentLoggedInUser(u)) return true;
+    const matched = matchPresenceForUser(u, presenceRecords, nowMs);
+    if (matched && isPresenceLive(matched, nowMs)) return true;
+    const sess = matchActiveSessionForUser({ id: u.id, phone: u.phone, role: u.role }, activeSessions);
+    return isDeviceSessionLive(sess, nowMs);
+  };
+
+  const getUserLastActivityMs = (u: AppUser): number => {
+    if (isCurrentLoggedInUser(u)) return nowMs;
+    const matched = matchPresenceForUser(u, presenceRecords, nowMs);
+    const sess = matchActiveSessionForUser({ id: u.id, phone: u.phone, role: u.role }, activeSessions);
+    return Math.max(Number(matched?.lastActiveAt || 0), getSessionLastActiveMs(sess));
+  };
+
+  const liveAll = presenceRecords.filter((r) => isPresenceLive(r, nowMs));
+  const liveUnregisteredCount = liveAll.filter((r) => !r.isRegistered && r.userType !== 'registered').length;
+  const seenLiveUserIds = new Set<string>();
+  const seenLivePhones = new Set<string>();
+  const seenLiveDevices = new Set<string>();
+  let liveRegisteredCount = 0;
+
+  interface LiveDeviceChip {
+    key: string;
+    name: string;
+    role: string;
+    isRegistered: boolean;
+    deviceLabel: string;
+    currentScreen: string;
+    lastActiveAt: number;
+  }
+  const liveDeviceChips: LiveDeviceChip[] = [];
+
+  for (const r of liveAll) {
+    if (r.deviceId) seenLiveDevices.add(r.deviceId);
+    const isReg = Boolean(r.isRegistered || r.userType === 'registered');
+    if (isReg) {
+      liveRegisteredCount += 1;
+      if (r.userId) seenLiveUserIds.add(String(r.userId).trim());
+      const ph = normalizePhoneDigits(r.userPhone);
+      if (ph) seenLivePhones.add(ph);
+    }
+    liveDeviceChips.push({
+      key: `pres_${r.deviceId || r.id}`,
+      name: r.userName || r.userPhone || (isBn ? 'ব্যবহারকারী' : 'User'),
+      role: r.role || (isReg ? 'user' : 'visitor'),
+      isRegistered: isReg,
+      deviceLabel: r.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device'),
+      currentScreen: r.currentScreen || '',
+      lastActiveAt: Number(r.lastActiveAt || nowMs)
+    });
+  }
+  for (const sess of Object.values(activeSessions)) {
+    if (!isDeviceSessionLive(sess, nowMs)) continue;
+    const uid = String(sess.userId || '').trim();
+    const ph = normalizePhoneDigits(sess.phone);
+    const dev = String(sess.deviceId || '').trim();
+    if ((uid && seenLiveUserIds.has(uid)) || (ph && seenLivePhones.has(ph)) || (dev && seenLiveDevices.has(dev))) {
+      continue;
+    }
+    liveRegisteredCount += 1;
+    if (uid) seenLiveUserIds.add(uid);
+    if (ph) seenLivePhones.add(ph);
+    if (dev) seenLiveDevices.add(dev);
+    liveDeviceChips.push({
+      key: `sess_${sess.accountKey}`,
+      name: sess.name || sess.phone || (isBn ? 'সদস্য' : 'Member'),
+      role: sess.role || 'user',
+      isRegistered: true,
+      deviceLabel: sess.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device'),
+      currentScreen: '',
+      lastActiveAt: getSessionLastActiveMs(sess) || nowMs
+    });
+  }
+  if (currentUser && currentUser.role !== 'visitor') {
+    const cuId = String(currentUser.id || '').trim();
+    const cuPh = normalizePhoneDigits(currentUser.phone);
+    if ((!cuId || !seenLiveUserIds.has(cuId)) && (!cuPh || !seenLivePhones.has(cuPh))) {
+      liveRegisteredCount += 1;
+      liveDeviceChips.unshift({
+        key: `self_${cuId || cuPh || 'admin'}`,
+        name: currentUser.name || currentUser.phone || (isBn ? 'আপনি' : 'You'),
+        role: currentUser.role,
+        isRegistered: true,
+        deviceLabel: isBn ? 'এই ডিভাইস' : 'This Device',
+        currentScreen: '',
+        lastActiveAt: nowMs
+      });
+    }
+  }
+  const liveTotalCount = liveRegisteredCount + liveUnregisteredCount;
+
+  // Filtered and live-sorted users
+  const filteredUsers = directoryUsers
+    .filter((u) => {
+      const matchesSearch =
+        u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        u.phone.includes(searchQuery);
+      const matchesRole =
+        roleFilter === 'all'
+          ? true
+          : roleFilter === 'online'
+          ? isUserCurrentlyOnline(u)
+          : u.role === roleFilter;
+      return matchesSearch && matchesRole;
+    })
+    .sort((a, b) => {
+      const aOnline = isUserCurrentlyOnline(a) ? 1 : 0;
+      const bOnline = isUserCurrentlyOnline(b) ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      const aTs = getUserLastActivityMs(a);
+      const bTs = getUserLastActivityMs(b);
+      if (aTs !== bTs) return bTs - aTs;
+      return 0;
+    });
 
   // Open Edit Form
   const handleStartEdit = async (user: AppUser) => {
@@ -430,7 +633,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       setSuccessMsg(isBn ? 'ব্যবহারকারীর তথ্য সফলভাবে সংরক্ষিত হয়েছে!' : 'User updated successfully!');
       
       // Update local users array immediately
-      setUsers(prev => prev.map(u => u.id === editingUser.id ? updatedUser : u));
+      setUsers(prev =>
+        prev.some(u => u.id === editingUser.id)
+          ? prev.map(u => u.id === editingUser.id ? updatedUser : u)
+          : [updatedUser, ...prev]
+      );
 
       // Sync local storage if active session matches
       const saved = safeStorage.getItem('protyasha_user');
@@ -590,7 +797,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     });
     if (!confirmDelete) return;
 
-    const targetUser = users.find(u => u.id === id);
+    const targetUser = directoryUsers.find(u => u.id === id);
     sounds.playTap();
     try {
       if (targetUser) {
@@ -685,66 +892,149 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 lg:p-6 select-none animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 w-full max-w-4xl rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh] overflow-hidden">
-        
-        {/* Top Header */}
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-900/80">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200/60 flex items-center justify-center text-[#E52E2E]">
+    <div className="fixed inset-0 z-[75] bg-slate-50 dark:bg-slate-950 flex flex-col overflow-hidden select-none animate-in fade-in duration-150">
+      {/* Top Sticky Page Header */}
+      <header className="sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 shrink-0">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                sounds.playTap();
+                if (editingUser || isAddingNew) {
+                  setEditingUser(null);
+                  setIsAddingNew(false);
+                } else {
+                  onClose();
+                }
+              }}
+              aria-label={isBn ? 'ফিরে যান' : 'Go back'}
+              className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-2xs shrink-0"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200/60 dark:border-rose-900/50 hidden sm:flex items-center justify-center text-[#E52E2E] shrink-0">
               <Users className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">
-                {isBn ? 'ব্যবহারকারী ও একাউন্ট নিয়ন্ত্রণ' : 'User Account Control'}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isBn ? `মোট নিবন্ধিত ব্যবহারকারী: ${users.length} জন` : `Total Registered: ${users.length} users`}
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight truncate">
+                {editingUser
+                  ? isBn ? 'ব্যবহারকারীর তথ্য সম্পাদনা' : 'Edit User Profile'
+                  : isAddingNew
+                  ? isBn ? 'নতুন ব্যবহারকারী যোগ করুন' : 'Add New User'
+                  : isBn ? 'ব্যবহারকারী ও একাউন্ট নিয়ন্ত্রণ' : 'User Account Control'}
+              </h1>
+              <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
+                {isBn ? `মোট নিবন্ধিত ব্যবহারকারী: ${toBengaliNumber(users.length)} জন` : `Total Registered: ${users.length} users`}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {!editingUser && !isAddingNew && (
+          <div className="flex items-center gap-2 shrink-0">
+            {!editingUser && !isAddingNew ? (
               <button
+                type="button"
                 onClick={handleStartAdd}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs active:scale-95 transition-all"
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xs active:scale-95 transition-all cursor-pointer"
               >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{isBn ? 'নতুন যোগ' : '+ Add'}</span>
+                <UserPlus className="w-4 h-4" />
+                <span>{isBn ? 'নতুন যোগ' : '+ Add User'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  setEditingUser(null);
+                  setIsAddingNew(false);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {isBn ? 'তালিকায় ফিরুন' : 'Back to List'}
               </button>
             )}
-            <button
-              onClick={() => {
-                sounds.playTap();
-                onClose();
-              }}
-              className="w-8 h-8 rounded-full bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300 flex items-center justify-center text-slate-700 dark:text-slate-300 active:scale-95 transition-all"
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
-        {/* Feedback Alert */}
-        {errorMsg && (
-          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 border-b border-rose-100">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-        {successMsg && (
-          <div className="px-5 py-2 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 border-b border-emerald-100">
-            <Check className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
-          </div>
-        )}
+        {/* Top Navigation Tabs: Users vs OTP Requests */}
+        {!editingUser && !isAddingNew && (
+          <div className="w-full px-4 sm:px-6 lg:px-10 pb-3">
+            <div className="max-w-md grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  setActiveMgmtTab('users');
+                }}
+                className={`h-9 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  activeMgmtTab === 'users'
+                    ? 'bg-[#E52E2E] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>{isBn ? 'ব্যবহারকারী তালিকা' : 'User Directory'}</span>
+              </button>
 
-        {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-4">
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  setActiveMgmtTab('otp');
+                }}
+                className={`h-9 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  activeMgmtTab === 'otp'
+                    ? 'bg-[#E52E2E] text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>{isBn ? 'OTP রিকোয়েস্ট' : 'OTP Requests'}</span>
+                {(() => {
+                  const pendingCount = otpRequests.filter(
+                    (r) => (r.status === 'pending' || r.status === 'verified') && (r.expiresAt <= 0 || r.expiresAt > nowMs)
+                  ).length;
+                  const activeBlocksCount = otpBlocks.filter((b) => b.isBlocked && b.blockedUntil > nowMs).length;
+                  const badgeTotal = pendingCount + activeBlocksCount;
+                  if (badgeTotal <= 0) return null;
+                  return (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                        activeMgmtTab === 'otp'
+                          ? 'bg-white text-[#E52E2E]'
+                          : 'bg-amber-500 text-white animate-pulse'
+                      }`}
+                    >
+                      {isBn ? toBengaliNumber(badgeTotal) : badgeTotal}
+                    </span>
+                  );
+                })()}
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Feedback Alert */}
+      {errorMsg && (
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-2.5 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 border-b border-rose-100 dark:border-rose-900/50 shrink-0">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+      {successMsg && (
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 border-b border-emerald-100 dark:border-emerald-900/50 shrink-0">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      {/* Full-Screen Page Body */}
+      <main className="flex-1 overflow-y-auto">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16">
           {editingUser || isAddingNew ? (
             /* ================= EDIT / ADD FORM ================= */
-            <form onSubmit={editingUser ? handleSaveEdit : handleSaveNew} className="space-y-3.5">
+            <form onSubmit={editingUser ? handleSaveEdit : handleSaveNew} className="max-w-3xl mx-auto bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                   {editingUser ? (isBn ? 'ব্যবহারকারীর তথ্য পরিবর্তন করুন' : 'Edit User Profile') : (isBn ? 'নতুন ব্যবহারকারী যোগ করুন' : 'Add New User')}
@@ -1056,6 +1346,264 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </button>
               </div>
             </form>
+          ) : activeMgmtTab === 'otp' ? (
+            /* ================= OTP REQUESTS & BLOCKED DEVICES PANEL ================= */
+            <div className="space-y-4">
+              {/* Header Info Strip */}
+              <div className="p-3 rounded-2xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <KeyRound className="w-4 h-4 text-[#E52E2E] shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    {isBn
+                      ? 'ইউজার পিন/পাসওয়ার্ড রিসেট OTP ব্যবস্থাপনা'
+                      : 'User PIN Reset OTP Requests'}
+                  </p>
+                  <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                    {isBn
+                      ? 'লগইন পেইজ থেকে ইউজার রিসেট চাইলে এখানে রেনডম OTP দেখা যাবে। কল রিসিভ করে ইউজারকে OTP দিলে সে নিজেই নতুন পিন সেট করতে পারবে।'
+                      : 'Random OTPs requested from the Login PIN Reset screen appear here in real time.'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Active 8-Hour Blocked Devices Section */}
+              {(() => {
+                const activeBlocks = otpBlocks.filter((b) => b.isBlocked && b.blockedUntil > nowMs);
+                if (activeBlocks.length === 0) return null;
+                return (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-extrabold text-rose-700 dark:text-rose-400 flex items-center gap-1.5">
+                      <Ban className="w-4 h-4" />
+                      <span>
+                        {isBn
+                          ? `৮ ঘণ্টার জন্য ব্লককৃত ডিভাইস (${toBengaliNumber(activeBlocks.length)}টি)`
+                          : `8-Hour Blocked Devices (${activeBlocks.length})`}
+                      </span>
+                    </h4>
+                    {activeBlocks.map((blk) => (
+                      <div
+                        key={blk.id}
+                        className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {blk.userName || blk.phone || blk.deviceLabel}
+                          </p>
+                          <p className="text-[11px] text-rose-700 dark:text-rose-300 font-semibold mt-0.5">
+                            {blk.deviceLabel} {blk.ip && blk.ip !== 'unknown' ? `• IP: ${blk.ip}` : ''}
+                          </p>
+                          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-rose-500" />
+                            <span>
+                              {isBn
+                                ? `বাকি সময়: ${formatRemainingDuration(blk.blockedUntil - nowMs, true)}`
+                                : `Remaining: ${formatRemainingDuration(blk.blockedUntil - nowMs, false)}`}
+                            </span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={unblockingDeviceId === blk.id}
+                          onClick={async () => {
+                            sounds.playTap();
+                            setUnblockingDeviceId(blk.id);
+                            try {
+                              await adminUnblockOtpDevice(blk);
+                              sounds.playSuccess();
+                              setSuccessMsg(
+                                isBn ? 'ডিভাইসের ৮ ঘণ্টার OTP ব্লক খোলা হয়েছে!' : 'Device OTP block cleared!'
+                              );
+                              setTimeout(() => setSuccessMsg(''), 3000);
+                            } catch {
+                              setErrorMsg(isBn ? 'ব্লক খোলা যায়নি' : 'Failed to unblock device');
+                            } finally {
+                              setUnblockingDeviceId(null);
+                            }
+                          }}
+                          className="shrink-0 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          <Unlock className="w-3.5 h-3.5" />
+                          <span>
+                            {unblockingDeviceId === blk.id
+                              ? isBn
+                                ? 'খুলছে...'
+                                : 'Unblocking...'
+                              : isBn
+                              ? 'ব্লক খুলুন'
+                              : 'Unblock'}
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* OTP Requests List */}
+              {otpRequests.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 mx-auto flex items-center justify-center">
+                    <KeyRound className="w-6 h-6" />
+                  </div>
+                  <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                    {isBn ? 'এখনো কোনো OTP রিকোয়েস্ট আসেনি' : 'No OTP reset requests yet'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {otpRequests.map((req) => {
+                    const isExpired = req.status === 'pending' && req.expiresAt > 0 && req.expiresAt < nowMs;
+                    const effectiveStatus = isExpired ? 'expired' : req.status;
+                    const statusMeta =
+                      effectiveStatus === 'pending'
+                        ? {
+                            label: isBn ? 'অপেক্ষমাণ' : 'Pending',
+                            cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                          }
+                        : effectiveStatus === 'verified'
+                        ? {
+                            label: isBn ? 'OTP যাচাইকৃত' : 'Verified',
+                            cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                          }
+                        : effectiveStatus === 'completed'
+                        ? {
+                            label: isBn ? 'রিসেট সম্পন্ন' : 'Completed',
+                            cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          }
+                        : effectiveStatus === 'cancelled'
+                        ? {
+                            label: isBn ? 'বাতিল' : 'Cancelled',
+                            cls: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                          }
+                        : {
+                            label: isBn ? 'মেয়াদোত্তীর্ণ' : 'Expired',
+                            cls: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                          };
+
+                    const reqDate = req.updatedAt ? new Date(req.updatedAt) : null;
+                    const formattedTime =
+                      reqDate && !Number.isNaN(reqDate.getTime())
+                        ? formatTransactionDate(
+                            `${reqDate.getFullYear()}-${String(reqDate.getMonth() + 1).padStart(2, '0')}-${String(reqDate.getDate()).padStart(2, '0')}`,
+                            formatTime12HourFromMs(reqDate, 'en'),
+                            lang
+                          )
+                        : '';
+
+                    return (
+                      <div
+                        key={req.id}
+                        className={`p-3.5 rounded-2xl border shadow-2xs transition-all space-y-2.5 ${
+                          effectiveStatus === 'pending'
+                            ? 'bg-amber-50/40 dark:bg-amber-950/10 border-amber-300 dark:border-amber-800'
+                            : 'bg-white dark:bg-slate-850 border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                                {req.userName}
+                              </h4>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${statusMeta.cls}`}>
+                                {statusMeta.label}
+                              </span>
+                            </div>
+                            <p className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 mt-0.5">
+                              {req.phone} • {req.role}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {(effectiveStatus === 'pending' || effectiveStatus === 'verified') && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  sounds.playTap();
+                                  await adminCancelPinResetRequest(req).catch(() => {});
+                                }}
+                                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-100 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                              >
+                                {isBn ? 'বাতিল' : 'Cancel'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await showConfirm({
+                                  message: isBn
+                                    ? `"${req.userName}"-এর এই OTP রিকোয়েস্টটি মুছে ফেলতে চান?`
+                                    : `Delete OTP request for "${req.userName}"?`,
+                                  confirmLabel: isBn ? 'মুছুন' : 'Delete',
+                                  cancelLabel: isBn ? 'না' : 'No',
+                                  danger: true
+                                });
+                                if (!ok) return;
+                                sounds.playTap();
+                                await adminDeletePinResetRequest(req.id).catch(() => {});
+                              }}
+                              className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-rose-100 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                              title={isBn ? 'ডিলিট' : 'Delete'}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Big Readable OTP Code Box */}
+                        <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-900 dark:bg-slate-950 text-white">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              {isBn ? 'রেনডম OTP কোড' : 'Random OTP Code'}
+                            </span>
+                            <span className="text-2xl font-black tracking-[0.28em] text-amber-300 font-mono">
+                              {req.otpCode}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              sounds.playTap();
+                              try {
+                                await navigator.clipboard.writeText(req.otpCode);
+                                setCopiedOtpId(req.id);
+                                setTimeout(() => setCopiedOtpId(null), 2000);
+                              } catch {}
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                          >
+                            {copiedOtpId === req.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>{isBn ? 'কপি হয়েছে' : 'Copied'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>{isBn ? 'কপি করুন' : 'Copy'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400 flex-wrap gap-1.5">
+                          <span>
+                            {req.deviceLabel}
+                            {req.ip && req.ip !== 'unknown' ? ` • IP: ${req.ip}` : ''}
+                          </span>
+                          <span>
+                            {isBn
+                              ? `চেষ্টা: ${toBengaliNumber(req.attemptCount)} বার`
+                              : `Tries: ${req.attemptCount}`}
+                            {formattedTime ? ` • ${formattedTime}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ) : (
             /* ================= USERS LIST ================= */
             <div className="space-y-3">
@@ -1069,7 +1617,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     <Activity className="w-3.5 h-3.5 opacity-90" />
                   </div>
                   <p className="text-base font-black mt-0.5 tabular-nums">
-                    {isBn ? `${toBengaliNumber(liveAll.length)} জন` : liveAll.length}
+                    {isBn ? `${toBengaliNumber(liveTotalCount)} জন` : liveTotalCount}
                   </p>
                 </div>
 
@@ -1098,80 +1646,118 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </div>
               </div>
 
-              {/* Search Bar */}
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isBn ? 'নাম বা মোবাইল নাম্বার দিয়ে খুঁজুন...' : 'Search by name or mobile...'}
-                  className="w-full h-10 pl-9 pr-3 text-xs bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white rounded-xl border-none focus:outline-none focus:ring-2 focus:ring-[#E52E2E]"
-                />
-              </div>
+              {/* Real-Time Active Devices Live Strip */}
+              {liveDeviceChips.length > 0 && (
+                <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-900/50 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-800 dark:text-emerald-300">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>{isBn ? 'এখন অনলাইনে আছেন (লাইভ)' : 'Currently Online (Live)'}</span>
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-700/80 dark:text-emerald-300/80">
+                      {isBn ? `${toBengaliNumber(liveDeviceChips.length)}টি ডিভাইস` : `${liveDeviceChips.length} active`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {liveDeviceChips.slice(0, 12).map((chip) => (
+                      <span
+                        key={chip.key}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-bold text-slate-800 dark:text-slate-100 shadow-2xs"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                        <span className="truncate max-w-[110px]">{chip.name}</span>
+                        <span className="text-[9px] text-slate-400">•</span>
+                        <span className="text-[9px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                          {formatTime12HourFromMs(chip.lastActiveAt, lang)}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-              {/* Role & Online Filter Tabs */}
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-                {[
-                  { id: 'all', bn: 'সব', en: 'All' },
-                  { id: 'online', bn: `অনলাইন (${toBengaliNumber(users.filter(isUserCurrentlyOnline).length)})`, en: `Online (${users.filter(isUserCurrentlyOnline).length})` },
-                  { id: 'sub-admin', bn: 'সাব-অ্যাডমিন', en: 'Sub-Admin' },
-                  { id: 'staff', bn: 'স্টাফ', en: 'Staff' },
-                  { id: 'user', bn: 'ইউজার', en: 'User' },
-                  { id: 'admin', bn: 'অ্যাডমিন', en: 'Admin' }
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => {
-                      sounds.playTap();
-                      setRoleFilter(tab.id as any);
-                    }}
-                    className={`py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer truncate px-1 ${
-                      roleFilter === tab.id
-                        ? tab.id === 'online'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'bg-[#E52E2E] text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {isBn ? tab.bn : tab.en}
-                  </button>
-                ))}
+              {/* Search Bar & Role Filter Toolbar */}
+              <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={isBn ? 'নাম বা মোবাইল নাম্বার দিয়ে খুঁজুন...' : 'Search by name or mobile...'}
+                    className="w-full h-10 pl-9 pr-3 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-xl border border-slate-200/80 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-[#E52E2E]"
+                  />
+                </div>
+
+                {/* Role & Online Filter Tabs */}
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 lg:w-auto lg:min-w-[520px]">
+                  {[
+                    { id: 'all', bn: 'সব', en: 'All' },
+                    { id: 'online', bn: `অনলাইন (${toBengaliNumber(directoryUsers.filter(isUserCurrentlyOnline).length)})`, en: `Online (${directoryUsers.filter(isUserCurrentlyOnline).length})` },
+                    { id: 'sub-admin', bn: 'সাব-অ্যাডমিন', en: 'Sub-Admin' },
+                    { id: 'staff', bn: 'স্টাফ', en: 'Staff' },
+                    { id: 'user', bn: 'ইউজার', en: 'User' },
+                    { id: 'admin', bn: 'অ্যাডমিন', en: 'Admin' }
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        setRoleFilter(tab.id as any);
+                      }}
+                      className={`py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer truncate px-1.5 ${
+                        roleFilter === tab.id
+                          ? tab.id === 'online'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-[#E52E2E] text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {isBn ? tab.bn : tab.en}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Users Cards */}
               {isLoading ? (
-                <div className="py-8 text-center text-xs text-slate-400">
+                <div className="py-12 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
                   {isBn ? 'লোড হচ্ছে...' : 'Loading users...'}
                 </div>
               ) : filteredUsers.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
+                <div className="py-12 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
                   {isBn ? 'কোনো ব্যবহারকারী পাওয়া যায়নি' : 'No users found'}
                 </div>
               ) : (
-                filteredUsers.map((u) => {
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {filteredUsers.map((u) => {
                   const isAdmin = u.role === 'admin';
                   const isSuspended = u.status === 'suspended';
-                  const sessionKey = getSessionAccountKey({
-                    id: u.id,
-                    phone: u.phone,
-                    role: u.role
-                  });
-                  const activeSession = activeSessions[sessionKey];
+                  const activeSession = matchActiveSessionForUser(
+                    { id: u.id, phone: u.phone, role: u.role },
+                    activeSessions
+                  );
                   const matchedPresence = matchPresenceForUser(u, presenceRecords, nowMs);
                   const isLiveOnline =
+                    isCurrentLoggedInUser(u) ||
                     (matchedPresence && isPresenceLive(matchedPresence, nowMs)) ||
-                    Boolean(activeSession && nowMs - Number(activeSession.lastActiveAt || 0) <= 95_000);
-                  const lastSeenMs = Number(matchedPresence?.lastActiveAt || activeSession?.lastActiveAt || 0);
+                    isDeviceSessionLive(activeSession, nowMs);
+                  const lastSeenMs = Math.max(
+                    Number(matchedPresence?.lastActiveAt || 0),
+                    getSessionLastActiveMs(activeSession),
+                    isCurrentLoggedInUser(u) ? nowMs : 0
+                  );
                   const lastSeenText = lastSeenMs
                     ? (() => {
                         const d = new Date(lastSeenMs);
-                        const tStr = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+                        if (Number.isNaN(d.getTime())) return '';
+                        const tStr = formatTime12HourFromMs(d, 'en');
                         const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
                         return formatTransactionDate(dStr, tStr, lang);
                       })()
                     : '';
+                  const activeTime12h = lastSeenMs ? formatTime12HourFromMs(lastSeenMs, lang) : '';
 
                   return (
                     <div
@@ -1264,6 +1850,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                                 <span>
                                   {matchedPresence?.deviceLabel || activeSession?.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device')}
                                   {matchedPresence?.currentScreen ? ` • ${matchedPresence.currentScreen}` : ''}
+                                  {activeTime12h ? ` • ${activeTime12h}` : ''}
                                   {matchedPresence?.ip && matchedPresence.ip !== 'unknown' ? ` • IP: ${matchedPresence.ip}` : ''}
                                 </span>
                               </span>
@@ -1311,26 +1898,13 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                       </div>
                     </div>
                   );
-                })
+                })}
+                </div>
               )}
             </div>
           )}
         </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 text-right">
-          <button
-            onClick={() => {
-              sounds.playTap();
-              onClose();
-            }}
-            className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 text-xs font-bold text-slate-700 dark:text-slate-300 active:scale-95 transition-all"
-          >
-            {isBn ? 'বন্ধ করুন' : 'Close'}
-          </button>
-        </div>
-
-      </div>
+      </main>
     </div>
   );
 };

@@ -34,8 +34,16 @@ import {
   SecurityThreatLog,
   SecurityBlocklistConfig,
   SystemLockConfig,
-  DEFAULT_SYSTEM_LOCK_CONFIG
+  DEFAULT_SYSTEM_LOCK_CONFIG,
+  LoginThemeConfig
 } from './types';
+import {
+  DEFAULT_LOGIN_THEME_CONFIG,
+  LOGIN_LOGO_IMAGE_KEY,
+  LOGIN_THEME_STORAGE_KEY,
+  mergeLoginThemeConfig
+} from './data/loginTemplates';
+import type { DeviceSessionRecord } from './utils/deviceSession';
 import { 
   initialNotifications, 
   initialFooterConfig,
@@ -45,7 +53,9 @@ import {
   initialAppUsers
 } from './data/initialData';
 import { sounds } from './utils/audio';
+import { formatCurrency } from './utils/formatters';
 import { savePersistentImage, getPersistentImage, getSyncPersistentImage, deletePersistentImage } from './utils/imageStorage';
+import { registerFcmDevice, sendFcmNotification, showDeviceBarNotification } from './utils/fcmClient';
 import { ArrowLeft, ExternalLink, Lock, ShieldAlert, Trash2, Zap } from 'lucide-react';
 
 // Core initial-screen components
@@ -71,6 +81,9 @@ const TransactionList = React.lazy(() =>
 
 const LoginView = React.lazy(() =>
   import('./components/LoginView').then((m) => ({ default: m.LoginView }))
+);
+const PinResetPage = React.lazy(() =>
+  import('./components/PinResetPage').then((m) => ({ default: m.PinResetPage }))
 );
 
 // Lazy confetti trigger so canvas-confetti is zero bytes on initial boot
@@ -114,6 +127,9 @@ const AuditLogModal = React.lazy(() =>
 const FooterSettingsModal = React.lazy(() =>
   import('./components/FooterSettingsModal').then((m) => ({ default: m.FooterSettingsModal }))
 );
+const LoginThemeManagerModal = React.lazy(() =>
+  import('./components/LoginThemeManagerModal').then((m) => ({ default: m.LoginThemeManagerModal }))
+);
 const ChangePinModal = React.lazy(() =>
   import('./components/ChangePinModal').then((m) => ({ default: m.ChangePinModal }))
 );
@@ -125,6 +141,9 @@ const ComprehensiveReportModal = React.lazy(() =>
 );
 const BannerManagerModal = React.lazy(() =>
   import('./components/BannerManagerModal').then((m) => ({ default: m.BannerManagerModal }))
+);
+const HeroCoverEditorModal = React.lazy(() =>
+  import('./components/HeroCoverEditorModal').then((m) => ({ default: m.HeroCoverEditorModal }))
 );
 const ChannelManagerModal = React.lazy(() =>
   import('./components/ChannelManagerModal').then((m) => ({ default: m.ChannelManagerModal }))
@@ -209,11 +228,16 @@ import {
   sanitizeStaffForFirestore,
   broadcastStaffAccounts,
   broadcastStaffLinks,
+  buildAttendanceResolver,
+  deduplicateStaffAccounts,
   findMatchedStaffForUser,
   isStaffOrAdminUser,
+  normalizeAttendanceRecord,
   readCachedStaffLinks,
+  sanitizeAttendanceForRules,
   syncAccountProfileEverywhere,
   syncMainLoginStaffSession,
+  syncRemoteDeletedStaffIds,
   syncStaffPinEverywhere,
   syncUsersCollectionToNonStaffRefs,
   reconcileSubAdminsOutOfStaffDirectory,
@@ -240,7 +264,7 @@ import {
   restoreRecycleBinItem,
   sanitizeTransactionForFirestore
 } from './utils/recycleBin';
-import { isActualStaffAccount } from './utils/ownerDueSync';
+import { isActualStaffAccount, isOwnerRoleAccount, isSubAdminOrAdminRoleText } from './utils/ownerDueSync';
 import type { UpdateCheckResult } from './utils/appVersion';
 
 const DEFAULT_BOOT_DISTRICT: DistrictInfo = {
@@ -306,6 +330,8 @@ export default function App() {
   const [lang, setLang] = useState<Language>(() => {
     return (safeStorage.getItem('protyasha_lang') as Language) || 'bn';
   });
+  const langRef = useRef<Language>(lang);
+  langRef.current = lang;
 
   // Theme (managed by central appTheme engine, mirrored here for legacy child props)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -314,6 +340,7 @@ export default function App() {
 
   // Active Tab (4 tabs: home, transactions, ledger, profile)
   const [activeTab, setActiveTab] = useState<TabId>('home');
+  const tabHistoryRef = useRef<TabId[]>([]);
 
   // Global month/year filter state
   // Global month/year filter state
@@ -343,6 +370,9 @@ export default function App() {
 
   useEffect(() => {
     document.body.classList.add('app-ready');
+    setTimeout(() => {
+      void registerFcmDevice({ userId: userRef.current?.id, role: userRef.current?.role }, true);
+    }, 2500);
     const rafId = typeof requestAnimationFrame !== 'undefined'
       ? requestAnimationFrame(() => setTimeout(warmCloudCore, 0))
       : window.setTimeout(warmCloudCore, 0);
@@ -391,6 +421,9 @@ export default function App() {
 
   // Notice shown on Login screen if forced out by single-device lock or admin action
   const [sessionNotice, setSessionNotice] = useState<string>('');
+  const [isPinResetOpen, setIsPinResetOpen] = useState(false);
+  const [pinResetInitialPhone, setPinResetInitialPhone] = useState('');
+  const [loginSuccessNotice, setLoginSuccessNotice] = useState('');
 
   // Public Online Tracking URL (?track=<ticketId>, #track=<ticketId>, #/track/<ticketId>, /track/<ticketId>)
   const [publicTrackTicketId, setPublicTrackTicketId] = useState<string | null>(() =>
@@ -414,15 +447,15 @@ export default function App() {
         if (!parsed.ayByay?.logoUrl) {
           parsed.ayByay = { ...parsed.ayByay, logoUrl: 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' };
         }
-        if (!parsed.billManager?.logoUrl) {
-          parsed.billManager = { ...parsed.billManager, logoUrl: 'https://bill-manager.ai.studio/logo.jpg' };
+        if (!parsed.billManager?.logoUrl || String(parsed.billManager.logoUrl).includes('bill-manager.ai.studio')) {
+          parsed.billManager = { ...parsed.billManager, logoUrl: './bill-manager-logo.jpg' };
         }
         return parsed;
       } catch {}
     }
     return {
       visitorMode: { isActive: true },
-      billManager: { isActive: true, logoUrl: 'https://bill-manager.ai.studio/logo.jpg' },
+      billManager: { isActive: true, logoUrl: './bill-manager-logo.jpg' },
       ayByay: { isActive: true, logoUrl: 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' },
       quickHisab: { isActive: true },
       staffManager: { isActive: true },
@@ -480,6 +513,7 @@ export default function App() {
   // Real-Time IP Access Logs & Active App Presence State (Admin Monitoring)
   const [ipLogs, setIpLogs] = useState<IpAccessLog[]>([]);
   const [presenceRecords, setPresenceRecords] = useState<AppPresenceRecord[]>([]);
+  const [activeDeviceSessions, setActiveDeviceSessions] = useState<Record<string, DeviceSessionRecord>>({});
   const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
   const presenceControllerRef = useRef<{
     updateState: (next: { user: UserSession | null; currentScreen: string }) => void;
@@ -488,6 +522,7 @@ export default function App() {
 
   // Cyber & Bot Defense State (Admin Security Threat Logs & Persistent Blocklist)
   const [securityThreats, setSecurityThreats] = useState<SecurityThreatLog[]>([]);
+  const [pendingOtpCount, setPendingOtpCount] = useState(0);
   const [securityBlocklist, setSecurityBlocklist] = useState<SecurityBlocklistConfig>({
     id: 'security_blocklist',
     blockedIps: [],
@@ -553,6 +588,8 @@ export default function App() {
     }
     return initialQuickHisabOwners;
   });
+  const quickHisabOwnersRef = useRef<QuickHisabOwner[]>(quickHisabOwners);
+  quickHisabOwnersRef.current = quickHisabOwners;
 
   // Transactions State (Loaded strictly from Database, never fall back to mock demo data)
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
@@ -613,7 +650,11 @@ export default function App() {
       const saved = safeStorage.getItem('protyasha_staff_attendance');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed.filter((r: any) => r && r.id);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((r: any) => normalizeAttendanceRecord(r, r?.id))
+            .filter((r): r is StaffAttendanceRecord => Boolean(r));
+        }
       }
     } catch {}
     return [];
@@ -692,6 +733,13 @@ export default function App() {
 
   // Notifications State (Cloud-first)
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const seenBroadcastIdsRef = useRef<Set<string> | null>(null);
+  const seenPopupNoticeIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void registerFcmDevice({ userId: user.id, role: user.role }, false);
+  }, [user?.id, user?.role]);
 
   // Per-User Notification Read Tracking
   const userKey = user ? (user.id || user.phone || user.role) : 'visitor';
@@ -798,7 +846,7 @@ export default function App() {
                     permissions: nextPermissions
                   };
                   try {
-                    safeStorage.setItem('protyasha_user', JSON.stringify(nextSession));
+                    safeStorage.setCriticalItem('protyasha_user', JSON.stringify(nextSession));
                   } catch {}
                   return nextSession;
                 });
@@ -828,12 +876,13 @@ export default function App() {
         .then(({ startDeviceSessionGuard }) => {
           if (!active) return;
           stopGuard = startDeviceSessionGuard(user, (reason, otherDeviceLabel) => {
+            const currentLang = langRef.current;
             const notice =
               reason === 'other_device'
-                ? (lang === 'bn'
+                ? (currentLang === 'bn'
                     ? `এই অ্যাকাউন্টটি ইতিমধ্যে অন্য একটি ডিভাইসে (${otherDeviceLabel || 'অন্য ডিভাইস'}) সক্রিয় থাকায় আপনার সেশন স্বয়ংক্রিয়ভাবে লগআউট হয়েছে। প্রতিটি আইডি একসাথে শুধুমাত্র ১টি ডিভাইসে ব্যবহার করা যাবে।`
                     : `This account is active on another device (${otherDeviceLabel || 'other device'}), so this session was signed out. Only 1 device is allowed per account.`)
-                : (lang === 'bn'
+                : (currentLang === 'bn'
                     ? 'অ্যাডমিন বা অন্য সেশন থেকে আপনার ডিভাইস লগআউট করা হয়েছে। পুনরায় লগইন করুন।'
                     : 'Your device session was logged out remotely. Please sign in again.');
 
@@ -841,6 +890,7 @@ export default function App() {
             safeStorage.removeItem('protyasha_user');
             sessionStorage.removeItem('protyasha_session_active');
             setUser(null);
+            tabHistoryRef.current = [];
             setActiveTab('home');
             setIsProfileOpen(false);
             setSelectedTransaction(null);
@@ -853,6 +903,7 @@ export default function App() {
             setIsRecycleBinOpen(false);
             setIsChangePinOpen(false);
             setIsFooterSettingsOpen(false);
+            setIsLoginThemeManagerOpen(false);
             setIsEntryModalOpen(false);
             setReceiptTransaction(null);
             setSelectedNotificationDetail(null);
@@ -872,7 +923,7 @@ export default function App() {
       clearTimeout(timer);
       if (stopGuard) stopGuard();
     };
-  }, [user?.id, user?.phone, user?.role, lang]);
+  }, [user?.id, user?.phone, user?.role]);
 
   // Real-time synchronization with Cloud Firestore for Staff Accounts, Links & Non-Staff User Role Cross-Check
   useEffect(() => {
@@ -906,6 +957,12 @@ export default function App() {
           safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(detail.updatedAttendanceRecords));
         } catch {}
       }
+      if (Array.isArray(detail.updatedQuickHisabOwners) && detail.updatedQuickHisabOwners.length > 0) {
+        setQuickHisabOwners(detail.updatedQuickHisabOwners);
+        try {
+          safeStorage.setItem('protyasha_quick_hisab_owners', JSON.stringify(detail.updatedQuickHisabOwners));
+        } catch {}
+      }
       setUser((prev) => {
         if (!prev) return prev;
         const currLinks = readCachedStaffLinks();
@@ -923,7 +980,7 @@ export default function App() {
           avatarUrl: detail.explicitAvatar ? (detail.avatarUrl || '') : (detail.avatarUrl || prev.avatarUrl)
         };
         try {
-          safeStorage.setItem('protyasha_user', JSON.stringify(nextSession));
+          safeStorage.setCriticalItem('protyasha_user', JSON.stringify(nextSession));
         } catch {}
         return nextSession;
       });
@@ -935,7 +992,7 @@ export default function App() {
 
     const timer = setTimeout(() => {
       Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, staffDb, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
+        .then(([{ db, staffDb, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc, getDocs }]) => {
           if (!active) return;
 
           unsubscribeStaffMeta = onSnapshot(
@@ -943,8 +1000,9 @@ export default function App() {
             (metaSnap) => {
               if (!metaSnap.exists()) return;
               const remoteDeleted = metaSnap.data()?.deletedIds;
-              if (Array.isArray(remoteDeleted) && remoteDeleted.length > 0) {
-                const deleted = mergeRemoteDeletedStaffIds(remoteDeleted);
+              if (Array.isArray(remoteDeleted)) {
+                const prevDeletedSize = getDeletedStaffIds().size;
+                const deleted = syncRemoteDeletedStaffIds(remoteDeleted);
                 setStaffAccounts((prev) => {
                   const next = prev.filter((s) => s && s.id && !deleted.has(String(s.id)));
                   if (next.length !== prev.length) {
@@ -953,6 +1011,33 @@ export default function App() {
                   }
                   return prev;
                 });
+                // If an ID was restored remotely (`deletedIds` shrank), refresh `staff` collection immediately
+                if (deleted.size < prevDeletedSize) {
+                  getDocs(collection(staffDb, 'staff'))
+                    .then((snap) => {
+                      if (!active || snap.empty) return;
+                      const currentDeleted = getDeletedStaffIds();
+                      const refreshed: StaffAccount[] = [];
+                      snap.forEach((docSnap) => {
+                        const data = docSnap.data() as StaffAccount;
+                        const sid = String(data?.id || docSnap.id);
+                        if (data && sid && data.name && !currentDeleted.has(sid)) {
+                          refreshed.push({
+                            ...data,
+                            id: sid,
+                            phone: data.phone || '',
+                            role: data.role || 'লাইন টেকনিশিয়ান',
+                            isActive: data.isActive !== false,
+                            transactions: Array.isArray(data.transactions) ? data.transactions : []
+                          });
+                        }
+                      });
+                      latestCloudStaff = refreshed;
+                      setStaffAccounts(refreshed);
+                      broadcastStaffAccounts(refreshed);
+                    })
+                    .catch(() => {});
+                }
               }
             },
             () => {}
@@ -1038,9 +1123,6 @@ export default function App() {
               const sid = String(data?.id || docSnap.id);
               if (data && sid && data.name) {
                 if (deleted.has(sid)) {
-                  if (user?.role === 'admin') {
-                    cloudDelete(['staff', sid], true).catch(() => {});
-                  }
                   return;
                 }
                 cloudStaff.push({
@@ -1273,9 +1355,9 @@ export default function App() {
           unsubAttendance = onSnapshot(collection(db, 'staff_attendance'), (snapshot) => {
             const list: StaffAttendanceRecord[] = [];
             snapshot.forEach((dSnap) => {
-              const item = dSnap.data() as StaffAttendanceRecord;
-              if (item && (item.id || dSnap.id) && item.staffId && item.date) {
-                list.push({ ...item, id: String(item.id || dSnap.id) });
+              const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
+              if (normalized) {
+                list.push(normalized);
               }
             });
             setAttendanceRecords(list);
@@ -1317,6 +1399,21 @@ export default function App() {
                 }
               });
               list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+              if (seenPopupNoticeIdsRef.current === null) {
+                seenPopupNoticeIdsRef.current = new Set(list.map((n) => n.id));
+              } else {
+                const freshPopups = list.filter((n) => n.isActive && n.id && !seenPopupNoticeIdsRef.current!.has(n.id));
+                list.forEach((n) => {
+                  if (n.id) seenPopupNoticeIdsRef.current!.add(n.id);
+                });
+                freshPopups.slice(0, 2).forEach((fresh) => {
+                  void showDeviceBarNotification(
+                    fresh.title || 'জরুরি নোটিশ',
+                    fresh.message || 'নতুন নোটিশ প্রকাশিত হয়েছে',
+                    { id: fresh.id, link: '/#notifications', image: fresh.imageUrl }
+                  );
+                });
+              }
               setPopupNotices(list);
               try {
                 safeStorage.setItem('protyasha_popup_notices', JSON.stringify(list));
@@ -1824,6 +1921,8 @@ export default function App() {
         footerSnap,
         adminSnap,
         auditSnap,
+        heroCoverSnap,
+        loginThemeSnap,
         ticketsSnap,
         attendanceSnap,
         binSnap
@@ -1838,6 +1937,8 @@ export default function App() {
         getDoc(doc(db, 'settings', 'footer_config')),
         getDoc(doc(db, 'settings', 'admin_profile')),
         getDoc(doc(db, 'settings', 'audit_logs')),
+        getDoc(doc(db, 'settings', 'hero_cover')),
+        getDoc(doc(db, 'settings', 'login_theme_config')),
         getDocs(collection(db, 'support_tickets')),
         getDocs(collection(db, 'staff_attendance')),
         getDocs(collection(db, 'recycle_bin')).catch(() => null)
@@ -1902,10 +2003,13 @@ export default function App() {
 
       const attendanceRows: StaffAttendanceRecord[] = [];
       attendanceSnap.forEach(d => {
-        const item = d.data() as StaffAttendanceRecord;
-        if (item && item.staffId && item.date) attendanceRows.push({ ...item, id: String(item.id || d.id) });
+        const normalized = normalizeAttendanceRecord(d.data(), d.id);
+        if (normalized) attendanceRows.push(normalized);
       });
       setAttendanceRecords(attendanceRows);
+      try {
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(attendanceRows));
+      } catch {}
 
       if (notifSnap.exists() && Array.isArray(notifSnap.data()?.list)) {
         const cleanedCloud = cleanDemoNotifications(notifSnap.data().list);
@@ -1941,6 +2045,38 @@ export default function App() {
       if (auditSnap.exists() && Array.isArray(auditSnap.data()?.logs)) {
         setAuditLogs(auditSnap.data().logs);
       }
+      if (heroCoverSnap?.exists()) {
+        const hc = heroCoverSnap.data();
+        const remoteUrl = typeof hc?.imageUrl === 'string' ? hc.imageUrl.trim() : '';
+        setHeroCoverUrl(remoteUrl);
+        try {
+          if (remoteUrl && (!remoteUrl.startsWith('data:') || remoteUrl.length <= 60000)) {
+            safeStorage.setItem('protyasha_hero_cover_url', remoteUrl);
+          } else {
+            safeStorage.removeItem('protyasha_hero_cover_url');
+          }
+        } catch {}
+        if (remoteUrl.startsWith('data:image/')) {
+          void savePersistentImage('hero_cover', remoteUrl);
+        } else {
+          void deletePersistentImage('hero_cover');
+        }
+      }
+      if (loginThemeSnap?.exists()) {
+        const mergedTheme = mergeLoginThemeConfig(loginThemeSnap.data());
+        setLoginThemeConfig(mergedTheme);
+        if (mergedTheme.logoUrl.startsWith('data:image/')) {
+          void savePersistentImage(LOGIN_LOGO_IMAGE_KEY, mergedTheme.logoUrl);
+        } else {
+          void deletePersistentImage(LOGIN_LOGO_IMAGE_KEY);
+        }
+        try {
+          const themeForLocal = mergedTheme.logoUrl.startsWith('data:')
+            ? { ...mergedTheme, logoUrl: '' }
+            : mergedTheme;
+          safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(themeForLocal));
+        } catch {}
+      }
       if (binSnap) {
         const binRows: RecycleBinItem[] = [];
         binSnap.forEach((d) => {
@@ -1971,7 +2107,7 @@ export default function App() {
     if (user?.role === 'admin') {
       const updatedUser = { ...user, name, avatarUrl: cleanAvatar };
       setUser(updatedUser);
-      safeStorage.setItem('protyasha_user', JSON.stringify(updatedUser));
+      safeStorage.setCriticalItem('protyasha_user', JSON.stringify(updatedUser));
     }
     const adminProfilePayload = {
       name,
@@ -2039,7 +2175,7 @@ export default function App() {
         }).catch(() => {});
       }
 
-      // Critical: For Admin accounts, also persist to settings/admin_profile so all devices & logins sync in real time
+      // Critical: For Admin accounts, also persist to settings/admin_profile & admin_security so all devices & logins sync in real time
       if (user.role === 'admin') {
         await cloudSet(
           ['settings', 'admin_profile'],
@@ -2051,6 +2187,17 @@ export default function App() {
           },
           { merge: true }
         );
+        if (updatedData.pin) {
+          safeStorage.setItem('protyasha_admin_pin', updatedData.pin);
+          await cloudSet(
+            ['settings', 'admin_security'],
+            {
+              pin: updatedData.pin,
+              updatedAt: nowIso
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
       }
 
       saveStoredUser(userData as any);
@@ -2070,11 +2217,15 @@ export default function App() {
           pin: updatedData.pin,
           role: user.role,
           attendanceRecords: attendanceRecordsRef.current,
-          staffAccounts: staffAccountsRef.current
+          staffAccounts: staffAccountsRef.current,
+          quickHisabOwners: quickHisabOwnersRef.current
         }).catch(() => null);
         if (syncRes) {
           setStaffAccounts(syncRes.updatedStaffList);
           setAttendanceRecords(syncRes.updatedAttendanceRecords);
+          if (syncRes.updatedQuickHisabOwners && syncRes.updatedQuickHisabOwners.length > 0) {
+            setQuickHisabOwners(syncRes.updatedQuickHisabOwners);
+          }
           try {
             safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(syncRes.updatedAttendanceRecords));
           } catch {}
@@ -2119,7 +2270,7 @@ export default function App() {
         ...(user.role === 'sub-admin' && user.permissions ? { permissions: user.permissions } : {})
       };
       setUser(updatedSession);
-      safeStorage.setItem('protyasha_user', JSON.stringify(updatedSession));
+      safeStorage.setCriticalItem('protyasha_user', JSON.stringify(updatedSession));
       safeStorage.setItem('protyasha_last_phone', updatedData.phone);
 
       if (cleanAvatar) {
@@ -2168,7 +2319,7 @@ export default function App() {
 
       const updatedSession: UserSession = { ...user, ...updates };
       setUser(updatedSession);
-      safeStorage.setItem('protyasha_user', JSON.stringify(updatedSession));
+      safeStorage.setCriticalItem('protyasha_user', JSON.stringify(updatedSession));
       return { success: true };
     } catch (e: any) {
       return { success: false, message: e.message };
@@ -2189,8 +2340,30 @@ export default function App() {
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
   const [isAppReportOpen, setIsAppReportOpen] = useState(false);
   const [isFooterSettingsOpen, setIsFooterSettingsOpen] = useState(false);
+  const [isLoginThemeManagerOpen, setIsLoginThemeManagerOpen] = useState(false);
+  const [loginThemeConfig, setLoginThemeConfig] = useState<LoginThemeConfig>(() => {
+    try {
+      const saved = safeStorage.getItem(LOGIN_THEME_STORAGE_KEY);
+      const parsed = saved ? mergeLoginThemeConfig(JSON.parse(saved)) : DEFAULT_LOGIN_THEME_CONFIG;
+      if (!parsed.logoUrl) {
+        const syncLogo = getSyncPersistentImage(LOGIN_LOGO_IMAGE_KEY);
+        if (syncLogo) {
+          return { ...parsed, logoUrl: syncLogo };
+        }
+      }
+      return parsed;
+    } catch {
+      return DEFAULT_LOGIN_THEME_CONFIG;
+    }
+  });
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
   const [isBannerManagerOpen, setIsBannerManagerOpen] = useState(false);
+  const [isHeroCoverEditorOpen, setIsHeroCoverEditorOpen] = useState(false);
+  const [heroCoverUrl, setHeroCoverUrl] = useState<string>(() => {
+    const syncImg = getSyncPersistentImage('hero_cover', 'protyasha_hero_cover_url');
+    if (syncImg) return syncImg;
+    return safeStorage.getItem('protyasha_hero_cover_url') || '';
+  });
   const [isChannelManagerOpen, setIsChannelManagerOpen] = useState(false);
   const [isStaffManagerOpen, setIsStaffManagerOpen] = useState(false);
   const [isWeatherOpen, setIsWeatherOpen] = useState(false);
@@ -2211,7 +2384,8 @@ export default function App() {
     if (isLoginOpen) return 'লগইন স্ক্রিন';
     if (isAuditLogOpen) return 'অডিট লগ ও আইপি রেকর্ড';
     if (isUserManagementOpen) return 'ইউজার ম্যানেজমেন্ট';
-    if (isProfileOpen || activeTab === 'profile') return 'প্রোফাইল ও মেনু';
+    if (isProfileOpen) return 'প্রোফাইল';
+    if (activeTab === 'profile') return 'মেনু ও প্রোফাইল';
     if (activeTab === 'transactions') return 'লেনদেন তালিকা';
     if (activeTab === 'ledger') return 'হিসাব ও চার্ট';
     return 'হোম ড্যাশবোর্ড';
@@ -2304,10 +2478,11 @@ export default function App() {
     return false;
   }, [user?.role, securityBlocklist, clientDeviceAndIp]);
 
-  // Admin Real-Time Subscriptions for Active Presence, IP Access Logs & Security Threats
+  // Admin Real-Time Subscriptions for Active Presence, Active Sessions, IP Access Logs & Security Threats
   useEffect(() => {
     if (user?.role !== 'admin') {
       setPresenceRecords([]);
+      setActiveDeviceSessions({});
       setIpLogs([]);
       setSecurityThreats([]);
       return;
@@ -2315,8 +2490,10 @@ export default function App() {
 
     let cancelled = false;
     let unsubPresence: (() => void) | null = null;
+    let unsubSessions: (() => void) | null = null;
     let unsubIpLogs: (() => void) | null = null;
     let unsubThreats: (() => void) | null = null;
+    let unsubOtpRequests: (() => void) | null = null;
 
     setPresenceNowMs(Date.now());
     const ticker = window.setInterval(() => setPresenceNowMs(Date.now()), 10_000);
@@ -2329,6 +2506,13 @@ export default function App() {
       })
       .catch(() => {});
 
+    loadDeviceSession()
+      .then(({ subscribeActiveDeviceSessions }) => {
+        if (cancelled) return;
+        unsubSessions = subscribeActiveDeviceSessions(setActiveDeviceSessions);
+      })
+      .catch(() => {});
+
     import('./utils/securityShield')
       .then(({ subscribeSecurityThreats }) => {
         if (cancelled) return;
@@ -2336,12 +2520,27 @@ export default function App() {
       })
       .catch(() => {});
 
+    import('./utils/pinResetOtp')
+      .then(({ subscribePinResetRequests }) => {
+        if (cancelled) return;
+        unsubOtpRequests = subscribePinResetRequests((items) => {
+          const now = Date.now();
+          const active = items.filter(
+            (r) => (r.status === 'pending' || r.status === 'verified') && (r.expiresAt <= 0 || r.expiresAt > now)
+          ).length;
+          setPendingOtpCount(active);
+        });
+      })
+      .catch(() => {});
+
     return () => {
       cancelled = true;
       window.clearInterval(ticker);
       if (unsubPresence) unsubPresence();
+      if (unsubSessions) unsubSessions();
       if (unsubIpLogs) unsubIpLogs();
       if (unsubThreats) unsubThreats();
+      if (unsubOtpRequests) unsubOtpRequests();
     };
   }, [user?.role]);
 
@@ -2349,18 +2548,81 @@ export default function App() {
     let total = 0;
     let registered = 0;
     let unregistered = 0;
+    const seenUserIds = new Set<string>();
+    const seenPhones = new Set<string>();
+    const seenDevices = new Set<string>();
+    const ACTIVE_WINDOW_MS = 300_000;
+    const clockOffset = Number((globalThis as any).__PCN_SERVER_CLOCK_OFFSET_MS__ || 0);
+
+    const readServerTsMs = (val: any): number => {
+      if (!val) return 0;
+      if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+      if (typeof val?.toMillis === 'function') {
+        const ms = val.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      if (typeof val?.seconds === 'number') {
+        return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+      }
+      return 0;
+    };
+
+    const normalizeDigits = (val?: string) => {
+      const bnMap: Record<string, string> = {
+        '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+        '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+      };
+      const digits = String(val || '').replace(/[০-৯]/g, (c) => bnMap[c] ?? c).replace(/\D/g, '');
+      return digits.length > 11 && digits.startsWith('880') ? '0' + digits.slice(3) : digits;
+    };
+
     for (const rec of presenceRecords) {
-      if (rec?.isOnline === true && presenceNowMs - Number(rec.lastActiveAt || 0) <= 75_000) {
+      if (rec?.isOnline === true && presenceNowMs - Number(rec.lastActiveAt || 0) <= ACTIVE_WINDOW_MS) {
         total += 1;
+        if (rec.deviceId) seenDevices.add(rec.deviceId);
         if (rec.isRegistered || rec.userType === 'registered') {
           registered += 1;
+          if (rec.userId) seenUserIds.add(String(rec.userId).trim());
+          const ph = normalizeDigits(rec.userPhone);
+          if (ph) seenPhones.add(ph);
         } else {
           unregistered += 1;
         }
       }
     }
+
+    for (const sess of Object.values(activeDeviceSessions)) {
+      if (!sess || sess.isActive !== true) continue;
+      const srvMs = readServerTsMs((sess as any).serverLastActiveAt);
+      const isLiveSess = srvMs > 0
+        ? (presenceNowMs + clockOffset) - srvMs <= ACTIVE_WINDOW_MS
+        : presenceNowMs - Number(sess.lastActiveAt || 0) <= ACTIVE_WINDOW_MS;
+      if (!isLiveSess) continue;
+
+      const uid = String(sess.userId || '').trim();
+      const ph = normalizeDigits(sess.phone);
+      const dev = String(sess.deviceId || '').trim();
+      if ((uid && seenUserIds.has(uid)) || (ph && seenPhones.has(ph)) || (dev && seenDevices.has(dev))) {
+        continue;
+      }
+      registered += 1;
+      total += 1;
+      if (uid) seenUserIds.add(uid);
+      if (ph) seenPhones.add(ph);
+      if (dev) seenDevices.add(dev);
+    }
+
+    if (user && user.role !== 'visitor') {
+      const selfUid = String(user.id || '').trim();
+      const selfPh = normalizeDigits(user.phone);
+      if ((!selfUid || !seenUserIds.has(selfUid)) && (!selfPh || !seenPhones.has(selfPh))) {
+        registered += 1;
+        total += 1;
+      }
+    }
+
     return { total, registered, unregistered };
-  }, [presenceRecords, presenceNowMs]);
+  }, [presenceRecords, activeDeviceSessions, presenceNowMs, user]);
 
   // Active Real User District State (Defaults stably to preferred or Jamalpur HQ)
   const [currentDistrict, setCurrentDistrict] = useState<DistrictInfo>(() => {
@@ -2617,20 +2879,13 @@ export default function App() {
 
           markUpdateNotified(res);
 
-          if (
-            typeof window !== 'undefined' &&
-            'Notification' in window &&
-            Notification.permission === 'granted'
-          ) {
-            try {
-              const firstFeature = lang === 'bn'
-                ? (res.releaseInfo.featuresBn[0] || res.releaseInfo.titleBn)
-                : (res.releaseInfo.featuresEn[0] || res.releaseInfo.titleEn);
-              new Notification(updateNotif.titleBn, {
-                body: firstFeature
-              });
-            } catch {}
-          }
+          const firstFeature = lang === 'bn'
+            ? (res.releaseInfo.featuresBn[0] || res.releaseInfo.titleBn)
+            : (res.releaseInfo.featuresEn[0] || res.releaseInfo.titleEn);
+          void showDeviceBarNotification(updateNotif.titleBn, firstFeature, {
+            id: updateNotif.id,
+            link: '/#notifications'
+          });
         }
 
         if (!isBackgroundCheck || (!isSkipped && dismissedUpdateSigRef.current !== sig)) {
@@ -2823,8 +3078,10 @@ export default function App() {
       if (isRecycleBinOpen) setIsRecycleBinOpen(false);
       if (isUserManagementOpen) setIsUserManagementOpen(false);
       if (isBannerManagerOpen) setIsBannerManagerOpen(false);
+      if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
       if (isFooterSettingsOpen) setIsFooterSettingsOpen(false);
+      if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
       if (isServiceManagerOpen) setIsServiceManagerOpen(false);
       if (isPopupNoticeManagerOpen) setIsPopupNoticeManagerOpen(false);
       if (isDriveBackupOpen) setIsDriveBackupOpen(false);
@@ -2832,11 +3089,16 @@ export default function App() {
       if (isRecycleBinOpen && !canAddTransactions(user)) setIsRecycleBinOpen(false);
       if (isUserManagementOpen) setIsUserManagementOpen(false);
       if (isBannerManagerOpen) setIsBannerManagerOpen(false);
+      if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
       if (isFooterSettingsOpen) setIsFooterSettingsOpen(false);
+      if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
       if (isServiceManagerOpen) setIsServiceManagerOpen(false);
       if (isPopupNoticeManagerOpen) setIsPopupNoticeManagerOpen(false);
       if (isDriveBackupOpen) setIsDriveBackupOpen(false);
+    } else if (user.role !== 'admin') {
+      if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
+      if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
     }
   }, [
     user,
@@ -2852,8 +3114,10 @@ export default function App() {
     isServiceManagerOpen,
     isPopupNoticeManagerOpen,
     isBannerManagerOpen,
+    isHeroCoverEditorOpen,
     isChannelManagerOpen,
     isFooterSettingsOpen,
+    isLoginThemeManagerOpen,
     isDriveBackupOpen,
     isChangePinOpen
   ]);
@@ -2884,6 +3148,8 @@ export default function App() {
   const isBannerSubViewActiveRef = useRef(false);
   const isLoginSubViewActiveRef = useRef(false);
   const isPopupManagerSubViewActiveRef = useRef(false);
+  const isServiceManagerSubViewActiveRef = useRef(false);
+  const isLoginThemeSubViewActiveRef = useRef(false);
 
   const pushHistoryStep = useCallback(() => {
     if (!isNavigatingBackRef.current) {
@@ -2910,6 +3176,19 @@ export default function App() {
     fallbackClose();
   }, []);
 
+  const navigateToTab = useCallback((nextTab: TabId) => {
+    setActiveTab((prevTab) => {
+      if (prevTab === nextTab) return prevTab;
+      if (nextTab === 'home') {
+        tabHistoryRef.current = [];
+      } else {
+        tabHistoryRef.current = [...tabHistoryRef.current, prevTab];
+        pushHistoryStep();
+      }
+      return nextTab;
+    });
+  }, [pushHistoryStep]);
+
   // Initialize browser history on mount
   useEffect(() => {
     try {
@@ -2928,6 +3207,7 @@ export default function App() {
     receiptTransaction,
     isEntryModalOpen,
     isBannerManagerOpen,
+    isHeroCoverEditorOpen,
     isChannelManagerOpen,
     isStaffManagerOpen,
     isRecycleBinOpen,
@@ -2935,11 +3215,14 @@ export default function App() {
     isAppReportOpen,
     isChangePinOpen,
     isFooterSettingsOpen,
+    isLoginThemeManagerOpen,
     isWeatherOpen,
     isPrayerTimesOpen,
     isNotificationsOpen,
     isProfileOpen,
     selectedTransaction,
+    isPinResetOpen,
+    isAdminUnlockLoginOpen,
     isLoginOpen,
     activeTab,
     activeServiceNotice,
@@ -2965,6 +3248,7 @@ export default function App() {
     receiptTransaction,
     isEntryModalOpen,
     isBannerManagerOpen,
+    isHeroCoverEditorOpen,
     isChannelManagerOpen,
     isStaffManagerOpen,
     isRecycleBinOpen,
@@ -2972,11 +3256,14 @@ export default function App() {
     isAppReportOpen,
     isChangePinOpen,
     isFooterSettingsOpen,
+    isLoginThemeManagerOpen,
     isWeatherOpen,
     isPrayerTimesOpen,
     isNotificationsOpen,
     isProfileOpen,
     selectedTransaction,
+    isPinResetOpen,
+    isAdminUnlockLoginOpen,
     isLoginOpen,
     activeTab,
     activeServiceNotice,
@@ -3070,6 +3357,8 @@ export default function App() {
           return;
         }
         setIsBannerManagerOpen(false);
+      } else if (s.isHeroCoverEditorOpen) {
+        setIsHeroCoverEditorOpen(false);
       } else if (s.isChannelManagerOpen) {
         setIsChannelManagerOpen(false);
       } else if (s.isStaffManagerOpen) {
@@ -3079,6 +3368,10 @@ export default function App() {
         }
         setIsStaffManagerOpen(false);
       } else if (s.isServiceManagerOpen) {
+        if (isServiceManagerSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
         setIsServiceManagerOpen(false);
       } else if (s.isPopupNoticeManagerOpen) {
         if (isPopupManagerSubViewActiveRef.current) {
@@ -3096,6 +3389,12 @@ export default function App() {
         setIsChangePinOpen(false);
       } else if (s.isFooterSettingsOpen) {
         setIsFooterSettingsOpen(false);
+      } else if (s.isLoginThemeManagerOpen) {
+        if (isLoginThemeSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsLoginThemeManagerOpen(false);
       } else if (s.isWeatherOpen) {
         if (isWeatherSubViewActiveRef.current) {
           releaseBackLock();
@@ -3137,6 +3436,14 @@ export default function App() {
         setIsProfileOpen(false);
       } else if (s.selectedTransaction) {
         setSelectedTransaction(null);
+      } else if (s.isPinResetOpen) {
+        setIsPinResetOpen(false);
+      } else if (s.isAdminUnlockLoginOpen) {
+        if (isLoginSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsAdminUnlockLoginOpen(false);
       } else if (s.isLoginOpen) {
         if (isLoginSubViewActiveRef.current) {
           releaseBackLock();
@@ -3156,7 +3463,8 @@ export default function App() {
           releaseBackLock();
           return;
         }
-        setActiveTab('home');
+        const prevTab = tabHistoryRef.current.pop() || 'home';
+        setActiveTab(prevTab);
       }
 
       releaseBackLock();
@@ -3256,6 +3564,20 @@ export default function App() {
     let unsubSystemLock: (() => void) | null = null;
     let unsubFooter: (() => void) | null = null;
     let unsubAdminProfile: (() => void) | null = null;
+    let unsubHeroCover: (() => void) | null = null;
+    let unsubLoginTheme: (() => void) | null = null;
+
+    // Hydrate cached IndexedDB hero cover if localStorage lacked space
+    void getPersistentImage('hero_cover').then((cachedHero) => {
+      if (!active || !cachedHero) return;
+      setHeroCoverUrl((prev) => prev || cachedHero);
+    });
+
+    // Hydrate cached IndexedDB login logo if localStorage lacked space
+    void getPersistentImage(LOGIN_LOGO_IMAGE_KEY).then((cachedLogo) => {
+      if (!active || !cachedLogo) return;
+      setLoginThemeConfig((prev) => (prev.logoUrl ? prev : { ...prev, logoUrl: cachedLogo }));
+    });
 
     const timer = setTimeout(() => {
       Promise.all([loadFirebase(), loadFirestore()])
@@ -3272,11 +3594,12 @@ export default function App() {
                     const merged: Record<string, ServiceStatusConfig> = { ...prev };
                     Object.keys(data.statuses).forEach(key => {
                       const incoming = data.statuses[key];
-                      const fallbackLogo = key === 'ayByay' ? 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' : key === 'billManager' ? 'https://bill-manager.ai.studio/logo.jpg' : '';
+                      const fallbackLogo = key === 'ayByay' ? 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' : key === 'billManager' ? './bill-manager-logo.jpg' : '';
+                      const incomingLogo = incoming?.logoUrl && !String(incoming.logoUrl).includes('bill-manager.ai.studio') ? incoming.logoUrl : '';
                       merged[key] = {
                         ...merged[key],
                         ...incoming,
-                        logoUrl: incoming?.logoUrl || merged[key]?.logoUrl || fallbackLogo
+                        logoUrl: incomingLogo || merged[key]?.logoUrl || fallbackLogo
                       };
                     });
                     try {
@@ -3372,6 +3695,64 @@ export default function App() {
               }
             );
           } catch {}
+
+          try {
+            unsubHeroCover = onSnapshot(
+              doc(db, 'settings', 'hero_cover'),
+              (snapshot) => {
+                if (!snapshot.exists()) return;
+                try {
+                  const hc = snapshot.data();
+                  const nextUrl = typeof hc?.imageUrl === 'string' ? hc.imageUrl.trim() : '';
+                  setHeroCoverUrl(nextUrl);
+                  try {
+                    if (nextUrl && (!nextUrl.startsWith('data:') || nextUrl.length <= 60000)) {
+                      safeStorage.setItem('protyasha_hero_cover_url', nextUrl);
+                    } else {
+                      safeStorage.removeItem('protyasha_hero_cover_url');
+                    }
+                  } catch {}
+                  if (nextUrl.startsWith('data:image/')) {
+                    void savePersistentImage('hero_cover', nextUrl);
+                  } else {
+                    void deletePersistentImage('hero_cover');
+                  }
+                } catch {}
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.GET, 'settings/hero_cover');
+              }
+            );
+          } catch {}
+
+          try {
+            unsubLoginTheme = onSnapshot(
+              doc(db, 'settings', 'login_theme_config'),
+              (snapshot) => {
+                if (!snapshot.exists()) return;
+                try {
+                  const mergedTheme = mergeLoginThemeConfig(snapshot.data());
+                  setLoginThemeConfig(mergedTheme);
+                  if (mergedTheme.logoUrl.startsWith('data:image/')) {
+                    void savePersistentImage(LOGIN_LOGO_IMAGE_KEY, mergedTheme.logoUrl);
+                  } else {
+                    void deletePersistentImage(LOGIN_LOGO_IMAGE_KEY);
+                  }
+                  try {
+                    const themeForLocal = mergedTheme.logoUrl.startsWith('data:')
+                      ? { ...mergedTheme, logoUrl: '' }
+                      : mergedTheme;
+                    safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(themeForLocal));
+                  } catch {}
+                } catch (parseErr) {
+                  console.warn('[LoginTheme] Snapshot merge skipped:', parseErr);
+                }
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.GET, 'settings/login_theme_config');
+              }
+            );
+          } catch {}
         })
         .catch(() => {});
     }, 180);
@@ -3383,6 +3764,8 @@ export default function App() {
       if (unsubSystemLock) unsubSystemLock();
       if (unsubFooter) unsubFooter();
       if (unsubAdminProfile) unsubAdminProfile();
+      if (unsubHeroCover) unsubHeroCover();
+      if (unsubLoginTheme) unsubLoginTheme();
     };
   }, []);
 
@@ -3409,6 +3792,21 @@ export default function App() {
                     return timeB - timeA;
                   });
                   const cleaned = cleanDemoNotifications(sorted);
+                  if (seenBroadcastIdsRef.current === null) {
+                    seenBroadcastIdsRef.current = new Set(cleaned.map((n) => n.id));
+                  } else {
+                    const freshItems = cleaned.filter((n) => n.id && !seenBroadcastIdsRef.current!.has(n.id));
+                    cleaned.forEach((n) => {
+                      if (n.id) seenBroadcastIdsRef.current!.add(n.id);
+                    });
+                    freshItems.slice(0, 2).forEach((fresh) => {
+                      void showDeviceBarNotification(
+                        fresh.titleBn || fresh.titleEn || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+                        fresh.bodyBn || fresh.bodyEn || 'নতুন বার্তা এসেছে',
+                        { id: fresh.id, link: '/#notifications', image: fresh.image }
+                      );
+                    });
+                  }
                   setNotifications(prev => {
                     const merged = mergeCloudAndLocalNotifications(cleaned, prev);
                     try {
@@ -3528,7 +3926,7 @@ export default function App() {
   useEffect(() => {
     if (user) {
       try {
-        safeStorage.setItem('protyasha_user', JSON.stringify(user));
+        safeStorage.setCriticalItem('protyasha_user', JSON.stringify(user));
       } catch (e) {
         console.warn('LocalStorage limit reached for user session:', e);
       }
@@ -3756,6 +4154,7 @@ export default function App() {
 
   // Notification Broadcast by Admin
   const handleSendNotification = (data: Omit<NotificationItem, 'id' | 'isRead'>) => {
+    if (user?.role !== 'admin') return;
     const newNotif: NotificationItem = {
       ...data,
       id: `notif-${Date.now()}`,
@@ -3763,10 +4162,23 @@ export default function App() {
       readBy: []
     };
     const updatedNotifications = [newNotif, ...notifications];
+    seenBroadcastIdsRef.current?.add(newNotif.id);
     setNotifications(updatedNotifications);
     logAction('Sent Notification', 'নোটিফিকেশন পাঠানো হয়েছে', `${newNotif.titleBn}`);
     sounds.playSuccess();
     saveNotificationsToCloud(updatedNotifications);
+
+    void sendFcmNotification(
+      newNotif.titleBn || newNotif.titleEn || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
+      newNotif.bodyBn || newNotif.bodyEn || 'নতুন বার্তা এসেছে',
+      {
+        notificationId: newNotif.id,
+        type: newNotif.type || 'info',
+        link: '/#notifications'
+      },
+      true,
+      newNotif.image
+    );
 
     triggerConfetti({
       particleCount: 30,
@@ -4317,7 +4729,7 @@ export default function App() {
   const handleLoginSuccess = (loggedInUser: UserSession) => {
     setSessionNotice('');
     setUser(loggedInUser);
-    safeStorage.setItem('protyasha_user', JSON.stringify(loggedInUser));
+    safeStorage.setCriticalItem('protyasha_user', JSON.stringify(loggedInUser));
     if (loggedInUser.role !== 'visitor') {
       sessionStorage.setItem('protyasha_session_active', 'true');
     } else {
@@ -4330,7 +4742,12 @@ export default function App() {
     }
     setIsLoginOpen(false);
     setIsProfileOpen(false);
+    tabHistoryRef.current = [];
     setActiveTab('home');
+    presenceControllerRef.current?.updateState({
+      user: loggedInUser,
+      currentScreen: 'হোম ড্যাশবোর্ড'
+    });
     import('./utils/presenceAndIpLog')
       .then(({ recordAppLaunchIpLog }) =>
         recordAppLaunchIpLog({
@@ -4375,6 +4792,7 @@ export default function App() {
       sessionStorage.removeItem('protyasha_support_staff_session');
     } catch {}
     setUser(null);
+    tabHistoryRef.current = [];
     setActiveTab('home');
     setIsProfileOpen(false);
     setSelectedTransaction(null);
@@ -4389,6 +4807,7 @@ export default function App() {
     backfilledDeletedTxIdsRef.current.clear();
     setIsChangePinOpen(false);
     setIsFooterSettingsOpen(false);
+    setIsLoginThemeManagerOpen(false);
     setIsEntryModalOpen(false);
     setReceiptTransaction(null);
     setSelectedNotificationDetail(null);
@@ -4504,6 +4923,37 @@ export default function App() {
       cloudDelete(['quick_hisab_owners', id]).catch(() => {});
     });
     cloudSet(['settings', 'owners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
+
+    // Propagate owner profile edits (name, phone, address, notes, photo) to matching Staff Directory, AppUsers, Attendance & Session
+    normalizedOwners.forEach((owner) => {
+      const prevOwner = prevMap.get(String(owner.id));
+      const profileChanged =
+        !prevOwner ||
+        prevOwner.name !== owner.name ||
+        (prevOwner.phone || '') !== (owner.phone || '') ||
+        (prevOwner.address || '') !== (owner.address || '') ||
+        (prevOwner.notes || '') !== (owner.notes || '') ||
+        (prevOwner.avatarUrl || '') !== (owner.avatarUrl || '');
+      if (profileChanged) {
+        void syncAccountProfileEverywhere({
+          ownerId: String(owner.id),
+          prevPhone: prevOwner?.phone || '',
+          prevName: prevOwner?.name || '',
+          name: owner.name,
+          phone: owner.phone || '',
+          address: owner.address || '',
+          notes: owner.notes || '',
+          avatarUrl: owner.avatarUrl || '',
+          explicitAddress: (prevOwner?.address || '') !== (owner.address || ''),
+          explicitNotes: (prevOwner?.notes || '') !== (owner.notes || ''),
+          explicitAvatar: (prevOwner?.avatarUrl || '') !== (owner.avatarUrl || ''),
+          skipQuickHisabOwners: true,
+          attendanceRecords: attendanceRecordsRef.current,
+          staffAccounts: staffAccountsRef.current,
+          quickHisabOwners: normalizedOwners
+        });
+      }
+    });
 
     logAction('Updated Owners', 'মালিকানা তালিকা হালনাগাদ', `মোট অংশীদার: ${normalizedOwners.length}`);
   };
@@ -4701,7 +5151,7 @@ export default function App() {
     broadcastStaffAccounts(cleanUpdated);
 
     cleanUpdated.forEach(staff => {
-      cloudSet(['staff', String(staff.id)], staff, undefined, true).catch((err) => {
+      cloudSet(['staff', String(staff.id)], staff, undefined, true, true).catch((err) => {
         void reportCloudError(err, CloudOperationType.WRITE, `staff/${staff.id}`);
       });
     });
@@ -4720,36 +5170,45 @@ export default function App() {
           payload: removedStaff as unknown as Record<string, any>
         });
       }
-      cloudDelete(['staff', id], true).catch((err) => {
+      cloudDelete(['staff', id], true, true).catch((err) => {
         void reportCloudError(err, CloudOperationType.DELETE, `staff/${id}`);
       });
     });
     cloudSet(
       ['settings', 'staff_meta'],
       { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
-      { merge: true }
+      { merge: true },
+      false,
+      true
     ).catch(() => {});
 
-    // Propagate staff profile edits (name, phone, photo) back to linked `users`, `staff_attendance`, & active session
+    // Propagate staff/owner profile edits (name, phone, address, notes, photo) back to linked `users`, `quick_hisab_owners`, `staff_attendance`, & active session
     cleanUpdated.forEach((staff) => {
       const prevStaff = prevMap.get(String(staff.id));
       if (!prevStaff) return;
       const profileChanged =
         prevStaff.name !== staff.name ||
         (prevStaff.phone || '') !== (staff.phone || '') ||
+        (prevStaff.address || '') !== (staff.address || '') ||
+        (prevStaff.notes || '') !== (staff.notes || '') ||
         (prevStaff.avatarUrl || '') !== (staff.avatarUrl || '');
-      if (profileChanged && isActualStaffAccount(staff)) {
+      if (profileChanged && (isActualStaffAccount(staff) || isOwnerRoleAccount(staff)) && !isSubAdminOrAdminRoleText(staff)) {
         void syncAccountProfileEverywhere({
           staffId: String(staff.id),
           prevPhone: prevStaff.phone || '',
           prevName: prevStaff.name || '',
           name: staff.name,
           phone: staff.phone || '',
+          address: staff.address || '',
+          notes: staff.notes || '',
           avatarUrl: staff.avatarUrl || '',
+          explicitAddress: (prevStaff.address || '') !== (staff.address || ''),
+          explicitNotes: (prevStaff.notes || '') !== (staff.notes || ''),
           explicitAvatar: (prevStaff.avatarUrl || '') !== (staff.avatarUrl || ''),
-          role: 'staff',
+          role: isActualStaffAccount(staff) ? 'staff' : undefined,
           attendanceRecords: attendanceRecordsRef.current,
-          staffAccounts: cleanUpdated
+          staffAccounts: cleanUpdated,
+          quickHisabOwners: quickHisabOwnersRef.current
         });
       }
     });
@@ -4790,13 +5249,15 @@ export default function App() {
     setStaffAccounts(remaining);
     broadcastStaffAccounts(remaining);
 
-    cloudDelete(['staff', cleanId], true).catch((err) => {
+    cloudDelete(['staff', cleanId], true, true).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `staff/${cleanId}`);
     });
     cloudSet(
       ['settings', 'staff_meta'],
       { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
-      { merge: true }
+      { merge: true },
+      false,
+      true
     ).catch(() => {});
 
     logAction('Deleted Staff Account', 'স্টাফ অ্যাকাউন্ট রিসাইকেল বিনে পাঠানো হয়েছে', `স্টাফ আইডি: ${cleanId}`);
@@ -4852,6 +5313,19 @@ export default function App() {
       void reportCloudError(err, CloudOperationType.WRITE, `support_tickets/${ticket.id}`);
       throw err;
     });
+
+    if (!existing) {
+      void sendFcmNotification(
+        `নতুন অভিযোগ টিকেট #${ticket.ticketNumber || ticket.id}`,
+        `${ticket.customerName}${ticket.area ? ` (${ticket.area})` : ''} — ${(ticket.description || ticket.category || 'নতুন অভিযোগ').slice(0, 140)}`,
+        {
+          ticketId: String(ticket.id),
+          ticketNumber: String(ticket.ticketNumber || ''),
+          link: '/#notifications'
+        },
+        true
+      );
+    }
 
     logAction(
       'Support Ticket Updated',
@@ -4924,18 +5398,22 @@ export default function App() {
       }
     }
 
-    const recordToSave: StaffAttendanceRecord = existing
-      ? {
-          ...record,
-          recordedBy: existing.recordedBy || record.recordedBy || actor || undefined,
-          createdAt: existing.createdAt || record.createdAt || existing.updatedAt || nowIso
-        }
-      : {
-          ...record,
-          recordedBy: record.recordedBy || actor || undefined,
-          createdAt: record.createdAt || nowIso
-        };
+    const normalizedInput = normalizeAttendanceRecord(record, record.id) || record;
+    const recordToSave: StaffAttendanceRecord = sanitizeAttendanceForRules(
+      existing
+        ? {
+            ...normalizedInput,
+            recordedBy: existing.recordedBy || normalizedInput.recordedBy || actor || undefined,
+            createdAt: existing.createdAt || normalizedInput.createdAt || existing.updatedAt || nowIso
+          }
+        : {
+            ...normalizedInput,
+            recordedBy: normalizedInput.recordedBy || actor || undefined,
+            createdAt: normalizedInput.createdAt || nowIso
+          }
+    );
 
+    const prevRecordsSnapshot = attendanceRecordsRef.current;
     setAttendanceRecords((prev) => {
       const exists = prev.some((r) => r.id === recordToSave.id);
       const next = exists ? prev.map((r) => (r.id === recordToSave.id ? recordToSave : r)) : [recordToSave, ...prev];
@@ -4945,10 +5423,29 @@ export default function App() {
       return next;
     });
 
-    await cloudSet(['staff_attendance', String(recordToSave.id)], recordToSave).catch((err) => {
+    try {
+      await cloudSet(['staff_attendance', String(recordToSave.id)], recordToSave, undefined, false, true);
+    } catch (err) {
+      setAttendanceRecords(prevRecordsSnapshot);
+      try {
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
+      } catch {}
+      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
+      const isQuota = isCloudQuotaError(err);
+      showAppToast(
+        lang === 'bn' ? 'হাজিরা ক্লাউডে সেভ হয়নি' : 'Attendance Cloud Sync Failed',
+        isQuota
+          ? (lang === 'bn'
+              ? 'ফায়ারবেসের দৈনিক ফ্রি রাইট কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (তাই অন্য ইউজার দেখতে পাবেন না)। কোটা রিসেট হলে বা প্ল্যান আপগ্রেড করে আবার দিন।'
+              : 'Daily Firestore write quota exceeded — attendance was not saved to cloud.')
+          : (lang === 'bn'
+              ? 'ইন্টারনেট বা সার্ভার সমস্যার কারণে হাজিরা ক্লাউডে সেভ হয়নি। পুনরায় চেষ্টা করুন।'
+              : 'Network or server error — attendance could not be saved to cloud.'),
+        'amber'
+      );
       void reportCloudError(err, CloudOperationType.WRITE, `staff_attendance/${recordToSave.id}`);
       throw err;
-    });
+    }
 
     logAction(
       'Staff Attendance Marked',
@@ -4988,20 +5485,24 @@ export default function App() {
     }
 
     const stampedRecords = filteredRecords.map((rec) => {
-      const existing = existingMap.get(rec.id);
-      return existing
-        ? {
-            ...rec,
-            recordedBy: existing.recordedBy || rec.recordedBy || actor || undefined,
-            createdAt: existing.createdAt || rec.createdAt || existing.updatedAt || nowIso
-          }
-        : {
-            ...rec,
-            recordedBy: rec.recordedBy || actor || undefined,
-            createdAt: rec.createdAt || nowIso
-          };
+      const normalizedRec = normalizeAttendanceRecord(rec, rec.id) || rec;
+      const existing = existingMap.get(normalizedRec.id);
+      return sanitizeAttendanceForRules(
+        existing
+          ? {
+              ...normalizedRec,
+              recordedBy: existing.recordedBy || normalizedRec.recordedBy || actor || undefined,
+              createdAt: existing.createdAt || normalizedRec.createdAt || existing.updatedAt || nowIso
+            }
+          : {
+              ...normalizedRec,
+              recordedBy: normalizedRec.recordedBy || actor || undefined,
+              createdAt: normalizedRec.createdAt || nowIso
+            }
+      );
     });
 
+    const prevRecordsSnapshot = attendanceRecordsRef.current;
     setAttendanceRecords((prev) => {
       const map = new Map(prev.map((r) => [r.id, r]));
       stampedRecords.forEach((r) => map.set(r.id, r));
@@ -5012,13 +5513,33 @@ export default function App() {
       return next;
     });
 
-    await Promise.all(
-      stampedRecords.map((rec) =>
-        cloudSet(['staff_attendance', String(rec.id)], rec).catch((err) => {
-          void reportCloudError(err, CloudOperationType.WRITE, `staff_attendance/${rec.id}`);
-        })
-      )
-    );
+    try {
+      await Promise.all(
+        stampedRecords.map((rec) =>
+          cloudSet(['staff_attendance', String(rec.id)], rec, undefined, false, true)
+        )
+      );
+    } catch (err) {
+      setAttendanceRecords(prevRecordsSnapshot);
+      try {
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
+      } catch {}
+      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
+      const isQuota = isCloudQuotaError(err);
+      showAppToast(
+        lang === 'bn' ? 'হাজিরা ক্লাউডে সেভ হয়নি' : 'Attendance Cloud Sync Failed',
+        isQuota
+          ? (lang === 'bn'
+              ? 'ফায়ারবেসের দৈনিক ফ্রি রাইট কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি।'
+              : 'Daily Firestore write quota exceeded — attendance was not synced to cloud.')
+          : (lang === 'bn'
+              ? 'সার্ভার সমস্যার কারণে হাজিরা ক্লাউডে সেভ হয়নি। পুনরায় চেষ্টা করুন।'
+              : 'Could not save attendance to cloud. Please retry.'),
+        'amber'
+      );
+      void reportCloudError(err, CloudOperationType.WRITE, 'staff_attendance/bulk');
+      throw err;
+    }
 
     logAction(
       'Bulk Attendance Updated',
@@ -5053,6 +5574,7 @@ export default function App() {
       });
     }
 
+    const prevRecordsSnapshot = attendanceRecordsRef.current;
     setAttendanceRecords((prev) => {
       const next = prev.filter((r) => r.id !== recordId);
       try {
@@ -5061,9 +5583,16 @@ export default function App() {
       return next;
     });
 
-    await cloudDelete(['staff_attendance', String(recordId)]).catch((err) => {
+    try {
+      await cloudDelete(['staff_attendance', String(recordId)], false, true);
+    } catch (err) {
+      setAttendanceRecords(prevRecordsSnapshot);
+      try {
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
+      } catch {}
       void reportCloudError(err, CloudOperationType.DELETE, `staff_attendance/${recordId}`);
-    });
+      throw err;
+    }
 
     logAction('Deleted Attendance Record', 'হাজিরা/ছুটি রেকর্ড রিসাইকেল বিনে পাঠানো হয়েছে', `আইডি: ${recordId}`);
   };
@@ -5131,6 +5660,8 @@ export default function App() {
       throw err;
     });
 
+    seenPopupNoticeIdsRef.current?.add(cleanNotice.id);
+
     if (alsoSendToNotifCenter) {
       const now = new Date();
       const monthsBnMap: Record<string, string> = {
@@ -5149,6 +5680,18 @@ export default function App() {
         type: cleanNotice.priority === 'urgent' ? 'alert' : 'info',
         image: cleanNotice.imageUrl
       });
+    } else if (cleanNotice.isActive && !popupNotices.some((n) => n.id === cleanNotice.id)) {
+      void sendFcmNotification(
+        cleanNotice.title || 'জরুরি নোটিশ',
+        cleanNotice.message || 'নতুন নোটিশ প্রকাশিত হয়েছে',
+        {
+          popupId: cleanNotice.id,
+          priority: cleanNotice.priority || 'important',
+          link: '/#notifications'
+        },
+        true,
+        cleanNotice.imageUrl
+      );
     }
 
     logAction('Popup Notice Published', 'পপ-আপ নোটিশ প্রকাশ', cleanNotice.title);
@@ -5411,7 +5954,7 @@ export default function App() {
           <div className="fixed top-3 right-3 z-[250]">
             <button
               type="button"
-              onClick={() => setIsAdminUnlockLoginOpen(false)}
+              onClick={() => closeOverlayViaBack(() => setIsAdminUnlockLoginOpen(false))}
               className="px-3.5 py-2 rounded-xl bg-slate-900/90 dark:bg-slate-800 text-white text-xs font-bold shadow-lg border border-white/15 flex items-center gap-1.5 hover:bg-slate-800 active:scale-95 transition-all"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -5430,6 +5973,7 @@ export default function App() {
               footerConfig={footerConfig}
               banners={banners}
               adminAvatar={adminAvatar}
+              loginThemeConfig={loginThemeConfig}
               sessionNotice={
                 lang === 'bn'
                   ? 'অ্যাপ সাময়িকভাবে লক অবস্থায় আছে। শুধুমাত্র অ্যাডমিন প্রবেশ করে আনলক করতে পারবেন।'
@@ -5438,11 +5982,14 @@ export default function App() {
               isVisitorModeEnabled={false}
               onClearSessionNotice={() => {}}
               onLanguageChange={setLang}
+              onSubViewChange={(isSubView) => {
+                isLoginSubViewActiveRef.current = isSubView;
+              }}
               onLoginSuccess={(loggedInUser) => {
                 handleLoginSuccess(loggedInUser);
                 setIsAdminUnlockLoginOpen(false);
               }}
-              onClose={() => setIsAdminUnlockLoginOpen(false)}
+              onClose={() => closeOverlayViaBack(() => setIsAdminUnlockLoginOpen(false))}
             />
           </React.Suspense>
         </div>
@@ -5461,7 +6008,10 @@ export default function App() {
           config={systemLock}
           lang={lang}
           previewMode={false}
-          onAdminLoginClick={() => setIsAdminUnlockLoginOpen(true)}
+          onAdminLoginClick={() => {
+            setIsAdminUnlockLoginOpen(true);
+            pushHistoryStep();
+          }}
         />
       </React.Suspense>
     );
@@ -5496,8 +6046,28 @@ export default function App() {
       {/* Full Screen Responsive App Container for Mobile Native App & Desktop PC Full-Screen */}
       <div className={`relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
         
-        {/* If Login View is explicitly requested */}
-        {isLoginOpen ? (
+        {/* PIN Reset Dedicated Full Page (NOT POPUP) */}
+        {isPinResetOpen ? (
+          <React.Suspense
+            fallback={
+              <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+                <div className="w-9 h-9 rounded-full border-4 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
+              </div>
+            }
+          >
+            <PinResetPage
+              lang={lang}
+              initialPhone={pinResetInitialPhone}
+              onBack={() => closeOverlayViaBack(() => setIsPinResetOpen(false))}
+              onResetComplete={(resetPhone, msgBn, msgEn) => {
+                safeStorage.setItem('protyasha_last_phone', resetPhone);
+                setPinResetInitialPhone(resetPhone);
+                setLoginSuccessNotice(lang === 'bn' ? msgBn : msgEn);
+                closeOverlayViaBack(() => setIsPinResetOpen(false));
+              }}
+            />
+          </React.Suspense>
+        ) : isLoginOpen ? (
           <React.Suspense
             fallback={
               <div className="min-h-screen flex items-center justify-center bg-white dark:bg-slate-900">
@@ -5510,7 +6080,10 @@ export default function App() {
               footerConfig={footerConfig}
               banners={banners}
               adminAvatar={adminAvatar}
+              loginThemeConfig={loginThemeConfig}
               sessionNotice={sessionNotice}
+              externalSuccessMsg={loginSuccessNotice}
+              onClearExternalSuccessMsg={() => setLoginSuccessNotice('')}
               isVisitorModeEnabled={isVisitorModeEnabled}
               visitorDisabledTitle={serviceStatuses.visitorMode?.title}
               visitorDisabledMessage={serviceStatuses.visitorMode?.customMessage}
@@ -5519,6 +6092,12 @@ export default function App() {
               onLoginSuccess={handleLoginSuccess}
               onSubViewChange={(isSubView) => {
                 isLoginSubViewActiveRef.current = isSubView;
+              }}
+              onOpenPinReset={(currentPhone) => {
+                setPinResetInitialPhone(currentPhone);
+                setLoginSuccessNotice('');
+                setIsPinResetOpen(true);
+                pushHistoryStep();
               }}
               onClose={() => {
                 // Only allow closing login modal if user already has an active session
@@ -5581,12 +6160,22 @@ export default function App() {
                   }}
                   onOpenProfile={() => {
                     sounds.playTap();
-                    setActiveTab('profile');
+                    setIsProfileOpen(true);
                     pushHistoryStep();
                   }}
                 />
                 <PullToRefresh onRefresh={refreshAllData} lang={lang}>
-                <ScenicLandscapeBanner lang={lang} weatherData={weatherData} />
+                <ScenicLandscapeBanner
+                  lang={lang}
+                  weatherData={weatherData}
+                  customImageUrl={heroCoverUrl}
+                  canEditCover={user?.role === 'admin'}
+                  onEditCover={() => {
+                    if (user?.role !== 'admin') return;
+                    setIsHeroCoverEditorOpen(true);
+                    pushHistoryStep();
+                  }}
+                />
 
                 {/* Tap to Check Balance Card */}
                 <BalanceCard balance={totalBalance} lang={lang} />
@@ -5619,21 +6208,23 @@ export default function App() {
                     const link = (banner.linkUrl || '').trim();
                     if (link === '#weather' || link === 'action:weather') {
                       setIsWeatherOpen(true);
+                      pushHistoryStep();
                     } else if (link === '#notifications' || link === 'action:notifications') {
                       setIsNotificationsOpen(true);
+                      pushHistoryStep();
                     } else if (link === '#home' || link === 'tab:home') {
-                      setActiveTab('home');
+                      navigateToTab('home');
                       setActivePortal(null);
                     } else if (link === '#transactions' || link === 'tab:transactions') {
                       if (!checkServiceAccess('transactions', 'সকল লেনদেন ও স্টেটমেন্ট')) return;
-                      setActiveTab('transactions');
+                      navigateToTab('transactions');
                       setActivePortal(null);
                     } else if (link === '#ledger' || link === 'tab:ledger') {
                       if (!checkServiceAccess('ledger', 'অডিট ও রিপোর্ট খাতা')) return;
-                      setActiveTab('ledger');
+                      navigateToTab('ledger');
                       setActivePortal(null);
                     } else if (link === '#profile' || link === 'tab:profile') {
-                      setActiveTab('profile');
+                      navigateToTab('profile');
                       setActivePortal(null);
                     } else if (link.startsWith('#portal:') || link.startsWith('portal:')) {
                       const portal = link.replace(/^#?portal:/, '') as any;
@@ -5647,11 +6238,12 @@ export default function App() {
                       }
                       if (!checkServiceAccess('transactions', 'সকল লেনদেন ও স্টেটমেন্ট')) return;
                       setActivePortal(portal);
+                      pushHistoryStep();
                     } else if (link.startsWith('#category:') || link.startsWith('category:')) {
                       if (!checkServiceAccess('transactions', 'সকল লেনদেন ও স্টেটমেন্ট')) return;
                       const cat = link.replace(/^#?category:/, '');
                       setSelectedMethodFilter(cat === 'all' ? '' : cat);
-                      setActiveTab('transactions');
+                      navigateToTab('transactions');
                       setActivePortal(null);
                     } else if (link === '#offer' || link === '#store' || link === '#help' || link.startsWith('action:')) {
                       if (user?.role === 'admin') {
@@ -5659,15 +6251,15 @@ export default function App() {
                       } else {
                         setIsNotificationsOpen(true);
                       }
+                      pushHistoryStep();
                     } else if (link.startsWith('tel:')) {
                       window.location.href = link;
                     } else if (link.startsWith('http')) {
                       window.open(link, '_blank');
                     } else {
                       if (!checkServiceAccess('transactions', 'সকল লেনদেন ও স্টেটমেন্ট')) return;
-                      setActiveTab('transactions');
+                      navigateToTab('transactions');
                     }
-                    pushHistoryStep();
                   }}
                   onOpenBannerManager={() => {
                     if (user?.role === 'admin') {
@@ -5728,17 +6320,25 @@ export default function App() {
                     }).length
                   }
                   todayPresentCount={(() => {
+                    void nonStaffUsersVersion;
                     const d = new Date();
                     const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                    return attendanceRecords.filter(
-                      (r) =>
-                        r.date === todayKey &&
-                        (r.status === 'present' || r.status === 'late' || r.status === 'half_day')
-                    ).length;
+                    const active = deduplicateStaffAccounts(staffAccounts.filter(isActualStaffAccount), staffLinks);
+                    const resolver = buildAttendanceResolver(active, staffAccounts, staffLinks, loginUsers);
+                    const presentKeys = new Set<string>();
+                    attendanceRecords.forEach((rawRec) => {
+                      const r = normalizeAttendanceRecord(rawRec, rawRec?.id);
+                      if (!r || r.date !== todayKey) return;
+                      if (r.status === 'present' || r.status === 'late' || r.status === 'half_day') {
+                        const resolved = resolver.resolvePrimaryStaff(r);
+                        presentKeys.add(resolved ? String(resolved.id) : String(r.staffId));
+                      }
+                    });
+                    return presentKeys.size;
                   })()}
                   totalStaffCount={(() => {
                     void nonStaffUsersVersion;
-                    return staffAccounts.filter(isActualStaffAccount).length;
+                    return deduplicateStaffAccounts(staffAccounts.filter(isActualStaffAccount), staffLinks).length;
                   })()}
                   onOpenSupportTickets={() => {
                     if (!checkServiceAccess('supportTickets', 'সাপোর্ট টিকেট ও কমপ্লেইন')) return;
@@ -5767,8 +6367,7 @@ export default function App() {
                   onSelectMethod={(m) => {
                     if (!checkServiceAccess('transactions', 'সকল লেনদেন ও স্টেটমেন্ট')) return;
                     setSelectedMethodFilter(m);
-                    setActiveTab('transactions');
-                    pushHistoryStep();
+                    navigateToTab('transactions');
                   }}
                   onOpenChannelManager={() => {
                     if (user?.role === 'admin') {
@@ -5824,8 +6423,7 @@ export default function App() {
                   }}
                   onOpenLedger={() => {
                     if (!checkServiceAccess('ledger', 'অডিট ও রিপোর্ট খাতা')) return;
-                    setActiveTab('ledger');
-                    pushHistoryStep();
+                    navigateToTab('ledger');
                   }}
                   onOpenStaffManager={() => {
                     if (!checkServiceAccess('staffManager', 'স্টাফ কালেকশন ও কোম্পানি পাওনা')) return;
@@ -5924,7 +6522,7 @@ export default function App() {
                         setCurrentMonthIndex((m) => m + 1);
                       }
                     }}
-                    onClose={() => setActiveTab('home')}
+                    onClose={() => closeOverlayViaBack(() => setActiveTab('home'))}
                   />
                 </React.Suspense>
               </div>
@@ -5960,6 +6558,14 @@ export default function App() {
                   onOpenFooterSettings={() => {
                     if (user?.role === 'admin') {
                       setIsFooterSettingsOpen(true);
+                      pushHistoryStep();
+                    } else {
+                      openLoginView();
+                    }
+                  }}
+                  onOpenLoginThemeManager={() => {
+                    if (user?.role === 'admin') {
+                      setIsLoginThemeManagerOpen(true);
                       pushHistoryStep();
                     } else {
                       openLoginView();
@@ -6053,6 +6659,7 @@ export default function App() {
                   liveUnregisteredUsersCount={livePresenceStats.unregistered}
                   ipLogsCount={ipLogs.length}
                   securityThreatCount={user?.role === 'admin' ? securityThreats.length : 0}
+                  pendingOtpCount={user?.role === 'admin' ? pendingOtpCount : 0}
                   onLogout={handleLogout}
                   onClose={() => closeOverlayViaBack(() => setActiveTab('home'))}
                 />
@@ -6071,8 +6678,7 @@ export default function App() {
                 } else if (tab === 'ledger') {
                   if (!checkServiceAccess('ledger', 'অডিট ও রিপোর্ট খাতা')) return;
                 }
-                setActiveTab(tab);
-                pushHistoryStep();
+                navigateToTab(tab);
               }}
               onQuickEntry={(type) => {
                 if (canAddTransactions(user)) {
@@ -6112,6 +6718,7 @@ export default function App() {
             staffAccounts={staffAccounts}
             staffLinks={staffLinks}
             presenceRecords={presenceRecords}
+            activeSessions={activeDeviceSessions}
             onClose={() => closeOverlayViaBack(() => setIsUserManagementOpen(false))}
             onSubViewChange={(isSubView) => {
               isUserMgmtSubViewActiveRef.current = isSubView;
@@ -6148,7 +6755,7 @@ export default function App() {
                     permissions: updatedUser.role === 'sub-admin' ? updatedUser.permissions : undefined
                   };
                   try {
-                    safeStorage.setItem('protyasha_user', JSON.stringify(nextSession));
+                    safeStorage.setCriticalItem('protyasha_user', JSON.stringify(nextSession));
                   } catch {}
                   return nextSession;
                 });
@@ -6249,6 +6856,79 @@ export default function App() {
           />
         )}
 
+        {/* Admin Home Hero Cover Editor Modal */}
+        {user?.role === 'admin' && isHeroCoverEditorOpen && (
+          <HeroCoverEditorModal
+            isOpen={isHeroCoverEditorOpen}
+            lang={lang}
+            currentImageUrl={heroCoverUrl}
+            onClose={() => closeOverlayViaBack(() => setIsHeroCoverEditorOpen(false))}
+            onSave={async (nextUrl) => {
+              if (user?.role !== 'admin') return;
+              const cleanUrl = (nextUrl || '').trim();
+              const prevUrl = heroCoverUrl;
+              setHeroCoverUrl(cleanUrl);
+              try {
+                if (cleanUrl && (!cleanUrl.startsWith('data:') || cleanUrl.length <= 60000)) {
+                  safeStorage.setItem('protyasha_hero_cover_url', cleanUrl);
+                } else {
+                  safeStorage.removeItem('protyasha_hero_cover_url');
+                }
+              } catch {}
+              if (cleanUrl.startsWith('data:image/')) {
+                await savePersistentImage('hero_cover', cleanUrl);
+              } else {
+                await deletePersistentImage('hero_cover');
+              }
+
+              try {
+                await cloudSet(
+                  ['settings', 'hero_cover'],
+                  {
+                    imageUrl: cleanUrl,
+                    isCustom: Boolean(cleanUrl),
+                    updatedAt: new Date().toISOString(),
+                    updatedBy: String(user?.name || 'Admin').slice(0, 120)
+                  },
+                  undefined,
+                  false,
+                  true
+                );
+              } catch (err) {
+                setHeroCoverUrl(prevUrl);
+                try {
+                  if (prevUrl && (!prevUrl.startsWith('data:') || prevUrl.length <= 60000)) {
+                    safeStorage.setItem('protyasha_hero_cover_url', prevUrl);
+                  } else {
+                    safeStorage.removeItem('protyasha_hero_cover_url');
+                  }
+                } catch {}
+                if (prevUrl.startsWith('data:image/')) {
+                  await savePersistentImage('hero_cover', prevUrl);
+                } else {
+                  await deletePersistentImage('hero_cover');
+                }
+                void reportCloudError(err, CloudOperationType.WRITE, 'settings/hero_cover');
+                throw err;
+              }
+
+              logAction(
+                'Home Cover Updated',
+                cleanUrl ? 'মেইন পেইজের কভার ছবি পরিবর্তন' : 'মেইন পেইজের কভার ডিফল্টে রিসেট',
+                cleanUrl ? (cleanUrl.startsWith('data:image/gif') ? 'Animated GIF (Device)' : cleanUrl.startsWith('data:') ? 'Device Image' : cleanUrl.slice(0, 120)) : 'Default Scenic Banner'
+              );
+              showToast(
+                lang === 'bn'
+                  ? cleanUrl
+                    ? '✅ মেইন পেইজের কভার ছবি সবার জন্য আপডেট হয়েছে'
+                    : '✅ ডিফল্ট কভার ছবি ফিরিয়ে আনা হয়েছে'
+                  : '✅ Home cover banner updated',
+                'success'
+              );
+            }}
+          />
+        )}
+
         {/* Admin Channel Manager Modal */}
         {user?.role === 'admin' && isChannelManagerOpen && (
           <ChannelManagerModal
@@ -6324,6 +7004,9 @@ export default function App() {
             systemLock={systemLock}
             lang={lang}
             onClose={() => closeOverlayViaBack(() => setIsServiceManagerOpen(false))}
+            onSubViewChange={(isSubView) => {
+              isServiceManagerSubViewActiveRef.current = isSubView;
+            }}
             onSaveServiceStatuses={(updated) => {
               handleSaveServiceStatuses(updated);
               logAction('Updated Services', 'সেবা স্ট্যাটাস পরিবর্তন', 'সেবা সক্রিয়/নিষ্ক্রিয় ও নোটিশ আপডেট');
@@ -6507,13 +7190,22 @@ export default function App() {
           />
         )}
 
-        {/* Profile Full View Modal */}
+        {/* Profile-Only Overlay View (From Main Page Top-Left Profile Tap) */}
         {isProfileOpen && (
+          <React.Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 bg-slate-100 dark:bg-slate-950 text-slate-500">
+                <div className="w-8 h-8 rounded-full border-3 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
+                <span className="text-xs font-bold">{lang === 'bn' ? 'প্রোফাইল লোড হচ্ছে...' : 'Loading profile...'}</span>
+              </div>
+            }
+          >
           <ProfileView
             user={user}
             lang={lang}
             theme={theme}
             adminAvatar={adminAvatar}
+            isProfileOnly={true}
             isSystemLocked={systemLock.isLocked}
             onToggleTheme={() =>
               saveAndApplyAppearance((prev) => ({
@@ -6557,6 +7249,14 @@ export default function App() {
             onOpenFooterSettings={() => {
               if (user?.role === 'admin') {
                 setIsFooterSettingsOpen(true);
+                pushHistoryStep();
+              } else {
+                openLoginView();
+              }
+            }}
+            onOpenLoginThemeManager={() => {
+              if (user?.role === 'admin') {
+                setIsLoginThemeManagerOpen(true);
                 pushHistoryStep();
               } else {
                 openLoginView();
@@ -6620,9 +7320,11 @@ export default function App() {
             liveUnregisteredUsersCount={livePresenceStats.unregistered}
             ipLogsCount={ipLogs.length}
             securityThreatCount={user?.role === 'admin' ? securityThreats.length : 0}
+            pendingOtpCount={user?.role === 'admin' ? pendingOtpCount : 0}
             onLogout={handleLogout}
             onClose={() => closeOverlayViaBack(() => setIsProfileOpen(false))}
           />
+          </React.Suspense>
         )}
 
         {/* Recycle Bin Modal */}
@@ -6649,6 +7351,7 @@ export default function App() {
             logs={auditLogs}
             ipLogs={ipLogs}
             presenceRecords={presenceRecords}
+            activeSessions={activeDeviceSessions}
             securityThreats={securityThreats}
             securityBlocklist={securityBlocklist}
             isAdmin={user?.role === 'admin'}
@@ -6743,6 +7446,70 @@ export default function App() {
           />
         )}
 
+        {/* Admin Login Page Templates, Logo & Copy Controller */}
+        {user?.role === 'admin' && isLoginThemeManagerOpen && (
+          <LoginThemeManagerModal
+            isOpen={isLoginThemeManagerOpen}
+            lang={lang}
+            currentConfig={loginThemeConfig}
+            footerConfig={footerConfig}
+            adminAvatar={adminAvatar}
+            onClose={() => closeOverlayViaBack(() => setIsLoginThemeManagerOpen(false))}
+            onSubViewChange={(isSubView) => {
+              isLoginThemeSubViewActiveRef.current = isSubView;
+            }}
+            onSave={async (nextCfg) => {
+              const prevCfg = loginThemeConfig;
+              const payload: LoginThemeConfig = {
+                ...mergeLoginThemeConfig(nextCfg),
+                updatedAt: new Date().toISOString(),
+                updatedBy: user?.name || 'Admin'
+              };
+              setLoginThemeConfig(payload);
+              try {
+                const themeForLocal = payload.logoUrl.startsWith('data:')
+                  ? { ...payload, logoUrl: '' }
+                  : payload;
+                safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(themeForLocal));
+              } catch {}
+              if (payload.logoUrl.startsWith('data:image/')) {
+                await savePersistentImage(LOGIN_LOGO_IMAGE_KEY, payload.logoUrl);
+              } else {
+                await deletePersistentImage(LOGIN_LOGO_IMAGE_KEY);
+              }
+              try {
+                await cloudSet(
+                  ['settings', 'login_theme_config'],
+                  payload as unknown as Record<string, any>,
+                  undefined,
+                  false,
+                  true
+                );
+                logAction(
+                  'Updated Login Design',
+                  'লগইন ডিজাইন পরিবর্তন',
+                  `Template: ${payload.templateId}`
+                );
+              } catch (err) {
+                setLoginThemeConfig(prevCfg);
+                if (prevCfg.logoUrl.startsWith('data:image/')) {
+                  await savePersistentImage(LOGIN_LOGO_IMAGE_KEY, prevCfg.logoUrl);
+                } else {
+                  await deletePersistentImage(LOGIN_LOGO_IMAGE_KEY);
+                }
+                try {
+                  const prevForLocal = prevCfg.logoUrl.startsWith('data:')
+                    ? { ...prevCfg, logoUrl: '' }
+                    : prevCfg;
+                  safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(prevForLocal));
+                } catch {}
+                void reportCloudError(err, CloudOperationType.WRITE, 'settings/login_theme_config');
+                throw err;
+              }
+            }}
+          />
+        )}
+
         {/* Change PIN Modal */}
         {isChangePinOpen && (
           <ChangePinModal
@@ -6770,9 +7537,13 @@ export default function App() {
             onSubViewChange={(isSubView) => {
               isWeatherSubViewActiveRef.current = isSubView;
             }}
-            onSendWeatherNotification={(notif) => {
-              handleSendNotification(notif);
-            }}
+            onSendWeatherNotification={
+              user?.role === 'admin'
+                ? (notif) => {
+                    handleSendNotification(notif);
+                  }
+                : undefined
+            }
             onLocationChanged={() => {
               import('./utils/weatherService').then(({ getUserPreferredDistrict, fetchLiveWeather, detectPreciseLocation }) => {
                 const preferred = getUserPreferredDistrict();
@@ -6807,9 +7578,13 @@ export default function App() {
                 setPrayerInitialView('daily');
               })
             }
-            onSendNotification={(notif) => {
-              handleSendNotification(notif);
-            }}
+            onSendNotification={
+              user?.role === 'admin'
+                ? (notif) => {
+                    handleSendNotification(notif);
+                  }
+                : undefined
+            }
             onPushLocalNotification={handlePushLocalNotification}
             onLocationChanged={() => {
               import('./utils/weatherService').then(({ getUserPreferredDistrict, fetchLiveWeather, detectPreciseLocation }) => {
@@ -6845,6 +7620,7 @@ export default function App() {
             onSaveStaffAccounts={handleSaveStaffAccounts}
             quickHisabOwners={quickHisabOwners}
             onSaveOwners={handleSaveQuickHisabOwners}
+            attendanceRecords={attendanceRecords}
             onClose={() => closeOverlayViaBack(() => setIsQuickHisabOpen(false))}
             onSubViewChange={(isSubView) => {
               isQuickHisabSubViewActiveRef.current = isSubView;
@@ -6997,29 +7773,50 @@ export default function App() {
         )}
         {/* Custom Delete Confirmation Modal */}
         {deleteTrx && (
-          <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 w-full max-w-sm text-center shadow-2xl">
-              <div className="w-16 h-16 rounded-full bg-rose-100 dark:bg-rose-950 flex items-center justify-center mx-auto mb-4">
-                <Trash2 className="w-8 h-8 text-rose-600" />
+          <div
+            onClick={() => closeOverlayViaBack(() => setDeleteTrx(null))}
+            className="fixed inset-0 z-[100] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              role="alertdialog"
+              aria-modal="true"
+              className="relative bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/90 dark:border-slate-800 p-6 w-full max-w-sm text-center shadow-2xl animate-in zoom-in-95 duration-150"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-900/60 flex items-center justify-center mx-auto mb-4">
+                <Trash2 className="w-7 h-7 text-[#E52E2E] dark:text-rose-400" />
               </div>
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
-                {lang === 'bn' ? 'মুছে ফেলতে চান?' : 'Confirm Delete?'}
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white mb-2">
+                {lang === 'bn' ? 'লেনদেনটি মুছে ফেলতে চান?' : 'Delete This Transaction?'}
               </h3>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-                {lang === 'bn' ? 'এই লেনদেনটি রিসাইকেল বিনে স্থানান্তর করা হবে।' : 'This transaction will be moved to the recycle bin.'}
+              <div className="mb-3 px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 text-left">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  {deleteTrx.person || (lang === 'bn' ? 'লেনদেন' : 'Transaction')}
+                </p>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {formatCurrency(deleteTrx.amount, lang)} • {deleteTrx.method} • {deleteTrx.date}
+                </p>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
+                {lang === 'bn'
+                  ? 'নিশ্চিত করলে এই লেনদেনটি রিসাইকেল বিনে স্থানান্তর করা হবে। প্রয়োজনে পরবর্তীতে পুনরুদ্ধার করা যাবে।'
+                  : 'Once confirmed, this transaction will be moved to the Recycle Bin where it can be restored later.'}
               </p>
-              <div className="flex gap-3">
+              <div className="flex gap-2.5">
                 <button
+                  type="button"
                   onClick={() => closeOverlayViaBack(() => setDeleteTrx(null))}
-                  className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition-colors cursor-pointer"
                 >
                   {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                 </button>
                 <button
+                  type="button"
                   onClick={confirmDelete}
-                  className="flex-1 py-3 rounded-xl bg-[#E52E2E] text-white font-bold"
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-[#E52E2E] hover:bg-rose-700 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md shadow-rose-600/20 transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  {lang === 'bn' ? 'ঠিক আছে' : 'OK'}
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'bn' ? 'হ্যাঁ, মুছুন' : 'Delete'}</span>
                 </button>
               </div>
             </div>

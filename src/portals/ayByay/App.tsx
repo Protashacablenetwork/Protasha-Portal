@@ -1897,7 +1897,7 @@ export function AyByayPortal({
             type: 'collection' as const,
             amount: settleAmount,
             date: payDate,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
             customerName: `${record.staffName} (${record.staffDesignation})`,
             note: `${monthTag} - ভাউচার: ${voucher}`,
             recordedBy: 'পে-রোল সিস্টেম',

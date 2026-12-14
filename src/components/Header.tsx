@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, ShieldCheck, Sun, Moon, CloudMoon, CloudRain, Cloud, CloudLightning } from 'lucide-react';
+import { Bell, Camera, ShieldCheck, Sun, Moon, CloudMoon, CloudRain, Cloud, CloudLightning } from 'lucide-react';
 import { Language, UserSession } from '../types';
 import { getGreeting, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
@@ -326,16 +326,34 @@ export const HeaderTopBar: React.FC<HeaderProps> = ({
   );
 };
 
-export const ScenicLandscapeBanner: React.FC<{ lang: Language; weatherData?: WeatherData | null }> = ({ weatherData }) => {
+export const ScenicLandscapeBanner: React.FC<{
+  lang: Language;
+  weatherData?: WeatherData | null;
+  customImageUrl?: string;
+  canEditCover?: boolean;
+  onEditCover?: () => void;
+}> = ({ lang, weatherData, customImageUrl, canEditCover, onEditCover }) => {
+  const cleanCustomUrl = (customImageUrl || '').trim();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cleanCustomUrl]);
+
+  const effectiveSrc = !imgFailed && cleanCustomUrl ? cleanCustomUrl : scenicLandscape;
+
   return (
     <div className="relative w-full overflow-hidden select-none">
-      <div className="h-56 sm:h-64 w-full">
+      <div className="relative h-56 sm:h-64 w-full">
         <img
-          src={scenicLandscape}
+          src={effectiveSrc}
           alt="Scenic Bangladeshi Landscape"
           decoding="async"
           fetchPriority="high"
           referrerPolicy="no-referrer"
+          onError={() => {
+            if (cleanCustomUrl) setImgFailed(true);
+          }}
           className="w-full h-full object-cover object-center"
         />
 
@@ -353,16 +371,38 @@ export const ScenicLandscapeBanner: React.FC<{ lang: Language; weatherData?: Wea
           }}
           className="absolute inset-x-0 bottom-0 h-24 pointer-events-none"
         />
+
+        {canEditCover && onEditCover && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              sounds.playTap();
+              onEditCover();
+            }}
+            aria-label={lang === 'bn' ? 'মেইন পেইজের কভার ছবি পরিবর্তন' : 'Edit Home Cover Banner'}
+            className="absolute bottom-8 right-3 sm:bottom-9 sm:right-6 z-10 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-950/85 text-white border border-white/25 backdrop-blur-md shadow-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+          >
+            <Camera className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>{lang === 'bn' ? 'ছবি পরিবর্তন' : 'Edit Cover'}</span>
+          </button>
+        )}
       </div>
     </div>
   );
 };
 
-export const Header: React.FC<HeaderProps> = (props) => {
+export const Header: React.FC<HeaderProps & { customImageUrl?: string; canEditCover?: boolean; onEditCover?: () => void }> = (props) => {
   return (
     <div className="relative w-full select-none">
       <HeaderTopBar {...props} />
-      <ScenicLandscapeBanner lang={props.lang} weatherData={props.weatherData} />
+      <ScenicLandscapeBanner
+        lang={props.lang}
+        weatherData={props.weatherData}
+        customImageUrl={props.customImageUrl}
+        canEditCover={props.canEditCover}
+        onEditCover={props.onEditCover}
+      />
     </div>
   );
 };

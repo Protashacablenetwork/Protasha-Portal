@@ -33,6 +33,7 @@ import {
   getTicketStatusLabel
 } from './TicketTrackingHelpers';
 import { sounds } from '../utils/audio';
+import { sendFcmNotification } from '../utils/fcmClient';
 
 interface PublicTicketTrackerProps {
   ticketId: string;
@@ -290,6 +291,18 @@ export const PublicTicketTracker: React.FC<PublicTicketTrackerProps> = ({
         },
         { merge: true }
       ).catch(() => {});
+
+      void sendFcmNotification(
+        `গ্রাহক বার্তা (#${ticket.ticketNumber || ticket.id}) • ${displayName}`,
+        text.slice(0, 220),
+        {
+          ticketId: String(ticket.id),
+          ticketNumber: String(ticket.ticketNumber || ''),
+          link: '/#notifications'
+        },
+        true
+      );
+
       sounds.playTap();
     } catch (err) {
       console.error('Public ticket chat send error:', err);

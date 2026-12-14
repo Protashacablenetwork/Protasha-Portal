@@ -46,15 +46,21 @@ function getDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+const MAX_LOCALSTORAGE_IMAGE_CHARS = 60000;
+
 /**
- * Save an image permanently to IndexedDB and mirror to safeStorage
+ * Save an image permanently to IndexedDB and mirror small images to safeStorage
  */
 export async function savePersistentImage(key: string, dataUrl: string): Promise<void> {
   if (!key || !dataUrl) return;
 
-  // 1. Save to safeStorage immediately for instant synchronous access
+  // 1. Save small images to safeStorage for synchronous boot, and keep large GIFs/covers in IndexedDB only
   try {
-    safeStorage.setItem(`protyasha_img_${key}`, dataUrl);
+    if (dataUrl.length <= MAX_LOCALSTORAGE_IMAGE_CHARS) {
+      safeStorage.setItem(`protyasha_img_${key}`, dataUrl);
+    } else {
+      safeStorage.removeItem(`protyasha_img_${key}`);
+    }
   } catch (e) {
     console.warn(`[ImageStorage] safeStorage quota reached for ${key}:`, e);
   }
@@ -98,10 +104,12 @@ export async function getPersistentImage(key: string): Promise<string | null> {
       req.onsuccess = () => {
         const result = req.result as string | undefined;
         if (result && result.startsWith('data:image/')) {
-          // Re-populate safeStorage if possible
-          try {
-            safeStorage.setItem(`protyasha_img_${key}`, result);
-          } catch {}
+          // Re-populate safeStorage only for small images
+          if (result.length <= MAX_LOCALSTORAGE_IMAGE_CHARS) {
+            try {
+              safeStorage.setItem(`protyasha_img_${key}`, result);
+            } catch {}
+          }
           resolve(result);
         } else {
           resolve(null);

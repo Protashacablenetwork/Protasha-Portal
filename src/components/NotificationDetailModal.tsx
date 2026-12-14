@@ -428,32 +428,43 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
   
       {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
-        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 w-full max-w-sm text-center shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-full bg-rose-100 dark:bg-rose-950 flex items-center justify-center mx-auto mb-4">
-              <Trash2 className="w-8 h-8 text-rose-600" />
+        <div
+          onClick={() => setShowDeleteConfirm(false)}
+          className="fixed inset-0 z-[100] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 w-full max-w-sm text-center shadow-2xl animate-in zoom-in-95 duration-150"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-900/50 flex items-center justify-center mx-auto mb-4">
+              <Trash2 className="w-7 h-7 text-[#E52E2E] dark:text-rose-400" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">
-              {isBn ? 'মুছে ফেলতে চান?' : 'Confirm Delete?'}
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white mb-2">
+              {isBn ? 'নোটিফিকেশনটি মুছে ফেলতে চান?' : 'Delete Notification?'}
             </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-6">
               {isBn ? 'এই নোটিফিকেশনটি স্থায়ীভাবে মুছে ফেলা হবে।' : 'This notification will be permanently deleted.'}
             </p>
-            <div className="flex gap-3">
+            <div className="flex gap-2.5">
               <button
+                type="button"
                 onClick={() => setShowDeleteConfirm(false)}
-                className="flex-1 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm cursor-pointer transition-colors"
               >
                 {isBn ? 'বাতিল' : 'Cancel'}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   if (onDelete) onDelete(notification.id);
                   onClose();
                 }}
-                className="flex-1 py-3 rounded-xl bg-[#E52E2E] text-white font-bold cursor-pointer"
+                className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-[#E52E2E] hover:bg-rose-700 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-md shadow-rose-600/20 cursor-pointer transition-all"
               >
-                {isBn ? 'ঠিক আছে' : 'OK'}
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>{isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}</span>
               </button>
             </div>
           </div>

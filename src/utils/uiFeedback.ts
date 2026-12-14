@@ -10,6 +10,9 @@ export interface FeedbackConfirmRequest {
   id: string;
   message: string;
   title?: string;
+  itemName?: string;
+  itemDetail?: string;
+  warningText?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -94,6 +97,9 @@ export function showToast(message: string, tone?: ToastTone): void {
 export interface ConfirmOptions {
   message?: string;
   title?: string;
+  itemName?: string;
+  itemDetail?: string;
+  warningText?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -116,6 +122,9 @@ export function showConfirm(
       id: `cfm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       message: String(normalized.message || ''),
       title: normalized.title,
+      itemName: normalized.itemName,
+      itemDetail: normalized.itemDetail,
+      warningText: normalized.warningText,
       confirmLabel: normalized.confirmLabel,
       cancelLabel: normalized.cancelLabel,
       destructive: normalized.destructive ?? normalized.danger ?? true,

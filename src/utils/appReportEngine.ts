@@ -1181,7 +1181,14 @@ export function buildAutomatedReportHtml(report: ComprehensivePeriodReport, lang
       </div>`
       : '';
 
-  const generatedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-US');
+  const generatedAt = new Date().toLocaleString(isBn ? 'bn-BD' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
 
   return `<!doctype html>
   <html lang="${lang}">

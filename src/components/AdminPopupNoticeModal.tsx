@@ -29,6 +29,7 @@ import {
 } from '../types';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
+import { showConfirm } from '../utils/uiFeedback';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { compressImage } from '../utils/imageCompressor';
 
@@ -105,7 +106,6 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
 
   const [expandedAckNoticeId, setExpandedAckNoticeId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   React.useEffect(() => {
@@ -749,7 +749,6 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
                   const acks = acknowledgementsByNotice[notice.id] || [];
                   const pMeta = getPriorityBadge(notice.priority);
                   const isAckExpanded = expandedAckNoticeId === notice.id;
-                  const isConfirmDelete = confirmDeleteId === notice.id;
 
                   return (
                     <div
@@ -873,9 +872,23 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               sounds.playTap();
-                              setConfirmDeleteId(isConfirmDelete ? null : notice.id);
+                              const ok = await showConfirm({
+                                title: isBn ? 'পপ-আপ নোটিশ মুছে ফেলবেন?' : 'Delete Popup Notice?',
+                                itemName: notice.title,
+                                itemDetail: notice.message.slice(0, 80),
+                                message: isBn
+                                  ? 'এই পপ-আপ নোটিশটি রিসাইকেল বিনে পাঠানো হবে। প্রয়োজনে পরে পুনরুদ্ধার করতে পারবেন।'
+                                  : 'This popup notice will be moved to the Recycle Bin.',
+                                confirmLabel: isBn ? 'হ্যাঁ, মুছুন' : 'Delete',
+                                cancelLabel: isBn ? 'বাতিল' : 'Cancel',
+                                destructive: true,
+                              });
+                              if (ok) {
+                                await onDeleteNotice(notice.id);
+                                showToast(isBn ? 'নোটিশ মুছে ফেলা হয়েছে' : 'Notice deleted');
+                              }
                             }}
                             className="h-8 w-8 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
                             title={isBn ? 'মুছুন' : 'Delete'}
@@ -884,35 +897,6 @@ export const AdminPopupNoticeModal: React.FC<AdminPopupNoticeModalProps> = ({
                           </button>
                         </div>
                       </div>
-
-                      {/* Inline Two-Step Delete Confirm */}
-                      {isConfirmDelete && (
-                        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                            {isBn ? 'এই পপ-আপ নোটিশটি স্থায়ীভাবে মুছবেন?' : 'Delete this popup notice?'}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                            >
-                              {isBn ? 'না' : 'No'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await onDeleteNotice(notice.id);
-                                setConfirmDeleteId(null);
-                                showToast(isBn ? 'নোটিশ মুছে ফেলা হয়েছে' : 'Notice deleted');
-                              }}
-                              className="h-7 px-2.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
-                            >
-                              {isBn ? 'হ্যাঁ, মুছুন' : 'Delete'}
-                            </button>
-                          </div>
-                        </div>
-                      )}
 
                       {/* Expanded Acknowledgement User List */}
                       {isAckExpanded && (

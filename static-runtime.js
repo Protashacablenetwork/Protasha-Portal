@@ -72,7 +72,7 @@
         link.crossOrigin = 'anonymous';
         link.href = coreUrls[i];
         document.head.appendChild(link);
-      } catch {}
+      } catch (_e) {}
     }
   })();
 
@@ -176,12 +176,12 @@
   try {
     if (typeof indexedDB !== 'undefined') {
       setTimeout(function () {
-        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v4'); } catch {}
-        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v5'); } catch {}
-        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v6'); } catch {}
+        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v4'); } catch (_e) {}
+        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v5'); } catch (_e) {}
+        try { indexedDB.deleteDatabase('pcn_static_runtime_cache_v6'); } catch (_e) {}
       }, 2000);
     }
-  } catch {}
+  } catch (_e) {}
 
   function openCacheDb() {
     if (cacheDbPromise) return cacheDbPromise;
@@ -190,7 +190,7 @@
         if (typeof indexedDB === 'undefined') return resolve(null);
         var req = indexedDB.open(CACHE_DB, 1);
         req.onupgradeneeded = function () {
-          try { req.result.createObjectStore(CACHE_STORE); } catch {}
+          try { req.result.createObjectStore(CACHE_STORE); } catch (_e) {}
         };
         req.onsuccess = function () { resolve(req.result); };
         req.onerror = function () { resolve(null); };
@@ -479,7 +479,7 @@
       splitting: false,
       format: 'esm',
       jsx: 'automatic',
-      target: ['es2020'],
+      target: ['chrome64', 'firefox67', 'safari11.1'],
       write: false,
       define: {
         'process.env.NODE_ENV': '"production"',
@@ -501,7 +501,7 @@
       return await import(blobUrl);
     } finally {
       setTimeout(function () {
-        try { URL.revokeObjectURL(blobUrl); } catch {}
+        try { URL.revokeObjectURL(blobUrl); } catch (_e) {}
       }, 15000);
     }
   }
@@ -582,13 +582,13 @@
             await cacheClearAll();
             var reloadFlag = 'pcn_rt_reload_' + freshSig;
             var reloaded = false;
-            try { reloaded = sessionStorage.getItem(reloadFlag) === '1'; } catch {}
+            try { reloaded = sessionStorage.getItem(reloadFlag) === '1'; } catch (_e) {}
             if (!reloaded) {
-              try { sessionStorage.setItem(reloadFlag, '1'); } catch {}
+              try { sessionStorage.setItem(reloadFlag, '1'); } catch (_e) {}
               window.location.reload();
             }
           }
-        } catch {}
+        } catch (_e) {}
       }, 1500);
       return;
     }

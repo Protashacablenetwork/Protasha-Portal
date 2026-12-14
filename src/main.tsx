@@ -16,7 +16,6 @@ const loadPublicTicketTracker = () =>
 
 const PublicTicketTracker = React.lazy(loadPublicTicketTracker);
 
-// Self-heal once if a lazy chunk fails to load transiently on mobile networks or right after deploy
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event: Event) => {
     try {
@@ -28,6 +27,26 @@ if (typeof window !== 'undefined') {
         window.location.reload();
       }
     } catch {}
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    const msg = reason instanceof Error ? reason.message : String(reason || '');
+    const code = (reason as any)?.code;
+    if (
+      code === 'resource-exhausted' ||
+      code === 8 ||
+      msg.includes('Quota limit exceeded') ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      msg.includes('Free daily write units')
+    ) {
+      event.preventDefault();
+      try {
+        import('./utils/firebase').then(({ setFirestoreQuotaExceeded }) => {
+          setFirestoreQuotaExceeded();
+        });
+      } catch {}
+    }
   });
 }
 

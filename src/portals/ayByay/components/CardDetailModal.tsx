@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { generateAyByayReportPdf, AyByayReportKind } from '../utils/ayByayReportPdf';
 import { AyByayReportPrintPortal, AyByayReportPrintData } from './AyByayReportPrintPortal';
+import { ConfirmModal } from './ConfirmModal';
 
 interface CardDetailModalProps {
   type: DashboardCardType | null;
@@ -70,6 +71,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
 
@@ -285,12 +287,19 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     });
   }, [displayedTxns]);
 
-  const handleDeleteItem = async (id: string, e: React.MouseEvent) => {
+  const handleDeleteItem = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!onDeleteTransaction) return;
-    setDeletingId(id);
+    setDeleteTargetId(id);
+  };
+
+  const confirmDeleteItem = async () => {
+    if (!deleteTargetId || !onDeleteTransaction) return;
+    const targetId = deleteTargetId;
+    setDeleteTargetId(null);
+    setDeletingId(targetId);
     try {
-      await onDeleteTransaction(id);
+      await onDeleteTransaction(targetId);
     } catch (err) {
       console.error('Delete error:', err);
     } finally {
@@ -734,6 +743,17 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
         isOpen={isPrinting}
         data={reportPayload}
         onAfterPrint={() => setIsPrinting(false)}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(deleteTargetId)}
+        title="লেনদেন মুছে ফেলার নিশ্চিতকরণ"
+        message="আপনি কি নিশ্চিত যে এই লেনদেনটি রিসাইকেল বিনে পাঠাতে চান?"
+        confirmText="হ্যাঁ, মুছুন"
+        cancelText="বাতিল"
+        type="danger"
+        onConfirm={confirmDeleteItem}
+        onCancel={() => setDeleteTargetId(null)}
       />
     </div>
   );

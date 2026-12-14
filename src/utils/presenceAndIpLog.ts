@@ -16,6 +16,7 @@ import {
 import {
   db,
   handleFirestoreError,
+  isFirestoreQuotaExceeded,
   OperationType,
   safeDeleteDoc,
   safeSetDoc
@@ -27,8 +28,9 @@ const CLIENT_IP_CACHE_KEY = 'protyasha_client_ip_info_v1';
 const LAUNCH_LOG_ID_KEY = 'protyasha_launch_ip_log_id_v1';
 const LOCAL_IP_LOGS_KEY = 'protyasha_local_ip_logs_v1';
 const IP_CACHE_TTL_MS = 20 * 60 * 1000;
-const HEARTBEAT_INTERVAL_MS = 25 * 1000;
-export const PRESENCE_ACTIVE_WINDOW_MS = 75 * 1000;
+const HEARTBEAT_INTERVAL_MS = 30 * 1000;
+export const PRESENCE_ACTIVE_WINDOW_MS = 300 * 1000;
+const LIVE_TABS_KEY = 'protyasha_live_presence_tabs_v1';
 
 export interface ResolvedNetworkInfo {
   ip: string;
@@ -46,8 +48,22 @@ function sanitizeShortText(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+const BN_DIGITS_MAP: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9'
+};
+
 export function normalizePhoneDigits(phone?: string): string {
-  const digits = String(phone || '').replace(/\D/g, '');
+  const ascii = String(phone || '').replace(/[০-৯]/g, (d) => BN_DIGITS_MAP[d] ?? d);
+  const digits = ascii.replace(/\D/g, '');
   if (digits.length > 11 && digits.startsWith('880')) {
     return '0' + digits.slice(3);
   }
@@ -307,6 +323,8 @@ export async function recordAppLaunchIpLog(params: {
 
   writeLocalIpLog(payload);
 
+  if (isFirestoreQuotaExceeded()) return;
+
   try {
     await safeSetDoc(doc(db, 'ip_access_logs', logId), payload, { merge: true });
   } catch (err) {
@@ -365,7 +383,7 @@ export async function clearAllIpAccessLogs(logs: IpAccessLog[]): Promise<void> {
   try {
     safeStorage.removeItem(LOCAL_IP_LOGS_KEY);
   } catch {}
-  if (!logs.length) return;
+  if (!logs.length || isFirestoreQuotaExceeded()) return;
   const chunkSize = 400;
   for (let i = 0; i < logs.length; i += chunkSize) {
     const batch = writeBatch(db);
@@ -374,7 +392,9 @@ export async function clearAllIpAccessLogs(logs: IpAccessLog[]): Promise<void> {
         batch.delete(doc(db, 'ip_access_logs', entry.id));
       }
     });
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch {}
   }
 }
 
@@ -432,14 +452,50 @@ export function startAppPresenceTracker(
     };
   };
 
-  const pushPresence = (isOnline: boolean) => {
+  let lastOnlinePushAt = 0;
+  const tabId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const syncLiveTabs = (removeSelf = false): number => {
+    try {
+      const now = Date.now();
+      const raw = window.localStorage?.getItem(LIVE_TABS_KEY);
+      const parsed: Record<string, number> = raw ? JSON.parse(raw) : {};
+      const next: Record<string, number> = {};
+      for (const [k, ts] of Object.entries(parsed)) {
+        if (k === tabId) continue;
+        if (typeof ts === 'number' && now - ts < 90_000) {
+          next[k] = ts;
+        }
+      }
+      if (!removeSelf) {
+        next[tabId] = now;
+      }
+      window.localStorage?.setItem(LIVE_TABS_KEY, JSON.stringify(next));
+      return Object.keys(next).length;
+    } catch {
+      return removeSelf ? 0 : 1;
+    }
+  };
+
+  const pushPresence = (isOnline: boolean, force = false) => {
     if (stopped && isOnline) return;
+    if (isOnline) {
+      syncLiveTabs(false);
+    }
+    if (isFirestoreQuotaExceeded()) return;
+    const now = Date.now();
+    if (isOnline && !force && lastOnlinePushAt > 0 && now - lastOnlinePushAt < 10_000) {
+      return;
+    }
+    if (isOnline) {
+      lastOnlinePushAt = now;
+    }
     const payload = buildPayload(isOnline);
     safeSetDoc(presenceRef, payload, { merge: true }).catch(() => {});
   };
 
   // Immediate presence write on app boot
-  pushPresence(true);
+  pushPresence(true, true);
 
   // Enrich with resolved IP & location once available
   resolveClientNetworkInfo()
@@ -451,14 +507,14 @@ export function startAppPresenceTracker(
       if (net.location) {
         resolvedLocation = net.location;
       }
-      pushPresence(true);
+      pushPresence(true, true);
     })
     .catch(() => {});
 
   const intervalId = window.setInterval(() => {
     if (stopped) return;
     if (document.visibilityState !== 'hidden') {
-      pushPresence(true);
+      pushPresence(true, true);
     }
   }, HEARTBEAT_INTERVAL_MS);
 
@@ -469,12 +525,33 @@ export function startAppPresenceTracker(
     }
   };
 
-  const handlePageExit = () => {
+  const handleWindowFocusOrOnline = () => {
     if (stopped) return;
-    pushPresence(false);
+    pushPresence(true);
+  };
+
+  const handleUserInteraction = () => {
+    if (stopped || document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastOnlinePushAt >= 25_000) {
+      pushPresence(true, true);
+    }
+  };
+
+  const handlePageExit = (ev?: Event) => {
+    if (stopped) return;
+    if (ev && 'persisted' in ev && (ev as PageTransitionEvent).persisted) return;
+    const remainingTabs = syncLiveTabs(true);
+    if (remainingTabs === 0) {
+      pushPresence(false, true);
+    }
   };
 
   document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('focus', handleWindowFocusOrOnline);
+  window.addEventListener('online', handleWindowFocusOrOnline);
+  window.addEventListener('pointerdown', handleUserInteraction, { passive: true });
+  window.addEventListener('keydown', handleUserInteraction, { passive: true });
   window.addEventListener('pagehide', handlePageExit);
   window.addEventListener('beforeunload', handlePageExit);
 
@@ -489,7 +566,7 @@ export function startAppPresenceTracker(
         currentState.user?.name !== next.user?.name;
       currentState = next;
       if (changed) {
-        pushPresence(true);
+        pushPresence(true, true);
       }
     },
     stop() {
@@ -497,9 +574,16 @@ export function startAppPresenceTracker(
       stopped = true;
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleWindowFocusOrOnline);
+      window.removeEventListener('online', handleWindowFocusOrOnline);
+      window.removeEventListener('pointerdown', handleUserInteraction);
+      window.removeEventListener('keydown', handleUserInteraction);
       window.removeEventListener('pagehide', handlePageExit);
       window.removeEventListener('beforeunload', handlePageExit);
-      safeSetDoc(presenceRef, buildPayload(false), { merge: true }).catch(() => {});
+      const remainingTabs = syncLiveTabs(true);
+      if (remainingTabs === 0) {
+        safeSetDoc(presenceRef, buildPayload(false), { merge: true }).catch(() => {});
+      }
     }
   };
 }

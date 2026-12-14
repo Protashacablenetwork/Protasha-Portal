@@ -120,7 +120,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
   return (
     <div className="fixed inset-0 z-[85] bg-slate-50 dark:bg-slate-950 overflow-y-auto animate-in fade-in duration-150">
       <header className="sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-2xl mx-auto px-4 py-3.5 space-y-3">
+        <div className="w-full px-4 sm:px-6 lg:px-10 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -144,7 +144,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
             </div>
           </div>
 
-          <div className="relative">
+          <div className="relative lg:w-96 shrink-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -157,9 +157,9 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
         </div>
       </header>
 
-      <main className="max-w-2xl mx-auto px-4 py-4 pb-16 space-y-5">
+      <main className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16 space-y-6">
         {/* Quick Support Actions */}
-        <section className="grid grid-cols-2 gap-2.5">
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {onOpenAiAssistant && (
             <button
               type="button"
@@ -241,13 +241,15 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
           )}
         </section>
 
+        {/* FAQs + Helpline Desktop Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* FAQs */}
-        <section className="space-y-2.5">
+        <section className="lg:col-span-8 space-y-2.5">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
             {isBn ? 'সচরাচর জিজ্ঞাসিত প্রশ্ন (FAQ)' : 'Frequently Asked Questions'}
           </h2>
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {filteredFaqs.map((faq) => {
               const isExpanded = openFaqId === faq.id || !!searchQuery.trim();
               return (
@@ -284,7 +286,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
         </section>
 
         {/* Official Helpline & Developer Footer Card */}
-        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-3 shadow-sm">
+        <section className="lg:col-span-4 lg:sticky lg:top-24 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 space-y-3 shadow-sm">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0">
               <PhoneCall className="w-5 h-5" />
@@ -318,6 +320,7 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
             </span>
           </div>
         </section>
+        </div>
       </main>
     </div>
   );

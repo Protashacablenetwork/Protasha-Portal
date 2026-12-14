@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.7.0';
-export const CURRENT_BUILD_NUMBER = 270;
+export const CURRENT_APP_VERSION = '2.8.0';
+export const CURRENT_BUILD_NUMBER = 280;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -21,20 +21,18 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-06',
-  titleBn: 'লাইভ ইউজার, আইপি লগ ও নোটিফিকেশন ছবি আপলোড আপডেট',
-  titleEn: 'Live Users, IP Logging & Notification Image Upload Update',
+  releaseDate: '2026-12-14',
+  titleBn: 'Firebase Cloud Messaging (FCM) পুশ ও ছবি-সহ নোটিফিকেশন আপডেট',
+  titleEn: 'Firebase Cloud Messaging (FCM) & Rich Image Notification Update',
   featuresBn: [
-    'অ্যাপ চালু করলেই নিবন্ধিত ও অনিবন্ধিত ভিজিটরের অটো আইপি (IP) লগ সংগ্রহ',
-    'অ্যাডমিন প্যানেলে রিয়েল-টাইম অনলাইন/অফলাইন স্ট্যাটাস ও মোট সক্রিয় ইউজার কাউন্টার',
-    'নতুন নোটিফিকেশন তৈরির সময় ডিভাইস গ্যালারি থেকে সরাসরি ছবি আপলোড সুবিধা',
-    'রিসাইকেল বিন অটো ৩০-দিন পরিচ্ছন্নতা ও আয়-ব্যয় কার্ড লেআউট উন্নয়ন'
+    'যেকোনো ব্রডকাস্ট নোটিশ, পপ-আপ নোটিশ, অ্যাপ আপডেট ও সাপোর্ট টিকেট বার্তা পাঠালেই স্বয়ংক্রিয়ভাবে ডিভাইসের নোটিফিকেশন বারে পুশ নোটিফিকেশন পৌঁছাবে',
+    'নোটিফিকেশনে সংযুক্ত ছবির লিংক ও ডিভাইস থেকে আপলোড করা ছবি সরাসরি ফোনের নোটিফিকেশন বারেও প্রদর্শিত হবে',
+    'অ্যান্ড্রয়েড অ্যাপ (APK/WebView) কনভার্সনের জন্য FCM চ্যানেল ও নেটিভ টোকেন রেজিস্ট্রেশন সাপোর্ট যুক্ত করা হয়েছে'
   ],
   featuresEn: [
-    'Automatic IP logging on app launch for both registered members and unregistered visitors',
-    'Real-time online/offline member status and live active user counter in Admin Panel',
-    'Direct image upload from device gallery inside the Admin Notification composer',
-    '30-day automatic recycle bin retention & improved Ay-Byay mobile layout'
+    'Automatic FCM push notifications to device notification bars for broadcasts, popup notices, app updates, and support ticket messages',
+    'Rich image support in notification bars for both external image URLs and uploaded device images',
+    'Added Android notification channel and native FCM token registration bridge for APK conversion'
   ]
 };
 
@@ -257,8 +255,8 @@ export function markVersionFeaturesAcknowledged(info: AppVersionInfo) {
 export function buildUpdateNotificationItem(result: UpdateCheckResult): NotificationItem {
   const { releaseInfo, status, latestVersion } = result;
   const now = new Date();
-  const timeBn = now.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' });
-  const timeEn = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const timeBn = now.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true });
+  const timeEn = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
 
   const featuresListBn = (releaseInfo.featuresBn.length > 0
     ? releaseInfo.featuresBn
