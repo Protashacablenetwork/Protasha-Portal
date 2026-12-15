@@ -39,7 +39,9 @@ import {
   Palette,
   Info,
   BookOpen,
-  LifeBuoy
+  LifeBuoy,
+  Share2,
+  Copy
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Language, SUB_ADMIN_PERMISSION_ITEMS, UserSession } from '../types';
@@ -242,6 +244,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
   const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
   const [isPreviewUpdateOpen, setIsPreviewUpdateOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [shareLinkCopied, setShareLinkCopied] = useState(false);
   const { settings: appearanceSettings, preset: activeAccentPreset } = useAppearanceSettings();
 
   useSubViewBack(
@@ -249,9 +253,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     (isEditModalOpen ? 1 : 0) +
       (isUpdateModalOpen ? 1 : 0) +
       (isAppearanceModalOpen ? 1 : 0) +
-      (isAboutAppModalOpen ? 1 : 0),
+      (isAboutAppModalOpen ? 1 : 0) +
+      (isShareModalOpen ? 1 : 0),
     () => {
-      if (isAboutAppModalOpen) {
+      if (isShareModalOpen) {
+        setIsShareModalOpen(false);
+      } else if (isAboutAppModalOpen) {
         setIsAboutAppModalOpen(false);
       } else if (isAppearanceModalOpen) {
         setIsAppearanceModalOpen(false);
@@ -264,6 +271,60 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     onSubViewChange,
     'profileView'
   );
+
+  const APP_SHARE_URL = 'https://protasha-protal-download.site.je/';
+
+  const copyShareUrlToClipboard = async (): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(APP_SHARE_URL);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = APP_SHARE_URL;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleShareApp = async () => {
+    sounds.playTap();
+    const shareTitle = isBn ? 'প্রত্যাশা ক্যাবল নেটওয়ার্ক অ্যাপ' : 'Protasha Cable Network App';
+    const shareText = isBn
+      ? 'প্রত্যাশা ক্যাবল নেটওয়ার্কের অ্যাপ ডাউনলোড ও ব্যবহার করতে এই লিংকে ভিজিট করুন:'
+      : 'Download & use the Protasha Cable Network app:';
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: APP_SHARE_URL
+        });
+        sounds.playSuccess();
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    const copied = await copyShareUrlToClipboard();
+    setShareLinkCopied(copied);
+    setIsShareModalOpen(true);
+    if (copied) {
+      sounds.playSuccess();
+    }
+  };
 
   const handleCheckForUpdate = async () => {
     sounds.playTap();
@@ -1724,6 +1785,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
                 <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
+
+              <button
+                type="button"
+                onClick={handleShareApp}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#0095FF] text-white flex items-center justify-center shrink-0 shadow-2xs">
+                    <Share2 className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      {isBn ? 'অ্যাপ শেয়ার' : 'Share App'}
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {isBn ? 'বন্ধুদের সাথে অ্যাপ শেয়ার করুন' : 'Recommend to friends'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
             </div>
           </div>
 
@@ -2729,6 +2811,86 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         lang={lang}
         onClose={() => setIsAboutAppModalOpen(false)}
       />
+
+      {/* Share App Modal (Fallback when native share sheet is unavailable) */}
+      {isShareModalOpen && (
+        <div
+          onClick={() => setIsShareModalOpen(false)}
+          className="fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4 animate-in slide-in-from-bottom-6 duration-200"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-[#0095FF] text-white flex items-center justify-center shadow-sm">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    {isBn ? 'অ্যাপ শেয়ার' : 'Share App'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isBn ? 'বন্ধুদের সাথে অ্যাপ ডাউনলোড লিংক শেয়ার করুন' : 'Share app link with friends'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+              <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 truncate">
+                {APP_SHARE_URL}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyShareUrlToClipboard();
+                  if (ok) {
+                    sounds.playSuccess();
+                    setShareLinkCopied(true);
+                  }
+                }}
+                className="shrink-0 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+              >
+                {shareLinkCopied ? <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{shareLinkCopied ? (isBn ? 'কপি হয়েছে' : 'Copied') : (isBn ? 'কপি করুন' : 'Copy')}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  (isBn
+                    ? 'প্রত্যাশা ক্যাবল নেটওয়ার্কের অ্যাপ ডাউনলোড ও ব্যবহার করতে এই লিংকে ভিজিট করুন: '
+                    : 'Download & use the Protasha Cable Network app: ') + APP_SHARE_URL
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => sounds.playTap()}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>{isBn ? 'WhatsApp শেয়ার' : 'WhatsApp'}</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(false)}
+                className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                {isBn ? 'বন্ধ করুন' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Admin Preview of In-App Update Rocket Modal */}
       {isPreviewUpdateOpen && (
