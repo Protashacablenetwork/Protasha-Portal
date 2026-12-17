@@ -53,6 +53,7 @@ import {
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { AUTHENTIC_HADITHS } from '../data/hadithData';
+import { showNotificationItemInDeviceBar, requestPushPermission } from '../utils/fcmClient';
 import { QuranViewer } from './QuranViewer';
 import { HadithViewer } from './HadithViewer';
 import { PrayerNiyatViewer } from './PrayerNiyatViewer';
@@ -253,7 +254,7 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     setFastingReminderEnabled(next);
     if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
       try {
-        await Notification.requestPermission();
+        await requestPushPermission({ districtBn: district.nameBn, districtEn: district.nameEn });
       } catch {}
     }
     showLocalToast(
@@ -263,21 +264,21 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     );
   };
 
-  const handleSendSehriIftarNotifNow = () => {
+  const handleSendSehriIftarNotifNow = async () => {
     if (!isAdmin) return;
     sounds.playTap();
     const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
-    const notif = buildSehriIftarScheduleNotification(district, timings, 'daily_schedule', {
-      idOverride: `fasting_manual_${citySlug}_${Date.now()}`,
-      locationSource
-    });
+    const notif: NotificationItem = {
+      ...buildSehriIftarScheduleNotification(district, timings, 'daily_schedule', {
+        idOverride: `fasting_manual_${citySlug}_${Date.now()}`,
+        locationSource
+      }),
+      isGlobal: true
+    };
 
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
       try {
-        new Notification(notif.titleBn, {
-          body: `সেহরি শেষ: ${timings.sehriEnd} · ইফতার: ${timings.maghrib} (${district.nameBn})`,
-          tag: notif.id
-        });
+        await requestPushPermission({ districtBn: district.nameBn, districtEn: district.nameEn });
       } catch {}
     }
 
@@ -286,6 +287,8 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     } else if (onPushLocalNotification) {
       onPushLocalNotification(notif);
     }
+
+    void showNotificationItemInDeviceBar(notif);
     showLocalToast(`${district.nameBn} জেলার সেহরি ও ইফতার সময়সূচী নোটিফিকেশন পাঠানো হয়েছে`, 4000);
   };
 

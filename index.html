@@ -2,13 +2,17 @@
 <html lang="bn">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
     <title>প্রত্যাশা ক্যাবল নেটওয়ার্ক</title>
     <meta name="description" content="প্রত্যাশা স্মার্ট ক্যাবল নেটওয়ার্ক ও লেনদেন ব্যবস্থাপনা - মোবাইল ফিনান্সিয়াল সার্ভিসেস স্টাইল হিসাব খাতা" />
     <meta property="og:title" content="প্রত্যাশা ক্যাবল নেটওয়ার্ক" />
     <meta property="og:description" content="প্রত্যাশা স্মার্ট ক্যাবল নেটওয়ার্ক ও লেনদেন ব্যবস্থাপনা - মোবাইল ফিনান্সিয়াল সার্ভিসেস স্টাইল হিসাব খাতা" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#04362c" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/bill-manager-logo.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
@@ -227,19 +231,28 @@
         var detailEl = document.getElementById('splash-detail');
         var actionsEl = document.getElementById('splash-actions');
 
-        // Auto-clean legacy Service Workers & CacheStorage so old cached bundles never override fresh builds
+        // Auto-clean legacy Service Workers & CacheStorage while strictly preserving firebase-messaging-sw.js for background push notifications
         try {
           if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
             navigator.serviceWorker.getRegistrations().then(function (regs) {
               if (!regs || !regs.length) return;
-              var hadController = !!navigator.serviceWorker.controller;
-              Promise.all(regs.map(function (r) { return r.unregister(); })).then(function (results) {
+              var legacyRegs = regs.filter(function (r) {
+                var sw = r.active || r.waiting || r.installing;
+                var url = (sw && sw.scriptURL) ? String(sw.scriptURL) : '';
+                return url.indexOf('firebase-messaging-sw.js') === -1;
+              });
+              if (!legacyRegs.length) return;
+              var ctrlUrl = (navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL) || '';
+              var hadLegacyController = !!ctrlUrl && ctrlUrl.indexOf('firebase-messaging-sw.js') === -1;
+              Promise.all(legacyRegs.map(function (r) { return r.unregister(); })).then(function (results) {
                 var removedAny = results && results.some(Boolean);
                 var clearCaches = (typeof caches !== 'undefined' && caches.keys)
-                  ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })
+                  ? caches.keys().then(function (ks) {
+                      return Promise.all(ks.filter(function (k) { return k.indexOf('pcn_fcm_') !== 0; }).map(function (k) { return caches.delete(k); }));
+                    })
                   : Promise.resolve();
                 clearCaches.then(function () {
-                  if (hadController && removedAny) {
+                  if (hadLegacyController && removedAny) {
                     var flagKey = 'pcn_sw_cleaned_279';
                     var already = false;
                     try { already = sessionStorage.getItem(flagKey) === '1'; } catch (e) {}
@@ -376,7 +389,7 @@
                         var pre = document.createElement('link');
                         pre.rel = 'preload';
                         pre.as = 'script';
-                        pre.href = './static-runtime.js?v=279';
+                        pre.href = './static-runtime.js?v=292';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -399,11 +412,11 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js?v=279', '/static-runtime.js?v=279');
+                        loadRuntime('./static-runtime.js?v=292', '/static-runtime.js?v=292');
                       };
 
                       // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
-                      var EXPECTED_BUILD = 279;
+                      var EXPECTED_BUILD = 292;
                       var probeBase = function (base) {
                         var checkWithMethod = function (method) {
                           var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -453,7 +466,7 @@
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
-                        var assetTag = '?v=279';
+                        var assetTag = '?v=292';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';

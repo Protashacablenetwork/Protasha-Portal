@@ -25,7 +25,11 @@ import {
   Copy,
   Unlock,
   Clock,
-  Ban
+  Ban,
+  Globe,
+  MapPin,
+  ChevronRight,
+  History
 } from 'lucide-react';
 import { db, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../utils/firebase';
 import { collection, getDocs, onSnapshot, doc, query, where } from 'firebase/firestore';
@@ -33,6 +37,7 @@ import {
   Language,
   AppUser,
   AppPresenceRecord,
+  IpAccessLog,
   StaffAccount,
   UserRole,
   UserSession,
@@ -67,8 +72,15 @@ import {
   DeviceSessionRecord
 } from '../utils/deviceSession';
 import {
+  PRESENCE_ACTIVE_WINDOW_MS,
   isPresenceLive,
   matchPresenceForUser,
+  matchIpLogsForUser,
+  getIpLogLaunchMs,
+  getIpLogLastUsedMs,
+  getIpLogSessionDurationMs,
+  computeUserUsageMetrics,
+  formatUsageMinutesText,
   normalizePhoneDigits
 } from '../utils/presenceAndIpLog';
 import { formatTime12HourFromMs, formatTransactionDate, toBengaliNumber } from '../utils/formatters';
@@ -87,6 +99,18 @@ import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { showConfirm } from '../utils/uiFeedback';
 
+interface DetailActivityTarget {
+  id: string;
+  name: string;
+  phone: string;
+  role: string;
+  status: 'active' | 'suspended';
+  avatarUrl?: string;
+  isRegistered: boolean;
+  deviceId?: string;
+  userObj?: AppUser;
+}
+
 interface UserManagementModalProps {
   isOpen: boolean;
   lang: Language;
@@ -94,6 +118,7 @@ interface UserManagementModalProps {
   staffAccounts?: StaffAccount[];
   staffLinks?: Record<string, string>;
   presenceRecords?: AppPresenceRecord[];
+  ipLogs?: IpAccessLog[];
   activeSessions?: Record<string, DeviceSessionRecord>;
   onClose: () => void;
   onUserUpdated?: (user: AppUser) => void;
@@ -107,12 +132,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   staffAccounts: propStaffAccounts,
   staffLinks: propStaffLinks,
   presenceRecords = [],
+  ipLogs = [],
   activeSessions: propActiveSessions,
   onClose,
   onUserUpdated,
   onSubViewChange
 }) => {
   const isBn = lang === 'bn';
+  const isViewerAdmin = currentUser?.role === 'admin';
 
   const effectiveStaffList = React.useMemo(() => {
     const raw = Array.isArray(propStaffAccounts) && propStaffAccounts.length > 0
@@ -124,7 +151,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   const [users, setUsers] = useState<AppUser[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'online' | 'sub-admin' | 'staff' | 'user' | 'admin'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'online' | 'sub-admin' | 'staff' | 'user' | 'admin' | 'visitor'>('all');
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
@@ -135,6 +162,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   );
   const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [selectedDetailTarget, setSelectedDetailTarget] = useState<DetailActivityTarget | null>(null);
 
   // Editing User State
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
@@ -160,11 +188,13 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   useSubViewBack(
     isOpen,
-    editingUser || isAddingNew ? 1 : activeMgmtTab === 'otp' ? 1 : 0,
+    editingUser || isAddingNew || selectedDetailTarget ? 1 : activeMgmtTab === 'otp' ? 1 : 0,
     () => {
       if (editingUser || isAddingNew) {
         setEditingUser(null);
         setIsAddingNew(false);
+      } else if (selectedDetailTarget) {
+        setSelectedDetailTarget(null);
       } else if (activeMgmtTab === 'otp') {
         setActiveMgmtTab('users');
       }
@@ -224,10 +254,17 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setSelectedDetailTarget(null);
+      return;
+    }
     loadUsers();
     setErrorMsg('');
     setSuccessMsg('');
+    if (!isViewerAdmin) {
+      if (activeMgmtTab === 'otp') setActiveMgmtTab('users');
+      if (roleFilter === 'visitor') setRoleFilter('all');
+    }
 
     let unsub: (() => void) | null = null;
     try {
@@ -257,18 +294,20 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     } catch {}
 
     let unsubOtpRequests: (() => void) | null = null;
-    try {
-      unsubOtpRequests = subscribePinResetRequests((items) => {
-        setOtpRequests(items);
-      });
-    } catch {}
-
     let unsubOtpBlocks: (() => void) | null = null;
-    try {
-      unsubOtpBlocks = subscribeOtpDeviceBlocks((items) => {
-        setOtpBlocks(items);
-      });
-    } catch {}
+    if (isViewerAdmin) {
+      try {
+        unsubOtpRequests = subscribePinResetRequests((items) => {
+          setOtpRequests(items);
+        });
+      } catch {}
+
+      try {
+        unsubOtpBlocks = subscribeOtpDeviceBlocks((items) => {
+          setOtpBlocks(items);
+        });
+      } catch {}
+    }
 
     const ticker = window.setInterval(() => setNowMs(Date.now()), 10_000);
 
@@ -279,7 +318,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       if (unsubOtpRequests) unsubOtpRequests();
       if (unsubOtpBlocks) unsubOtpBlocks();
     };
-  }, [isOpen]);
+  }, [isOpen, isViewerAdmin]);
 
   useEffect(() => {
     if (propActiveSessions && Object.keys(propActiveSessions).length > 0) {
@@ -288,50 +327,41 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   }, [propActiveSessions]);
 
   const directoryUsers = React.useMemo(() => {
-    const merged: AppUser[] = [...users];
-    const seenIds = new Set(merged.map((u) => String(u.id || '').trim()).filter(Boolean));
-    const seenPhones = new Set(merged.map((u) => normalizePhoneDigits(u.phone)).filter(Boolean));
+    const rawList: AppUser[] = [...users];
     const links = propStaffLinks || readCachedStaffLinks();
     const linkedStaffIds = new Set(
-      merged
+      rawList
         .map((u) => links[u.id])
         .filter(Boolean)
     );
 
-    // Ensure default admin account is represented if missing from users collection
-    for (const defUser of initialAppUsers) {
-      if (defUser.role !== 'admin') continue;
-      const ph = normalizePhoneDigits(defUser.phone);
-      if (!seenIds.has(defUser.id) && (!ph || !seenPhones.has(ph))) {
-        merged.unshift(defUser);
-        seenIds.add(defUser.id);
-        if (ph) seenPhones.add(ph);
+    // Ensure default admin account is represented only if missing from users collection
+    const hasAdmin = rawList.some(u => u.role === 'admin' || u.id === 'admin-primary');
+    if (!hasAdmin) {
+      for (const defUser of initialAppUsers) {
+        if (defUser.role !== 'admin') continue;
+        rawList.unshift(defUser);
       }
     }
 
-    // Include active staff accounts from Staff directory so all staff show live online/offline status
-    for (const staff of effectiveStaffList) {
-      if (!staff || staff.isActive === false) continue;
-      const ph = normalizePhoneDigits(staff.phone);
-      if (seenIds.has(staff.id) || linkedStaffIds.has(staff.id) || (ph && seenPhones.has(ph))) {
-        continue;
+    // Deduplicate strictly by unique normalized phone or user ID so admin/users never appear twice
+    const uniqueMap = new Map<string, AppUser>();
+    for (const u of rawList) {
+      if (!u) continue;
+      const uid = String(u.id || '').trim();
+      const ph = normalizePhoneDigits(u.phone);
+      const uniqueKey = ph ? `phone_${ph}` : (uid ? `id_${uid}` : `name_${u.name}`);
+      if (!uniqueMap.has(uniqueKey)) {
+        uniqueMap.set(uniqueKey, u);
+      } else {
+        const existing = uniqueMap.get(uniqueKey)!;
+        if (existing.role !== 'admin' && u.role === 'admin') {
+          uniqueMap.set(uniqueKey, u);
+        }
       }
-      const syntheticStaff: AppUser = {
-        id: staff.id,
-        name: staff.name || (isBn ? 'স্টাফ সদস্য' : 'Staff Member'),
-        phone: staff.phone || '',
-        pin: String((staff as unknown as { pin?: string }).pin || '1234'),
-        avatarUrl: staff.avatarUrl,
-        role: 'staff',
-        status: 'active',
-        createdAt: staff.createdAt
-      };
-      merged.push(syntheticStaff);
-      seenIds.add(syntheticStaff.id);
-      if (ph) seenPhones.add(ph);
     }
 
-    return merged;
+    return Array.from(uniqueMap.values());
   }, [users, effectiveStaffList, propStaffLinks, isBn]);
 
   if (!isOpen) return null;
@@ -344,6 +374,175 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     return Boolean(cuDigits && uDigits && cuDigits === uDigits);
   };
 
+  const formatFullDateTimeFromMs = (ms: number): string => {
+    if (!ms || ms <= 0) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    const tStr = formatTime12HourFromMs(d, 'en');
+    const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return formatTransactionDate(dStr, tStr, lang);
+  };
+
+  const formatRelativeAgo = (ms: number): string => {
+    if (!ms || ms <= 0) return '';
+    const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+    if (diffSec < 30) return isBn ? 'এইমাত্র' : 'Just now';
+    if (diffSec < 60) return isBn ? `${toBengaliNumber(diffSec)} সেকেন্ড আগে` : `${diffSec}s ago`;
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return isBn ? `${toBengaliNumber(mins)} মিনিট আগে` : `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return isBn ? `${toBengaliNumber(hrs)} ঘণ্টা আগে` : `${hrs}h ago`;
+    const days = Math.floor(hrs / 24);
+    return isBn ? `${toBengaliNumber(days)} দিন আগে` : `${days}d ago`;
+  };
+
+  const formatSessionDuration = (startedAt: number, endAt: number): string => {
+    if (!startedAt || endAt <= startedAt) return isBn ? 'এইমাত্র চালু' : 'Just opened';
+    const diffMin = Math.floor((endAt - startedAt) / 60_000);
+    if (diffMin < 1) return isBn ? '১ মিনিটের কম' : '< 1 min';
+    if (diffMin < 60) return isBn ? `${toBengaliNumber(diffMin)} মিনিট` : `${diffMin}m`;
+    const hrs = Math.floor(diffMin / 60);
+    const rem = diffMin % 60;
+    return isBn
+      ? `${toBengaliNumber(hrs)} ঘণ্টা ${toBengaliNumber(rem)} মিনিট`
+      : `${hrs}h ${rem}m`;
+  };
+
+  const getUserActivitySummary = (u: AppUser) => {
+    const matchedPresence = matchPresenceForUser(u, presenceRecords, nowMs);
+    const activeSession = matchActiveSessionForUser({ id: u.id, phone: u.phone, role: u.role }, activeSessions);
+    const userIpLogs = matchIpLogsForUser({ id: u.id, phone: u.phone, isRegistered: true }, ipLogs);
+    const latestLog = userIpLogs[0] || null;
+    const selfNow = isCurrentLoggedInUser(u) ? nowMs : 0;
+
+    const isLive =
+      isCurrentLoggedInUser(u) ||
+      Boolean(matchedPresence && isPresenceLive(matchedPresence, nowMs)) ||
+      isDeviceSessionLive(activeSession, nowMs);
+
+    const launchMs =
+      Number(matchedPresence?.startedAt || 0) ||
+      (latestLog ? getIpLogLaunchMs(latestLog) : 0) ||
+      Number(activeSession?.loginAt || 0);
+
+    const lastUsedMs = Math.max(
+      selfNow,
+      Number(matchedPresence?.lastActiveAt || 0),
+      getSessionLastActiveMs(activeSession),
+      latestLog ? getIpLogLastUsedMs(latestLog) : 0
+    );
+
+    const ipAddress =
+      (matchedPresence?.ip && matchedPresence.ip !== 'unknown' ? matchedPresence.ip : '') ||
+      (latestLog?.ip && latestLog.ip !== 'unknown' ? latestLog.ip : '') ||
+      matchedPresence?.ip ||
+      latestLog?.ip ||
+      '';
+
+    const location = matchedPresence?.location || latestLog?.location || '';
+    const isp = latestLog?.isp || '';
+    const deviceLabel = matchedPresence?.deviceLabel || activeSession?.deviceLabel || latestLog?.deviceLabel || '';
+    const currentScreen = matchedPresence?.currentScreen || latestLog?.currentScreen || '';
+    const usageMetrics = computeUserUsageMetrics(userIpLogs, nowMs, matchedPresence, isLive);
+
+    return {
+      matchedPresence,
+      activeSession,
+      userIpLogs,
+      latestLog,
+      isLive,
+      launchMs,
+      lastUsedMs,
+      ipAddress,
+      location,
+      isp,
+      deviceLabel,
+      currentScreen,
+      usageMetrics
+    };
+  };
+
+  const visitorDevices = React.useMemo(() => {
+    if (!isViewerAdmin) return [];
+    interface VisitorDeviceItem {
+      deviceId: string;
+      name: string;
+      role: string;
+      ip: string;
+      location: string;
+      isp: string;
+      deviceLabel: string;
+      currentScreen: string;
+      isOnline: boolean;
+      launchMs: number;
+      lastUsedMs: number;
+      logs: IpAccessLog[];
+    }
+    const map = new Map<string, VisitorDeviceItem>();
+
+    for (const rec of presenceRecords) {
+      if (rec.isRegistered || rec.userType === 'registered') continue;
+      const devKey = rec.deviceId || rec.id;
+      if (!devKey) continue;
+      const isLive = isPresenceLive(rec, nowMs);
+      map.set(devKey, {
+        deviceId: devKey,
+        name: rec.userName || (rec.userType === 'visitor' ? (isBn ? 'ভিজিটর মোড' : 'Visitor Mode') : (isBn ? 'অনিবন্ধিত ভিজিটর' : 'Unregistered Visitor')),
+        role: rec.role || rec.userType || 'visitor',
+        ip: rec.ip || 'unknown',
+        location: rec.location || '',
+        isp: '',
+        deviceLabel: rec.deviceLabel || 'Browser',
+        currentScreen: rec.currentScreen || '',
+        isOnline: isLive,
+        launchMs: Number(rec.startedAt || 0),
+        lastUsedMs: Number(rec.lastActiveAt || 0),
+        logs: []
+      });
+    }
+
+    for (const log of ipLogs) {
+      if (log.userType === 'registered') continue;
+      const devKey = log.deviceId || log.id;
+      if (!devKey) continue;
+      const launch = getIpLogLaunchMs(log);
+      const last = getIpLogLastUsedMs(log);
+      const existing = map.get(devKey);
+      if (existing) {
+        existing.logs.push(log);
+        if ((!existing.ip || existing.ip === 'unknown') && log.ip && log.ip !== 'unknown') {
+          existing.ip = log.ip;
+        }
+        if (!existing.location && log.location) existing.location = log.location;
+        if (!existing.isp && log.isp) existing.isp = log.isp;
+        if (!existing.launchMs || (launch > 0 && launch > existing.launchMs && existing.logs.length === 1)) {
+          existing.launchMs = launch;
+        }
+        if (last > existing.lastUsedMs) existing.lastUsedMs = last;
+      } else {
+        map.set(devKey, {
+          deviceId: devKey,
+          name: log.userName || (isBn ? 'অনিবন্ধিত ভিজিটর' : 'Guest Visitor'),
+          role: log.role || log.userType || 'visitor',
+          ip: log.ip || 'unknown',
+          location: log.location || '',
+          isp: log.isp || '',
+          deviceLabel: log.deviceLabel || 'Browser',
+          currentScreen: log.currentScreen || '',
+          isOnline: false,
+          launchMs: launch,
+          lastUsedMs: last,
+          logs: [log]
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return b.lastUsedMs - a.lastUsedMs;
+    });
+  }, [isViewerAdmin, presenceRecords, ipLogs, nowMs, isBn]);
+
   const isUserCurrentlyOnline = (u: AppUser): boolean => {
     if (isCurrentLoggedInUser(u)) return true;
     const matched = matchPresenceForUser(u, presenceRecords, nowMs);
@@ -353,14 +552,13 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
   };
 
   const getUserLastActivityMs = (u: AppUser): number => {
-    if (isCurrentLoggedInUser(u)) return nowMs;
-    const matched = matchPresenceForUser(u, presenceRecords, nowMs);
-    const sess = matchActiveSessionForUser({ id: u.id, phone: u.phone, role: u.role }, activeSessions);
-    return Math.max(Number(matched?.lastActiveAt || 0), getSessionLastActiveMs(sess));
+    return getUserActivitySummary(u).lastUsedMs;
   };
 
   const liveAll = presenceRecords.filter((r) => isPresenceLive(r, nowMs));
-  const liveUnregisteredCount = liveAll.filter((r) => !r.isRegistered && r.userType !== 'registered').length;
+  const liveUnregisteredCount = isViewerAdmin
+    ? liveAll.filter((r) => !r.isRegistered && r.userType !== 'registered').length
+    : 0;
   const seenLiveUserIds = new Set<string>();
   const seenLivePhones = new Set<string>();
   const seenLiveDevices = new Set<string>();
@@ -368,18 +566,23 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
   interface LiveDeviceChip {
     key: string;
+    userId?: string;
+    userPhone?: string;
+    deviceId?: string;
     name: string;
     role: string;
     isRegistered: boolean;
     deviceLabel: string;
     currentScreen: string;
+    ip: string;
     lastActiveAt: number;
   }
   const liveDeviceChips: LiveDeviceChip[] = [];
 
   for (const r of liveAll) {
-    if (r.deviceId) seenLiveDevices.add(r.deviceId);
     const isReg = Boolean(r.isRegistered || r.userType === 'registered');
+    if (!isViewerAdmin && !isReg) continue;
+    if (r.deviceId) seenLiveDevices.add(r.deviceId);
     if (isReg) {
       liveRegisteredCount += 1;
       if (r.userId) seenLiveUserIds.add(String(r.userId).trim());
@@ -388,11 +591,15 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     }
     liveDeviceChips.push({
       key: `pres_${r.deviceId || r.id}`,
+      userId: r.userId,
+      userPhone: r.userPhone,
+      deviceId: r.deviceId || r.id,
       name: r.userName || r.userPhone || (isBn ? 'ব্যবহারকারী' : 'User'),
       role: r.role || (isReg ? 'user' : 'visitor'),
       isRegistered: isReg,
       deviceLabel: r.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device'),
       currentScreen: r.currentScreen || '',
+      ip: r.ip || '',
       lastActiveAt: Number(r.lastActiveAt || nowMs)
     });
   }
@@ -410,11 +617,15 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
     if (dev) seenLiveDevices.add(dev);
     liveDeviceChips.push({
       key: `sess_${sess.accountKey}`,
+      userId: uid,
+      userPhone: sess.phone,
+      deviceId: dev,
       name: sess.name || sess.phone || (isBn ? 'সদস্য' : 'Member'),
       role: sess.role || 'user',
       isRegistered: true,
       deviceLabel: sess.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device'),
       currentScreen: '',
+      ip: '',
       lastActiveAt: getSessionLastActiveMs(sess) || nowMs
     });
   }
@@ -425,40 +636,107 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       liveRegisteredCount += 1;
       liveDeviceChips.unshift({
         key: `self_${cuId || cuPh || 'admin'}`,
+        userId: cuId,
+        userPhone: currentUser.phone,
         name: currentUser.name || currentUser.phone || (isBn ? 'আপনি' : 'You'),
         role: currentUser.role,
         isRegistered: true,
         deviceLabel: isBn ? 'এই ডিভাইস' : 'This Device',
         currentScreen: '',
+        ip: '',
         lastActiveAt: nowMs
       });
     }
   }
-  const liveTotalCount = liveRegisteredCount + liveUnregisteredCount;
+  const liveTotalCount = isViewerAdmin
+    ? liveRegisteredCount + liveUnregisteredCount
+    : liveRegisteredCount;
 
   // Filtered and live-sorted users
-  const filteredUsers = directoryUsers
-    .filter((u) => {
-      const matchesSearch =
-        u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        u.phone.includes(searchQuery);
-      const matchesRole =
-        roleFilter === 'all'
-          ? true
-          : roleFilter === 'online'
-          ? isUserCurrentlyOnline(u)
-          : u.role === roleFilter;
-      return matchesSearch && matchesRole;
-    })
-    .sort((a, b) => {
-      const aOnline = isUserCurrentlyOnline(a) ? 1 : 0;
-      const bOnline = isUserCurrentlyOnline(b) ? 1 : 0;
-      if (aOnline !== bOnline) return bOnline - aOnline;
-      const aTs = getUserLastActivityMs(a);
-      const bTs = getUserLastActivityMs(b);
-      if (aTs !== bTs) return bTs - aTs;
-      return 0;
+  const filteredUsers =
+    isViewerAdmin && roleFilter === 'visitor'
+      ? []
+      : directoryUsers
+          .filter((u) => {
+            const q = searchQuery.trim().toLowerCase();
+            const summary = getUserActivitySummary(u);
+            const matchesSearch =
+              !q ||
+              u.name.toLowerCase().includes(q) ||
+              u.phone.toLowerCase().includes(q) ||
+              summary.ipAddress.toLowerCase().includes(q) ||
+              summary.deviceLabel.toLowerCase().includes(q);
+            const matchesRole =
+              roleFilter === 'all' || roleFilter === 'visitor'
+                ? true
+                : roleFilter === 'online'
+                ? isUserCurrentlyOnline(u)
+                : u.role === roleFilter;
+            return matchesSearch && matchesRole;
+          })
+          .sort((a, b) => {
+            const aOnline = isUserCurrentlyOnline(a) ? 1 : 0;
+            const bOnline = isUserCurrentlyOnline(b) ? 1 : 0;
+            if (aOnline !== bOnline) return bOnline - aOnline;
+            const aTs = getUserLastActivityMs(a);
+            const bTs = getUserLastActivityMs(b);
+            if (aTs !== bTs) return bTs - aTs;
+            return a.id.localeCompare(b.id);
+          });
+
+  const filteredVisitors =
+    isViewerAdmin && (roleFilter === 'all' || roleFilter === 'online' || roleFilter === 'visitor')
+      ? visitorDevices.filter((v) => {
+          if (roleFilter === 'online' && !v.isOnline) return false;
+          const q = searchQuery.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            v.name.toLowerCase().includes(q) ||
+            v.ip.toLowerCase().includes(q) ||
+            v.deviceLabel.toLowerCase().includes(q) ||
+            v.location.toLowerCase().includes(q)
+          );
+        })
+      : [];
+
+  const openDetailForRegisteredUser = (u: AppUser) => {
+    sounds.playTap();
+    setSelectedDetailTarget({
+      id: u.id,
+      name: u.name,
+      phone: u.phone,
+      role: u.role,
+      status: u.status,
+      avatarUrl: u.avatarUrl,
+      isRegistered: true,
+      userObj: u
     });
+  };
+
+  const openDetailForChip = (chip: LiveDeviceChip) => {
+    sounds.playTap();
+    if (chip.isRegistered) {
+      const uid = String(chip.userId || '').trim();
+      const ph = normalizePhoneDigits(chip.userPhone);
+      const found = directoryUsers.find(
+        (u) => (uid && u.id === uid) || (ph && normalizePhoneDigits(u.phone) === ph)
+      );
+      if (found) {
+        openDetailForRegisteredUser(found);
+        return;
+      }
+    }
+    if (!isViewerAdmin) return;
+    setSelectedDetailTarget({
+      id: chip.userId || chip.deviceId || chip.key,
+      name: chip.name,
+      phone: chip.userPhone || '',
+      role: chip.role,
+      status: 'active',
+      isRegistered: chip.isRegistered,
+      deviceId: chip.deviceId
+    });
+  };
 
   // Open Edit Form
   const handleStartEdit = async (user: AppUser) => {
@@ -904,6 +1182,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 if (editingUser || isAddingNew) {
                   setEditingUser(null);
                   setIsAddingNew(false);
+                } else if (selectedDetailTarget) {
+                  setSelectedDetailTarget(null);
                 } else {
                   onClose();
                 }
@@ -922,25 +1202,24 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                   ? isBn ? 'ব্যবহারকারীর তথ্য সম্পাদনা' : 'Edit User Profile'
                   : isAddingNew
                   ? isBn ? 'নতুন ব্যবহারকারী যোগ করুন' : 'Add New User'
-                  : isBn ? 'ব্যবহারকারী ও একাউন্ট নিয়ন্ত্রণ' : 'User Account Control'}
+                  : selectedDetailTarget
+                  ? isBn ? 'ব্যবহারকারীর বিস্তারিত লগ' : 'User Activity Details'
+                  : isViewerAdmin
+                  ? isBn ? 'ব্যবহারকারী ও একাউন্ট নিয়ন্ত্রণ' : 'User Account Control'
+                  : isBn ? 'ব্যবহারকারী তালিকা ও অ্যাক্টিভিটি' : 'User List & Activity'}
               </h1>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate">
-                {isBn ? `মোট নিবন্ধিত ব্যবহারকারী: ${toBengaliNumber(users.length)} জন` : `Total Registered: ${users.length} users`}
+                {selectedDetailTarget
+                  ? selectedDetailTarget.name
+                  : isBn
+                  ? `মোট নিবন্ধিত: ${toBengaliNumber(directoryUsers.length)} জন • সক্রিয়: ${toBengaliNumber(liveTotalCount)} জন`
+                  : `Registered: ${directoryUsers.length} • Live: ${liveTotalCount}`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!editingUser && !isAddingNew ? (
-              <button
-                type="button"
-                onClick={handleStartAdd}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xs active:scale-95 transition-all cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{isBn ? 'নতুন যোগ' : '+ Add User'}</span>
-              </button>
-            ) : (
+            {editingUser || isAddingNew ? (
               <button
                 type="button"
                 onClick={() => {
@@ -952,12 +1231,21 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
               >
                 {isBn ? 'তালিকায় ফিরুন' : 'Back to List'}
               </button>
-            )}
+            ) : isViewerAdmin && !selectedDetailTarget ? (
+              <button
+                type="button"
+                onClick={handleStartAdd}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xs active:scale-95 transition-all cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{isBn ? 'নতুন যোগ' : '+ Add User'}</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
-        {/* Top Navigation Tabs: Users vs OTP Requests */}
-        {!editingUser && !isAddingNew && (
+        {/* Top Navigation Tabs: Users vs OTP Requests (Admin only sees OTP tab) */}
+        {isViewerAdmin && !editingUser && !isAddingNew && !selectedDetailTarget && (
           <div className="w-full px-4 sm:px-6 lg:px-10 pb-3">
             <div className="max-w-md grid grid-cols-2 gap-2">
               <button
@@ -1032,7 +1320,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
       {/* Full-Screen Page Body */}
       <main className="flex-1 overflow-y-auto">
         <div className="w-full px-4 sm:px-6 lg:px-10 py-5 pb-16">
-          {editingUser || isAddingNew ? (
+          {isViewerAdmin && (editingUser || isAddingNew) ? (
             /* ================= EDIT / ADD FORM ================= */
             <form onSubmit={editingUser ? handleSaveEdit : handleSaveNew} className="max-w-3xl mx-auto bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
@@ -1346,7 +1634,444 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 </button>
               </div>
             </form>
-          ) : activeMgmtTab === 'otp' ? (
+          ) : selectedDetailTarget && (selectedDetailTarget.isRegistered || isViewerAdmin) ? (
+            /* ================= USER ACTIVITY DETAIL VIEW ================= */
+            (() => {
+              const target = selectedDetailTarget;
+              const regSummary = target.userObj ? getUserActivitySummary(target.userObj) : null;
+              const matchedVisitor = !target.isRegistered
+                ? visitorDevices.find((v) => v.deviceId === (target.deviceId || target.id))
+                : null;
+              const matchedPresence = regSummary?.matchedPresence ||
+                (!target.isRegistered
+                  ? presenceRecords.find((r) => (r.deviceId || r.id) === (target.deviceId || target.id)) || null
+                  : null);
+              const activeSession = regSummary?.activeSession || null;
+
+              const detailLogs: IpAccessLog[] = regSummary
+                ? regSummary.userIpLogs
+                : matchIpLogsForUser(
+                    {
+                      id: target.id,
+                      phone: target.phone,
+                      deviceId: target.deviceId || target.id,
+                      isRegistered: target.isRegistered
+                    },
+                    ipLogs
+                  );
+
+              const latestLog = detailLogs[0] || null;
+              const isLive = regSummary
+                ? regSummary.isLive
+                : Boolean(matchedVisitor?.isOnline || (matchedPresence && isPresenceLive(matchedPresence, nowMs)));
+
+              const launchMs = regSummary
+                ? regSummary.launchMs
+                : matchedVisitor?.launchMs || Number(matchedPresence?.startedAt || 0) || (latestLog ? getIpLogLaunchMs(latestLog) : 0);
+
+              const lastUsedMs = regSummary
+                ? regSummary.lastUsedMs
+                : Math.max(
+                    matchedVisitor?.lastUsedMs || 0,
+                    Number(matchedPresence?.lastActiveAt || 0),
+                    latestLog ? getIpLogLastUsedMs(latestLog) : 0
+                  );
+
+              const ipAddress = regSummary
+                ? regSummary.ipAddress
+                : matchedVisitor?.ip || matchedPresence?.ip || latestLog?.ip || '';
+
+              const location = regSummary
+                ? regSummary.location
+                : matchedVisitor?.location || matchedPresence?.location || latestLog?.location || '';
+
+              const isp = regSummary
+                ? regSummary.isp
+                : matchedVisitor?.isp || latestLog?.isp || '';
+
+              const deviceLabel = regSummary
+                ? regSummary.deviceLabel
+                : matchedVisitor?.deviceLabel || matchedPresence?.deviceLabel || latestLog?.deviceLabel || '';
+
+              const currentScreen = regSummary
+                ? regSummary.currentScreen
+                : matchedVisitor?.currentScreen || matchedPresence?.currentScreen || latestLog?.currentScreen || '';
+
+              const usageMetrics = regSummary
+                ? regSummary.usageMetrics
+                : computeUserUsageMetrics(detailLogs, nowMs, matchedPresence, isLive);
+
+              const currentMonthName = (() => {
+                const mIdx = new Date(nowMs).getMonth();
+                const bnMonths = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+                const enMonths = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+                return isBn ? bnMonths[mIdx] : enMonths[mIdx];
+              })();
+
+              const roleLabel =
+                target.role === 'admin'
+                  ? isBn ? 'অ্যাডমিন' : 'Admin'
+                  : target.role === 'sub-admin'
+                  ? isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin'
+                  : target.role === 'staff'
+                  ? isBn ? 'স্টাফ' : 'Staff'
+                  : target.role === 'user'
+                  ? isBn ? 'সাধারণ ইউজার' : 'General User'
+                  : isBn ? 'ভিজিটর / অতিথি' : 'Visitor / Guest';
+
+              return (
+                <div className="max-w-4xl mx-auto space-y-4">
+                  {/* Top Identity & Actions Card */}
+                  <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="relative shrink-0">
+                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-slate-100 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden">
+                            {target.avatarUrl ? (
+                              <img src={target.avatarUrl} alt={target.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center text-white font-black text-xl">
+                                {target.name.charAt(0) || 'U'}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-white dark:border-slate-900 ${
+                              isLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                            }`}
+                          />
+                        </div>
+
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
+                              {target.name}
+                            </h2>
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                              {roleLabel}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                                isLive
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                              <span>{isLive ? (isBn ? 'এখন অনলাইনে আছেন' : 'Online Now') : (isBn ? 'অফলাইন' : 'Offline')}</span>
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-3 flex-wrap text-xs text-slate-500 dark:text-slate-400">
+                            {target.phone && (
+                              <span className="inline-flex items-center gap-1 font-mono font-semibold">
+                                <Smartphone className="w-3.5 h-3.5 text-slate-400" />
+                                {target.phone}
+                              </span>
+                            )}
+                            {isViewerAdmin && target.userObj?.pin && (
+                              <span className="inline-flex items-center gap-1 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                <Lock className="w-3.5 h-3.5 text-slate-400" />
+                                PIN: {target.userObj.pin}
+                              </span>
+                            )}
+                            {deviceLabel && (
+                              <span className="inline-flex items-center gap-1">
+                                <MonitorSmartphone className="w-3.5 h-3.5 text-slate-400" />
+                                {deviceLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isViewerAdmin && target.userObj && (
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEdit(target.userObj!)}
+                            className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>{isBn ? 'তথ্য এডিট' : 'Edit User'}</span>
+                          </button>
+                          {activeSession && (
+                            <button
+                              type="button"
+                              disabled={unlockingUserId === target.userObj.id}
+                              onClick={() => handleForceUnlockDevice(target.userObj!, activeSession.deviceLabel)}
+                              className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <LogOutIcon className="w-3.5 h-3.5" />
+                              <span>{isBn ? 'ডিভাইস আনলক' : 'Unlock Device'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4 Key Activity & IP Summary Cards */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {/* Launch Time */}
+                      <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/50 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-sky-700 dark:text-sky-300 uppercase tracking-wide">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? 'অ্যাপ চালুর সময়' : 'App Launch Time'}</span>
+                        </div>
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {launchMs ? formatFullDateTimeFromMs(launchMs) : (isBn ? 'রেকর্ড নেই' : 'Not recorded')}
+                        </p>
+                        {launchMs > 0 && (
+                          <p className="text-[10px] text-sky-700/80 dark:text-sky-300/80 font-semibold">
+                            {formatRelativeAgo(launchMs)}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Last Used Time */}
+                      <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide">
+                          <Activity className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? 'লাস্ট ব্যবহারের সময়' : 'Last Used Time'}</span>
+                        </div>
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-white leading-snug">
+                          {lastUsedMs ? formatFullDateTimeFromMs(lastUsedMs) : (isBn ? 'রেকর্ড নেই' : 'Not recorded')}
+                        </p>
+                        {lastUsedMs > 0 && (
+                          <p className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 font-semibold">
+                            {isLive ? (isBn ? 'এখন সক্রিয়' : 'Active now') : formatRelativeAgo(lastUsedMs)}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* IP Address & Location */}
+                      <div className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300 uppercase tracking-wide">
+                          <Globe className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? 'আইপি (IP) এড্রেস' : 'IP Address'}</span>
+                        </div>
+                        <p className="text-xs font-black font-mono text-slate-900 dark:text-white truncate">
+                          {ipAddress || (isBn ? 'পাওয়া যায়নি' : 'Unknown')}
+                        </p>
+                        {(location || isp) && (
+                          <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 font-semibold truncate">
+                            {[location, isp].filter(Boolean).join(' • ')}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Screen & Session Duration */}
+                      <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                          <MonitorSmartphone className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? 'সেশন ও বর্তমান পেইজ' : 'Session & Screen'}</span>
+                        </div>
+                        <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          {currentScreen || (isBn ? 'হোম ড্যাশবোর্ড' : 'Home Dashboard')}
+                        </p>
+                        <p className="text-[10px] text-amber-700/80 dark:text-amber-300/80 font-semibold">
+                          {launchMs && lastUsedMs >= launchMs
+                            ? `${isBn ? 'ব্যবহারকাল:' : 'Duration:'} ${formatSessionDuration(launchMs, lastUsedMs)}`
+                            : isBn
+                            ? `মোট লগ: ${toBengaliNumber(detailLogs.length)} বার`
+                            : `Total logs: ${detailLogs.length}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Session, Average & Monthly Usage Minutes Analytics */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="p-3 rounded-2xl bg-cyan-50/80 dark:bg-cyan-950/30 border border-cyan-200/70 dark:border-cyan-900/50 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5 text-[10px] font-extrabold text-cyan-800 dark:text-cyan-300 uppercase tracking-wide">
+                          <span className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {usageMetrics.isLatestSessionLive
+                                ? isBn ? 'চলমান সেশন' : 'Active Session'
+                                : isBn ? 'সর্বশেষ সেশন' : 'Last Session'}
+                            </span>
+                          </span>
+                          {usageMetrics.isLatestSessionLive && (
+                            <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-white text-[9px] font-black animate-pulse">
+                              LIVE
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                          {formatUsageMinutesText(usageMetrics.latestSessionMinutes, lang, {
+                            showSecondsUnderOneMin: true,
+                            durationMs: usageMetrics.latestSessionDurationMs
+                          })}
+                        </p>
+                        <p className="text-[10px] text-cyan-700/80 dark:text-cyan-300/80 font-semibold">
+                          {isBn
+                            ? `মোট রেকর্ডকৃত সেশন: ${toBengaliNumber(usageMetrics.totalSessions)} বার`
+                            : `Total sessions: ${usageMetrics.totalSessions}`}
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-2xl bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-900/50 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-violet-800 dark:text-violet-300 uppercase tracking-wide">
+                          <Activity className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? 'গড় ব্যবহার (প্রতি সেশন)' : 'Average Per Session'}</span>
+                        </div>
+                        <p className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                          {formatUsageMinutesText(usageMetrics.avgMinutesPerSession, lang)}
+                        </p>
+                        <p className="text-[10px] text-violet-700/80 dark:text-violet-300/80 font-semibold">
+                          {isBn
+                            ? `সর্বমোট ব্যবহার: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`
+                            : `All-time: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`}
+                        </p>
+                      </div>
+
+                      <div className="p-3 rounded-2xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-900/50 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5 text-[10px] font-extrabold text-rose-800 dark:text-rose-300 uppercase tracking-wide">
+                          <span className="flex items-center gap-1.5">
+                            <History className="w-3.5 h-3.5 shrink-0" />
+                            <span>{isBn ? 'মাসিক মোট ব্যবহার' : 'Monthly Usage'}</span>
+                          </span>
+                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-200">
+                            {currentMonthName}
+                          </span>
+                        </div>
+                        <p className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                          {formatUsageMinutesText(usageMetrics.monthlyMinutes, lang)}
+                        </p>
+                        <p className="text-[10px] text-rose-700/80 dark:text-rose-300/80 font-semibold">
+                          {isBn
+                            ? `এই মাসে ${toBengaliNumber(usageMetrics.monthlySessionsCount)} সেশন • গড় ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutes, lang)}`
+                            : `${usageMetrics.monthlySessionsCount} sessions • Avg ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutes, lang)}`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Detailed App Launch & IP Access Log History */}
+                  <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <History className="w-4 h-4 text-[#E52E2E]" />
+                        <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                          {isBn ? 'সেশন ভিত্তিক ব্যবহার, চালু ও IP লগ হিস্ট্রি' : 'Session Usage, App Launch & IP History'}
+                        </h3>
+                      </div>
+                      <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+                        {isBn ? `${toBengaliNumber(detailLogs.length)} টি সেশন` : `${detailLogs.length} sessions`}
+                      </span>
+                    </div>
+
+                    {detailLogs.length === 0 ? (
+                      <div className="p-8 text-center space-y-2">
+                        <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                        <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                          {isBn
+                            ? 'এই ব্যবহারকারীর অ্যাপ চালুর বা আইপি লগ এখনো রেকর্ড হয়নি'
+                            : 'No app launch or IP logs recorded for this user yet'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {detailLogs.map((entry, idx) => {
+                          const entryLaunchMs = getIpLogLaunchMs(entry);
+                          const entryLastMs = getIpLogLastUsedMs(entry);
+                          const isLiveEntry =
+                            idx === 0 &&
+                            isLive &&
+                            entryLastMs > 0 &&
+                            nowMs - entryLastMs <= PRESENCE_ACTIVE_WINDOW_MS;
+                          const sessionDurMs = getIpLogSessionDurationMs(entry, nowMs, isLiveEntry);
+                          const sessionDurationText = formatUsageMinutesText(
+                            sessionDurMs / 60_000,
+                            lang,
+                            { showSecondsUnderOneMin: true, durationMs: sessionDurMs }
+                          );
+                          const eventLabel =
+                            entry.eventType === 'login'
+                              ? isBn ? 'লগইন প্রবেশ' : 'Login'
+                              : entry.eventType === 'visitor_enter'
+                              ? isBn ? 'ভিজিটর প্রবেশ' : 'Visitor Entry'
+                              : isBn ? 'অ্যাপ চালু' : 'App Launch';
+
+                          return (
+                            <div key={entry.id} className="p-3.5 sm:px-5 space-y-2 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 dark:bg-slate-800 text-white font-mono text-xs font-bold tabular-nums">
+                                    <Globe className="w-3 h-3 text-emerald-400" />
+                                    <span>{entry.ip || 'unknown'}</span>
+                                  </span>
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200/60 dark:border-blue-900/50">
+                                    {eventLabel}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                                      isLiveEntry
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                        : 'bg-cyan-50 dark:bg-cyan-950/50 text-cyan-800 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800'
+                                    }`}
+                                  >
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {isLiveEntry
+                                        ? `${isBn ? 'চলমান:' : 'Live:'} ${sessionDurationText}`
+                                        : `${isBn ? 'ব্যবহার:' : 'Used:'} ${sessionDurationText}`}
+                                    </span>
+                                  </span>
+                                  {entry.currentScreen && (
+                                    <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                      • {entry.currentScreen}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  {formatRelativeAgo(entryLastMs || entryLaunchMs)}
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                                  <Clock className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                  <span className="font-bold">{isBn ? 'চালু:' : 'Launched:'}</span>
+                                  <span>{entryLaunchMs ? formatFullDateTimeFromMs(entryLaunchMs) : '—'}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                                  <Activity className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                  <span className="font-bold">{isBn ? 'শেষ ব্যবহার:' : 'Last used:'}</span>
+                                  <span>{entryLastMs ? formatFullDateTimeFromMs(entryLastMs) : '—'}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 text-slate-800 dark:text-slate-200">
+                                  <History className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+                                  <span className="font-bold">{isBn ? 'সেশন সময়:' : 'Duration:'}</span>
+                                  <span className="font-extrabold text-cyan-700 dark:text-cyan-300">
+                                    {sessionDurationText}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-3 flex-wrap text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="inline-flex items-center gap-1">
+                                  <MonitorSmartphone className="w-3.5 h-3.5 text-slate-400" />
+                                  {entry.deviceLabel}
+                                </span>
+                                {entry.location && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                                    {entry.location}
+                                  </span>
+                                )}
+                                {entry.isp && <span className="truncate max-w-[240px]">ISP: {entry.isp}</span>}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
+          ) : isViewerAdmin && activeMgmtTab === 'otp' ? (
             /* ================= OTP REQUESTS & BLOCKED DEVICES PANEL ================= */
             <div className="space-y-4">
               {/* Header Info Strip */}
@@ -1608,45 +2333,73 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
             /* ================= USERS LIST ================= */
             <div className="space-y-3">
               {/* Real-Time Live User Presence Strip */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold opacity-90">
-                      {isBn ? 'মোট সক্রিয়' : 'Total Live'}
-                    </span>
-                    <Activity className="w-3.5 h-3.5 opacity-90" />
+              {isViewerAdmin ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold opacity-90">
+                        {isBn ? 'মোট সক্রিয়' : 'Total Live'}
+                      </span>
+                      <Activity className="w-3.5 h-3.5 opacity-90" />
+                    </div>
+                    <p className="text-base font-black mt-0.5 tabular-nums">
+                      {isBn ? `${toBengaliNumber(liveTotalCount)} জন` : liveTotalCount}
+                    </p>
                   </div>
-                  <p className="text-base font-black mt-0.5 tabular-nums">
-                    {isBn ? `${toBengaliNumber(liveTotalCount)} জন` : liveTotalCount}
-                  </p>
-                </div>
 
-                <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/50">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {isBn ? 'নিবন্ধিত অনলাইন' : 'Reg. Online'}
-                    </span>
-                    <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        {isBn ? 'নিবন্ধিত অনলাইন' : 'Reg. Online'}
+                      </span>
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    </div>
+                    <p className="text-base font-black text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
+                      {isBn ? `${toBengaliNumber(liveRegisteredCount)} জন` : liveRegisteredCount}
+                    </p>
                   </div>
-                  <p className="text-base font-black text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
-                    {isBn ? `${toBengaliNumber(liveRegisteredCount)} জন` : liveRegisteredCount}
-                  </p>
-                </div>
 
-                <div className="p-2.5 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-900/50">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300">
-                      {isBn ? 'অনিবন্ধিত / ভিজিটর' : 'Unregistered'}
-                    </span>
-                    <Users className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                  <div className="p-2.5 rounded-2xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-purple-700 dark:text-purple-300">
+                        {isBn ? 'অনিবন্ধিত / ভিজিটর' : 'Unregistered'}
+                      </span>
+                      <Users className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                    </div>
+                    <p className="text-base font-black text-purple-700 dark:text-purple-300 mt-0.5 tabular-nums">
+                      {isBn ? `${toBengaliNumber(liveUnregisteredCount)} জন` : liveUnregisteredCount}
+                    </p>
                   </div>
-                  <p className="text-base font-black text-purple-700 dark:text-purple-300 mt-0.5 tabular-nums">
-                    {isBn ? `${toBengaliNumber(liveUnregisteredCount)} জন` : liveUnregisteredCount}
-                  </p>
                 </div>
-              </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold opacity-90">
+                        {isBn ? 'নিবন্ধিত অনলাইন' : 'Online Now'}
+                      </span>
+                      <Wifi className="w-3.5 h-3.5 opacity-90" />
+                    </div>
+                    <p className="text-base font-black mt-0.5 tabular-nums">
+                      {isBn ? `${toBengaliNumber(liveRegisteredCount)} জন` : liveRegisteredCount}
+                    </p>
+                  </div>
 
-              {/* Real-Time Active Devices Live Strip */}
+                  <div className="p-2.5 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">
+                        {isBn ? 'মোট নিবন্ধিত' : 'Total Registered'}
+                      </span>
+                      <Users className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    </div>
+                    <p className="text-base font-black text-blue-700 dark:text-blue-300 mt-0.5 tabular-nums">
+                      {isBn ? `${toBengaliNumber(directoryUsers.length)} জন` : directoryUsers.length}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Real-Time Active Devices Live Strip (Clickable chips open detail view) */}
               {liveDeviceChips.length > 0 && (
                 <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-900/50 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -1660,9 +2413,11 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {liveDeviceChips.slice(0, 12).map((chip) => (
-                      <span
+                      <button
                         key={chip.key}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-bold text-slate-800 dark:text-slate-100 shadow-2xs"
+                        type="button"
+                        onClick={() => openDetailForChip(chip)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-400 text-[10px] font-bold text-slate-800 dark:text-slate-100 shadow-2xs cursor-pointer active:scale-95 transition-all"
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
                         <span className="truncate max-w-[110px]">{chip.name}</span>
@@ -1670,7 +2425,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         <span className="text-[9px] text-emerald-700 dark:text-emerald-300 font-semibold">
                           {formatTime12HourFromMs(chip.lastActiveAt, lang)}
                         </span>
-                      </span>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -1684,20 +2439,29 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={isBn ? 'নাম বা মোবাইল নাম্বার দিয়ে খুঁজুন...' : 'Search by name or mobile...'}
+                    placeholder={isBn ? 'নাম, মোবাইল বা IP এড্রেস দিয়ে খুঁজুন...' : 'Search by name, mobile or IP...'}
                     className="w-full h-10 pl-9 pr-3 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-xl border border-slate-200/80 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-[#E52E2E]"
                   />
                 </div>
 
                 {/* Role & Online Filter Tabs */}
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 lg:w-auto lg:min-w-[520px]">
+                <div
+                  className={`grid gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 lg:w-auto ${
+                    isViewerAdmin
+                      ? 'grid-cols-4 sm:grid-cols-7 lg:min-w-[590px]'
+                      : 'grid-cols-3 sm:grid-cols-6 lg:min-w-[510px]'
+                  }`}
+                >
                   {[
                     { id: 'all', bn: 'সব', en: 'All' },
-                    { id: 'online', bn: `অনলাইন (${toBengaliNumber(directoryUsers.filter(isUserCurrentlyOnline).length)})`, en: `Online (${directoryUsers.filter(isUserCurrentlyOnline).length})` },
+                    { id: 'online', bn: `অনলাইন (${toBengaliNumber(directoryUsers.filter(isUserCurrentlyOnline).length + (isViewerAdmin ? visitorDevices.filter(v => v.isOnline).length : 0))})`, en: `Online (${directoryUsers.filter(isUserCurrentlyOnline).length + (isViewerAdmin ? visitorDevices.filter(v => v.isOnline).length : 0)})` },
                     { id: 'sub-admin', bn: 'সাব-অ্যাডমিন', en: 'Sub-Admin' },
                     { id: 'staff', bn: 'স্টাফ', en: 'Staff' },
                     { id: 'user', bn: 'ইউজার', en: 'User' },
-                    { id: 'admin', bn: 'অ্যাডমিন', en: 'Admin' }
+                    { id: 'admin', bn: 'অ্যাডমিন', en: 'Admin' },
+                    ...(isViewerAdmin
+                      ? [{ id: 'visitor', bn: `ভিজিটর (${toBengaliNumber(visitorDevices.length)})`, en: `Guest (${visitorDevices.length})` }]
+                      : [])
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -1710,6 +2474,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         roleFilter === tab.id
                           ? tab.id === 'online'
                             ? 'bg-emerald-600 text-white shadow-xs'
+                            : tab.id === 'visitor'
+                            ? 'bg-purple-600 text-white shadow-xs'
                             : 'bg-[#E52E2E] text-white shadow-xs'
                           : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700'
                       }`}
@@ -1725,180 +2491,398 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                 <div className="py-12 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
                   {isBn ? 'লোড হচ্ছে...' : 'Loading users...'}
                 </div>
-              ) : filteredUsers.length === 0 ? (
+              ) : filteredUsers.length === 0 && filteredVisitors.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-400 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
                   {isBn ? 'কোনো ব্যবহারকারী পাওয়া যায়নি' : 'No users found'}
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {filteredUsers.map((u) => {
-                  const isAdmin = u.role === 'admin';
-                  const isSuspended = u.status === 'suspended';
-                  const activeSession = matchActiveSessionForUser(
-                    { id: u.id, phone: u.phone, role: u.role },
-                    activeSessions
-                  );
-                  const matchedPresence = matchPresenceForUser(u, presenceRecords, nowMs);
-                  const isLiveOnline =
-                    isCurrentLoggedInUser(u) ||
-                    (matchedPresence && isPresenceLive(matchedPresence, nowMs)) ||
-                    isDeviceSessionLive(activeSession, nowMs);
-                  const lastSeenMs = Math.max(
-                    Number(matchedPresence?.lastActiveAt || 0),
-                    getSessionLastActiveMs(activeSession),
-                    isCurrentLoggedInUser(u) ? nowMs : 0
-                  );
-                  const lastSeenText = lastSeenMs
-                    ? (() => {
-                        const d = new Date(lastSeenMs);
-                        if (Number.isNaN(d.getTime())) return '';
-                        const tStr = formatTime12HourFromMs(d, 'en');
-                        const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                        return formatTransactionDate(dStr, tStr, lang);
-                      })()
-                    : '';
-                  const activeTime12h = lastSeenMs ? formatTime12HourFromMs(lastSeenMs, lang) : '';
+                <div className="space-y-4">
+                  {filteredUsers.length > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                      {filteredUsers.map((u) => {
+                        const isAdmin = u.role === 'admin';
+                        const isSuspended = u.status === 'suspended';
+                        const summary = getUserActivitySummary(u);
+                        const {
+                          activeSession,
+                          isLive: isLiveOnline,
+                          launchMs,
+                          lastUsedMs,
+                          ipAddress,
+                          deviceLabel,
+                          currentScreen,
+                          usageMetrics
+                        } = summary;
 
-                  return (
-                    <div
-                      key={u.id}
-                      className={`p-3 rounded-2xl bg-white dark:bg-slate-850 border shadow-2xs hover:shadow-xs transition-all flex items-center justify-between gap-3 group ${
-                        isLiveOnline
-                          ? 'border-emerald-300/90 dark:border-emerald-800/70'
-                          : 'border-slate-200/90 dark:border-slate-800'
-                      }`}
-                    >
-                      {/* Left: Avatar & Info */}
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="relative shrink-0">
-                          <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden">
-                            {u.avatarUrl ? (
-                              <img
-                                src={u.avatarUrl}
-                                alt={u.name}
-                                className="w-full h-full object-cover"
-                                onError={(e) => {
-                                  (e.target as HTMLElement).style.display = 'none';
-                                }}
-                              />
-                            ) : (
-                              <div className="w-full h-full bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center text-white font-bold text-sm">
-                                {u.name.charAt(0) || 'U'}
+                        const launchText = launchMs ? formatFullDateTimeFromMs(launchMs) : '';
+                        const lastSeenText = lastUsedMs ? formatFullDateTimeFromMs(lastUsedMs) : '';
+
+                        return (
+                          <div
+                            key={`user_${u.id}_${u.phone}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => openDetailForRegisteredUser(u)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                openDetailForRegisteredUser(u);
+                              }
+                            }}
+                            className={`p-3.5 rounded-2xl bg-white dark:bg-slate-900 border shadow-2xs hover:shadow-md hover:border-blue-300 dark:hover:border-blue-700 transition-all flex flex-col justify-between gap-2.5 group cursor-pointer active:scale-[0.99] ${
+                              isLiveOnline
+                                ? 'border-emerald-300/90 dark:border-emerald-800/70'
+                                : 'border-slate-200/90 dark:border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2.5">
+                              {/* Left: Avatar & Identity */}
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="relative shrink-0">
+                                  <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden">
+                                    {u.avatarUrl ? (
+                                      <img
+                                        src={u.avatarUrl}
+                                        alt={u.name}
+                                        className="w-full h-full object-cover"
+                                        onError={(e) => {
+                                          (e.target as HTMLElement).style.display = 'none';
+                                        }}
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full bg-gradient-to-tr from-rose-500 to-amber-500 flex items-center justify-center text-white font-bold text-sm">
+                                        {u.name.charAt(0) || 'U'}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
+                                      isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
+                                    }`}
+                                    title={isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}
+                                  />
+                                </div>
+
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <h4 className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                      {u.name}
+                                    </h4>
+                                    <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase ${
+                                      isAdmin 
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' 
+                                        : u.role === 'sub-admin'
+                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : u.role === 'staff'
+                                        ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                                    }`}>
+                                      {isAdmin
+                                        ? (isBn ? 'অ্যাডমিন' : 'Admin')
+                                        : u.role === 'sub-admin'
+                                        ? (isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin')
+                                        : u.role === 'staff'
+                                        ? (isBn ? 'স্টাফ' : 'Staff')
+                                        : (isBn ? 'ইউজার' : 'User')}
+                                    </span>
+                                    <span className={`inline-flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.2 rounded-full ${
+                                      isLiveOnline
+                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                    }`}>
+                                      <span className={`w-1.5 h-1.5 rounded-full ${isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                                      <span>{isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}</span>
+                                    </span>
+                                    {isSuspended && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-100 text-red-700">
+                                        {isBn ? 'স্থগিত' : 'Suspended'}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    <span className="flex items-center gap-1 font-mono">
+                                      <Smartphone className="w-3 h-3 text-slate-400" />
+                                      {u.phone}
+                                    </span>
+                                    {isViewerAdmin && (
+                                      <span className="flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 font-bold">
+                                        <Lock className="w-3 h-3 text-slate-400" />
+                                        {u.pin}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Right: Actions (Admin Edit/Delete + Details Indicator) */}
+                              <div className="flex items-center gap-1 shrink-0">
+                                {isViewerAdmin && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleStartEdit(u);
+                                      }}
+                                      className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                                      title={isBn ? 'এডিট করুন' : 'Edit User'}
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                    </button>
+                                    {u.id !== 'admin-primary' && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleDeleteUser(u.id, u.name);
+                                        }}
+                                        className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-red-50 hover:text-red-600 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                                        title={isBn ? 'ডিলিট করুন' : 'Delete User'}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                <span className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 group-hover:bg-blue-50 dark:group-hover:bg-blue-950/60 text-slate-400 group-hover:text-blue-600 flex items-center justify-center transition-colors">
+                                  <ChevronRight className="w-4 h-4" />
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Launch Time, IP Address & Last Used Time Strip */}
+                            <div className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-1 text-[10px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1 font-semibold">
+                                  <Clock className="w-3 h-3 text-sky-500 shrink-0" />
+                                  <span>{isBn ? 'অ্যাপ চালু:' : 'Launched:'}</span>
+                                </span>
+                                <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                                  {launchText || (isBn ? 'রেকর্ড নেই' : 'No log yet')}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1 font-semibold">
+                                  <Globe className="w-3 h-3 text-indigo-500 shrink-0" />
+                                  <span>{isBn ? 'IP এড্রেস:' : 'IP Address:'}</span>
+                                </span>
+                                <span className="font-mono font-bold text-slate-900 dark:text-white truncate">
+                                  {ipAddress || '—'}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1 font-semibold">
+                                  <Activity className="w-3 h-3 text-emerald-500 shrink-0" />
+                                  <span>{isBn ? 'শেষ ব্যবহার:' : 'Last used:'}</span>
+                                </span>
+                                <span className={`font-bold truncate ${isLiveOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                                  {isLiveOnline
+                                    ? (isBn ? `এখন সক্রিয় (${formatTime12HourFromMs(lastUsedMs || nowMs, lang)})` : `Active (${formatTime12HourFromMs(lastUsedMs || nowMs, lang)})`)
+                                    : lastSeenText || (isBn ? 'রেকর্ড নেই' : 'No log yet')}
+                                </span>
+                              </div>
+
+                              {/* Per-session, Average & Monthly Usage Minutes Mini Strip */}
+                              <div className="pt-1.5 mt-1 border-t border-slate-200/70 dark:border-slate-700/60 grid grid-cols-3 gap-1.5">
+                                <div className="px-1.5 py-1 rounded-lg bg-cyan-50/80 dark:bg-cyan-950/30 border border-cyan-200/60 dark:border-cyan-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-cyan-700 dark:text-cyan-300">
+                                    {usageMetrics.isLatestSessionLive
+                                      ? isBn ? 'চলমান সেশন' : 'Session'
+                                      : isBn ? 'শেষ সেশন' : 'Session'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(usageMetrics.latestSessionMinutes, lang, {
+                                      showSecondsUnderOneMin: true,
+                                      durationMs: usageMetrics.latestSessionDurationMs,
+                                      compact: true
+                                    })}
+                                  </span>
+                                </div>
+                                <div className="px-1.5 py-1 rounded-lg bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/60 dark:border-violet-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-violet-700 dark:text-violet-300">
+                                    {isBn ? 'গড় / সেশন' : 'Avg / Sess.'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(usageMetrics.avgMinutesPerSession, lang, { compact: true })}
+                                  </span>
+                                </div>
+                                <div className="px-1.5 py-1 rounded-lg bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-rose-700 dark:text-rose-300">
+                                    {isBn ? 'মাসিক মোট' : 'Monthly'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(usageMetrics.monthlyMinutes, lang, { compact: true })}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {(deviceLabel || currentScreen) && (
+                                <div className="pt-1 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between gap-2 text-[9px] text-slate-500 dark:text-slate-400">
+                                  <span className="truncate flex items-center gap-1">
+                                    <MonitorSmartphone className="w-3 h-3 shrink-0" />
+                                    {deviceLabel || (isBn ? 'ডিভাইস' : 'Device')}
+                                  </span>
+                                  <span className="text-blue-600 dark:text-blue-400 font-bold shrink-0">
+                                    {isBn ? 'বিস্তারিত দেখুন ›' : 'Details ›'}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {isViewerAdmin && activeSession && (
+                              <div className="flex items-center justify-end">
+                                <button
+                                  type="button"
+                                  disabled={unlockingUserId === u.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleForceUnlockDevice(u, activeSession.deviceLabel);
+                                  }}
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800 transition-colors cursor-pointer disabled:opacity-50"
+                                  title={isBn ? 'ডিভাইস থেকে লগআউট ও আনলক করুন' : 'Force logout & unlock device'}
+                                >
+                                  <LogOutIcon className="w-2.5 h-2.5" />
+                                  <span>{unlockingUserId === u.id ? (isBn ? 'আনলক হচ্ছে...' : 'Unlocking...') : (isBn ? 'ডিভাইস আনলক' : 'Unlock Device')}</span>
+                                </button>
                               </div>
                             )}
                           </div>
-                          <span
-                            className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
-                              isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'
-                            }`}
-                            title={isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}
-                          />
-                        </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {u.name}
-                            </h4>
-                            <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded-full uppercase ${
-                              isAdmin 
-                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' 
-                                : u.role === 'sub-admin'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                : u.role === 'staff'
-                                ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
-                                : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                            }`}>
-                              {isAdmin
-                                ? (isBn ? 'অ্যাডমিন' : 'Admin')
-                                : u.role === 'sub-admin'
-                                ? (isBn ? 'সাব-অ্যাডমিন' : 'Sub-Admin')
-                                : u.role === 'staff'
-                                ? (isBn ? 'স্টাফ' : 'Staff')
-                                : (isBn ? 'ইউজার' : 'User')}
-                            </span>
-                            <span className={`inline-flex items-center gap-1 text-[9px] font-extrabold px-1.5 py-0.2 rounded-full ${
-                              isLiveOnline
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                            }`}>
-                              <span className={`w-1.5 h-1.5 rounded-full ${isLiveOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
-                              <span>{isLiveOnline ? (isBn ? 'অনলাইন' : 'Online') : (isBn ? 'অফলাইন' : 'Offline')}</span>
-                            </span>
-                            {isSuspended && (
-                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-red-100 text-red-700">
-                                {isBn ? 'স্থগিত' : 'Suspended'}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            <span className="flex items-center gap-1 font-mono">
-                              <Smartphone className="w-3 h-3 text-slate-400" />
-                              {u.phone}
-                            </span>
-                            <span className="flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 font-bold">
-                              <Lock className="w-3 h-3 text-slate-400" />
-                              {u.pin}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                            {isLiveOnline ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-900/50">
-                                <MonitorSmartphone className="w-3 h-3" />
-                                <span>
-                                  {matchedPresence?.deviceLabel || activeSession?.deviceLabel || (isBn ? 'সক্রিয় ডিভাইস' : 'Active Device')}
-                                  {matchedPresence?.currentScreen ? ` • ${matchedPresence.currentScreen}` : ''}
-                                  {activeTime12h ? ` • ${activeTime12h}` : ''}
-                                  {matchedPresence?.ip && matchedPresence.ip !== 'unknown' ? ` • IP: ${matchedPresence.ip}` : ''}
-                                </span>
-                              </span>
-                            ) : lastSeenText ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                                {isBn ? `শেষ দেখা: ${lastSeenText}` : `Last seen: ${lastSeenText}`}
-                              </span>
-                            ) : null}
-
-                            {activeSession && (
-                              <button
-                                type="button"
-                                disabled={unlockingUserId === u.id}
-                                onClick={() => handleForceUnlockDevice(u, activeSession.deviceLabel)}
-                                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800 transition-colors cursor-pointer disabled:opacity-50"
-                                title={isBn ? 'ডিভাইস থেকে লগআউট ও আনলক করুন' : 'Force logout & unlock device'}
-                              >
-                                <LogOutIcon className="w-2.5 h-2.5" />
-                                <span>{unlockingUserId === u.id ? (isBn ? 'আনলক হচ্ছে...' : 'Unlocking...') : (isBn ? 'ডিভাইস আনলক' : 'Unlock Device')}</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                  {/* Unregistered / Visitor Devices List (Admin Only) */}
+                  {isViewerAdmin && filteredVisitors.length > 0 && (
+                    <div className="space-y-2.5 pt-2">
+                      <div className="flex items-center justify-between px-1">
+                        <h3 className="text-xs font-extrabold text-slate-600 dark:text-slate-400 uppercase tracking-wide flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-purple-500" />
+                          <span>{isBn ? 'ভিজিটর ও অনিবন্ধিত ডিভাইস লগ' : 'Visitor & Guest Device Logs'}</span>
+                        </h3>
+                        <span className="text-[10px] font-bold text-slate-400">
+                          {isBn ? `${toBengaliNumber(filteredVisitors.length)} টি ডিভাইস` : `${filteredVisitors.length} devices`}
+                        </span>
                       </div>
 
-                      {/* Right: Actions (Edit & Delete) */}
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          onClick={() => handleStartEdit(u)}
-                          className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors"
-                          title={isBn ? 'এডিট করুন' : 'Edit User'}
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        
-                        {u.id !== 'admin-primary' && (
-                          <button
-                            onClick={() => handleDeleteUser(u.id, u.name)}
-                            className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-red-50 hover:text-red-600 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors"
-                            title={isBn ? 'ডিলিট করুন' : 'Delete User'}
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                        {filteredVisitors.map((v) => {
+                          const vUsage = computeUserUsageMetrics(
+                            v.logs,
+                            nowMs,
+                            v.isOnline ? { startedAt: v.launchMs, lastActiveAt: v.lastUsedMs, isOnline: true } : null,
+                            v.isOnline
+                          );
+                          return (
+                          <div
+                            key={`visitor_${v.deviceId}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              sounds.playTap();
+                              setSelectedDetailTarget({
+                                id: v.deviceId,
+                                name: v.name,
+                                phone: '',
+                                role: v.role,
+                                status: 'active',
+                                isRegistered: false,
+                                deviceId: v.deviceId
+                              });
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                sounds.playTap();
+                                setSelectedDetailTarget({
+                                  id: v.deviceId,
+                                  name: v.name,
+                                  phone: '',
+                                  role: v.role,
+                                  status: 'active',
+                                  isRegistered: false,
+                                  deviceId: v.deviceId
+                                });
+                              }
+                            }}
+                            className={`p-3.5 rounded-2xl bg-white dark:bg-slate-900 border shadow-2xs hover:shadow-md hover:border-purple-300 dark:hover:border-purple-700 transition-all space-y-2 cursor-pointer group active:scale-[0.99] ${
+                              v.isOnline
+                                ? 'border-emerald-300/90 dark:border-emerald-800/70'
+                                : 'border-slate-200/90 dark:border-slate-800'
+                            }`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${v.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300 dark:bg-slate-600'}`} />
+                                <h4 className="text-xs font-extrabold text-slate-900 dark:text-white truncate">{v.name}</h4>
+                                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 shrink-0">
+                                  {isBn ? 'ভিজিটর' : 'Guest'}
+                                </span>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-purple-600 shrink-0" />
+                            </div>
+
+                            <div className="p-2.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-1 text-[10px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 font-semibold">{isBn ? 'অ্যাপ চালু:' : 'Launched:'}</span>
+                                <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                                  {v.launchMs ? formatFullDateTimeFromMs(v.launchMs) : '—'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 font-semibold">{isBn ? 'IP এড্রেস:' : 'IP Address:'}</span>
+                                <span className="font-mono font-bold text-slate-900 dark:text-white truncate">{v.ip || '—'}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400 font-semibold">{isBn ? 'শেষ ব্যবহার:' : 'Last used:'}</span>
+                                <span className={`font-bold truncate ${v.isOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                                  {v.isOnline
+                                    ? (isBn ? 'এখন সক্রিয়' : 'Online now')
+                                    : v.lastUsedMs
+                                    ? formatFullDateTimeFromMs(v.lastUsedMs)
+                                    : '—'}
+                                </span>
+                              </div>
+                              <div className="pt-1.5 mt-1 border-t border-slate-200/70 dark:border-slate-700/60 grid grid-cols-3 gap-1.5">
+                                <div className="px-1.5 py-1 rounded-lg bg-cyan-50/80 dark:bg-cyan-950/30 border border-cyan-200/60 dark:border-cyan-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-cyan-700 dark:text-cyan-300">
+                                    {isBn ? 'সেশন' : 'Session'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(vUsage.latestSessionMinutes, lang, {
+                                      showSecondsUnderOneMin: true,
+                                      durationMs: vUsage.latestSessionDurationMs,
+                                      compact: true
+                                    })}
+                                  </span>
+                                </div>
+                                <div className="px-1.5 py-1 rounded-lg bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/60 dark:border-violet-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-violet-700 dark:text-violet-300">
+                                    {isBn ? 'গড় / সেশন' : 'Avg / Sess.'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(vUsage.avgMinutesPerSession, lang, { compact: true })}
+                                  </span>
+                                </div>
+                                <div className="px-1.5 py-1 rounded-lg bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-900/40 text-center">
+                                  <span className="block text-[8px] font-bold text-rose-700 dark:text-rose-300">
+                                    {isBn ? 'মাসিক মোট' : 'Monthly'}
+                                  </span>
+                                  <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
+                                    {formatUsageMinutesText(vUsage.monthlyMinutes, lang, { compact: true })}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          );
+                        })}
                       </div>
                     </div>
-                  );
-                })}
+                  )}
                 </div>
               )}
             </div>

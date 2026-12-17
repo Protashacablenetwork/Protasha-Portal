@@ -11,6 +11,7 @@ import {
   AppPresenceRecord,
   IpAccessLog,
   IpAccessUserType,
+  Language,
   UserSession
 } from '../types';
 import {
@@ -23,6 +24,7 @@ import {
 } from './firebase';
 import { getDeviceId, getDeviceLabel } from './deviceSession';
 import { safeStorage } from './safeStorage';
+import { toBengaliNumber } from './formatters';
 
 const CLIENT_IP_CACHE_KEY = 'protyasha_client_ip_info_v1';
 const LAUNCH_LOG_ID_KEY = 'protyasha_launch_ip_log_id_v1';
@@ -263,7 +265,7 @@ function writeLocalIpLog(entry: IpAccessLog): void {
     const existing = readLocalIpLogs().filter((item) => item.id !== entry.id);
     const updated = [entry, ...existing]
       .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-      .slice(0, 120);
+      .slice(0, 300);
     safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(updated));
   } catch {}
 }
@@ -359,7 +361,7 @@ export function subscribeIpAccessLogs(
       });
       items.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
       try {
-        safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(items.slice(0, 120)));
+        safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(items.slice(0, 300)));
       } catch {}
       onUpdate(items);
     },
@@ -424,10 +426,27 @@ export function startAppPresenceTracker(
   const presenceRef = doc(db, 'app_presence', deviceId);
   const startedAt = Date.now();
 
+  let sessionStartedAt = startedAt;
+  let lastActivityTickMs = startedAt;
   let currentState: PresenceTrackerState = initialState;
   let stopped = false;
   let resolvedIp = getCachedNetworkInfo()?.ip || 'unknown';
   let resolvedLocation = getCachedNetworkInfo()?.location || '';
+
+  const rotateSessionIfIdle = (nowMs: number): boolean => {
+    if (nowMs - lastActivityTickMs <= PRESENCE_ACTIVE_WINDOW_MS) {
+      return false;
+    }
+    sessionStartedAt = nowMs;
+    lastActivityTickMs = nowMs;
+    recordAppLaunchIpLog({
+      user: currentState.user,
+      eventType: 'app_open',
+      currentScreen: currentState.currentScreen,
+      forceNewId: true
+    }).catch(() => {});
+    return true;
+  };
 
   const buildPayload = (isOnline: boolean): AppPresenceRecord => {
     const identity = resolveUserIdentityMeta(currentState.user);
@@ -446,14 +465,67 @@ export function startAppPresenceTracker(
       userPhone: identity.userPhone,
       currentScreen: sanitizeShortText(currentState.currentScreen || 'হোম', 120),
       isOnline,
-      startedAt,
+      startedAt: sessionStartedAt,
       lastActiveAt: nowMs,
       updatedAt: new Date(nowMs).toISOString()
     };
   };
 
   let lastOnlinePushAt = 0;
+  let lastIpLogTouchAt = 0;
   const tabId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const touchActiveLaunchIpLog = (force = false) => {
+    if (isFirestoreQuotaExceeded()) return;
+    let activeLogId = '';
+    try {
+      activeLogId = sessionStorage.getItem(LAUNCH_LOG_ID_KEY) || '';
+    } catch {}
+    if (!activeLogId || !/^[a-zA-Z0-9_\-]{4,128}$/.test(activeLogId)) return;
+
+    const now = Date.now();
+    if (!force && lastIpLogTouchAt > 0 && now - lastIpLogTouchAt < 45_000) {
+      return;
+    }
+    lastIpLogTouchAt = now;
+
+    const identity = resolveUserIdentityMeta(currentState.user);
+    const nowIso = new Date(now).toISOString();
+    const cachedNet = getCachedNetworkInfo();
+    const effectiveIp = sanitizeShortText(
+      resolvedIp && resolvedIp !== 'unknown' ? resolvedIp : cachedNet?.ip || 'unknown',
+      64
+    ) || 'unknown';
+    const effectiveLoc = sanitizeShortText(resolvedLocation || cachedNet?.location || '', 150);
+    const effectiveIsp = sanitizeShortText(cachedNet?.isp || '', 150);
+    const existingLocal = readLocalIpLogs().find((item) => item.id === activeLogId);
+
+    const updatedEntry: IpAccessLog = {
+      id: activeLogId,
+      ip: effectiveIp !== 'unknown' ? effectiveIp : existingLocal?.ip || 'unknown',
+      userType: identity.userType,
+      role: identity.role,
+      userId: identity.userId,
+      userName: identity.userName,
+      userPhone: identity.userPhone,
+      deviceId,
+      deviceLabel,
+      location: effectiveLoc || existingLocal?.location || '',
+      isp: effectiveIsp || existingLocal?.isp || '',
+      currentScreen: sanitizeShortText(currentState.currentScreen || 'হোম', 120),
+      eventType: existingLocal?.eventType || 'app_open',
+      sessionKey: sanitizeShortText(
+        identity.userId || normalizePhoneDigits(identity.userPhone) || deviceId,
+        128
+      ),
+      createdAt: existingLocal?.createdAt || new Date(sessionStartedAt).toISOString(),
+      updatedAt: nowIso,
+      timestamp: existingLocal?.timestamp || sessionStartedAt
+    };
+
+    writeLocalIpLog(updatedEntry);
+    safeSetDoc(doc(db, 'ip_access_logs', activeLogId), updatedEntry, { merge: true }).catch(() => {});
+  };
 
   const syncLiveTabs = (removeSelf = false): number => {
     try {
@@ -479,11 +551,13 @@ export function startAppPresenceTracker(
 
   const pushPresence = (isOnline: boolean, force = false) => {
     if (stopped && isOnline) return;
+    const now = Date.now();
     if (isOnline) {
       syncLiveTabs(false);
+      rotateSessionIfIdle(now);
+      lastActivityTickMs = now;
     }
     if (isFirestoreQuotaExceeded()) return;
-    const now = Date.now();
     if (isOnline && !force && lastOnlinePushAt > 0 && now - lastOnlinePushAt < 10_000) {
       return;
     }
@@ -492,6 +566,7 @@ export function startAppPresenceTracker(
     }
     const payload = buildPayload(isOnline);
     safeSetDoc(presenceRef, payload, { merge: true }).catch(() => {});
+    touchActiveLaunchIpLog(!isOnline || force);
   };
 
   // Immediate presence write on app boot
@@ -521,7 +596,7 @@ export function startAppPresenceTracker(
   const handleVisibility = () => {
     if (stopped) return;
     if (document.visibilityState === 'visible') {
-      pushPresence(true);
+      pushPresence(true, true);
     }
   };
 
@@ -533,6 +608,11 @@ export function startAppPresenceTracker(
   const handleUserInteraction = () => {
     if (stopped || document.visibilityState === 'hidden') return;
     const now = Date.now();
+    if (now - lastActivityTickMs > PRESENCE_ACTIVE_WINDOW_MS) {
+      pushPresence(true, true);
+      return;
+    }
+    lastActivityTickMs = now;
     if (now - lastOnlinePushAt >= 25_000) {
       pushPresence(true, true);
     }
@@ -583,6 +663,7 @@ export function startAppPresenceTracker(
       const remainingTabs = syncLiveTabs(true);
       if (remainingTabs === 0) {
         safeSetDoc(presenceRef, buildPayload(false), { merge: true }).catch(() => {});
+        touchActiveLaunchIpLog(true);
       }
     }
   };
@@ -646,3 +727,211 @@ export function matchPresenceForUser(
 
   return candidates[0];
 }
+
+/**
+ * Matches all launch/IP logs belonging to a registered user (by userId or normalized phone) or a guest/visitor device (by deviceId).
+ */
+export function matchIpLogsForUser(
+  target: { id?: string; phone?: string; deviceId?: string; isRegistered?: boolean },
+  ipLogs: IpAccessLog[]
+): IpAccessLog[] {
+  const uid = String(target.id || '').trim();
+  const targetDigits = normalizePhoneDigits(target.phone);
+  const devId = String(target.deviceId || '').trim();
+
+  const matched = ipLogs.filter((entry) => {
+    if (target.isRegistered === false) {
+      if (devId && entry.deviceId === devId && entry.userType !== 'registered') return true;
+      return false;
+    }
+    if (uid && entry.userId && String(entry.userId).trim() === uid) return true;
+    if (targetDigits && entry.userPhone && normalizePhoneDigits(entry.userPhone) === targetDigits) return true;
+    return false;
+  });
+
+  return matched.sort((a, b) => {
+    const aLast = Math.max(Number(a.timestamp || 0), Date.parse(a.updatedAt || '') || 0);
+    const bLast = Math.max(Number(b.timestamp || 0), Date.parse(b.updatedAt || '') || 0);
+    return bLast - aLast;
+  });
+}
+
+export function getIpLogLaunchMs(entry: Partial<IpAccessLog> | null | undefined): number {
+  if (!entry) return 0;
+  const ts = Number(entry.timestamp || 0);
+  if (ts > 0) return ts;
+  const parsed = Date.parse(entry.createdAt || '');
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function getIpLogLastUsedMs(entry: Partial<IpAccessLog> | null | undefined): number {
+  if (!entry) return 0;
+  const updatedMs = Date.parse(entry.updatedAt || '');
+  const ts = Number(entry.timestamp || 0);
+  return Math.max(Number.isFinite(updatedMs) ? updatedMs : 0, ts);
+}
+
+export interface UserUsageMetrics {
+  totalSessions: number;
+  totalMinutes: number;
+  avgMinutesPerSession: number;
+  monthlyMinutes: number;
+  monthlySessionsCount: number;
+  monthlyAvgMinutes: number;
+  latestSessionMinutes: number;
+  latestSessionDurationMs: number;
+  isLatestSessionLive: boolean;
+}
+
+export function getIpLogSessionDurationMs(
+  entry: Partial<IpAccessLog> | null | undefined,
+  nowMs = Date.now(),
+  allowLiveExtension = false
+): number {
+  if (!entry) return 0;
+  const startMs = getIpLogLaunchMs(entry);
+  if (!startMs) return 0;
+  const lastMs = getIpLogLastUsedMs(entry);
+  const effectiveEnd =
+    allowLiveExtension && lastMs > 0 && nowMs >= lastMs && nowMs - lastMs <= PRESENCE_ACTIVE_WINDOW_MS
+      ? Math.max(lastMs, nowMs)
+      : Math.max(startMs, lastMs);
+  return Math.max(0, effectiveEnd - startMs);
+}
+
+export function computeUserUsageMetrics(
+  logs: IpAccessLog[],
+  nowMs = Date.now(),
+  matchedPresence?: Partial<AppPresenceRecord> | null,
+  isUserLive = false
+): UserUsageMetrics {
+  const nowDate = new Date(nowMs);
+  const monthStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
+  const monthEndMs = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 1).getTime();
+
+  let totalMs = 0;
+  let monthlyMs = 0;
+  let monthlySessionsCount = 0;
+  let latestSessionDurationMs = 0;
+  let isLatestSessionLive = false;
+
+  if (logs.length > 0) {
+    logs.forEach((entry, idx) => {
+      const startMs = getIpLogLaunchMs(entry);
+      const lastMs = getIpLogLastUsedMs(entry);
+      const isLiveEntry =
+        idx === 0 &&
+        isUserLive &&
+        lastMs > 0 &&
+        nowMs - lastMs <= PRESENCE_ACTIVE_WINDOW_MS;
+      const durMs = getIpLogSessionDurationMs(entry, nowMs, isLiveEntry);
+
+      totalMs += durMs;
+      if (startMs >= monthStartMs && startMs < monthEndMs) {
+        monthlyMs += durMs;
+        monthlySessionsCount += 1;
+      }
+      if (idx === 0) {
+        latestSessionDurationMs = durMs;
+        isLatestSessionLive = isLiveEntry;
+      }
+    });
+
+    const totalSessions = logs.length;
+    const totalMinutes = totalMs / 60_000;
+    const avgMinutesPerSession = totalSessions > 0 ? totalMinutes / totalSessions : 0;
+    const monthlyMinutes = monthlyMs / 60_000;
+    const monthlyAvgMinutes = monthlySessionsCount > 0 ? monthlyMinutes / monthlySessionsCount : 0;
+
+    return {
+      totalSessions,
+      totalMinutes,
+      avgMinutesPerSession,
+      monthlyMinutes,
+      monthlySessionsCount,
+      monthlyAvgMinutes,
+      latestSessionMinutes: latestSessionDurationMs / 60_000,
+      latestSessionDurationMs,
+      isLatestSessionLive
+    };
+  }
+
+  // Fallback when only presence record exists (e.g., first live session before logs sync)
+  const presStart = Number(matchedPresence?.startedAt || 0);
+  const presLast = Number(matchedPresence?.lastActiveAt || 0);
+  if (presStart > 0) {
+    const isLivePres = Boolean(isUserLive && isPresenceLive(matchedPresence, nowMs));
+    const effectiveEnd = isLivePres ? Math.max(presLast, nowMs) : Math.max(presStart, presLast);
+    const durMs = Math.max(0, effectiveEnd - presStart);
+    const mins = durMs / 60_000;
+    const inCurrentMonth = presStart >= monthStartMs && presStart < monthEndMs;
+    return {
+      totalSessions: 1,
+      totalMinutes: mins,
+      avgMinutesPerSession: mins,
+      monthlyMinutes: inCurrentMonth ? mins : 0,
+      monthlySessionsCount: inCurrentMonth ? 1 : 0,
+      monthlyAvgMinutes: inCurrentMonth ? mins : 0,
+      latestSessionMinutes: mins,
+      latestSessionDurationMs: durMs,
+      isLatestSessionLive: isLivePres
+    };
+  }
+
+  return {
+    totalSessions: 0,
+    totalMinutes: 0,
+    avgMinutesPerSession: 0,
+    monthlyMinutes: 0,
+    monthlySessionsCount: 0,
+    monthlyAvgMinutes: 0,
+    latestSessionMinutes: 0,
+    latestSessionDurationMs: 0,
+    isLatestSessionLive: false
+  };
+}
+
+export function formatUsageMinutesText(
+  minutesFloat: number,
+  lang: Language,
+  options?: { showSecondsUnderOneMin?: boolean; durationMs?: number; compact?: boolean }
+): string {
+  const isBn = lang === 'bn';
+  if (!Number.isFinite(minutesFloat) || minutesFloat <= 0) {
+    return isBn ? '০ মিনিট' : '0 min';
+  }
+
+  if (minutesFloat < 1) {
+    if (options?.showSecondsUnderOneMin && options.durationMs && options.durationMs > 0) {
+      const secs = Math.max(1, Math.round(options.durationMs / 1000));
+      if (options.compact) {
+        return isBn ? `< ১ মি. (${toBengaliNumber(secs)} সে.)` : `<1m (${secs}s)`;
+      }
+      return isBn ? `১ মিনিটের কম (${toBengaliNumber(secs)} সে.)` : `< 1 min (${secs}s)`;
+    }
+    const val = Math.max(0.1, Math.round(minutesFloat * 10) / 10);
+    const txt = val.toFixed(1);
+    return isBn ? `${toBengaliNumber(txt)} মিনিট` : `${txt} min`;
+  }
+
+  const rounded1 = Math.round(minutesFloat * 10) / 10;
+  if (rounded1 < 60) {
+    const txt = Number.isInteger(rounded1) ? String(rounded1) : rounded1.toFixed(1);
+    return isBn ? `${toBengaliNumber(txt)} মিনিট` : `${txt} min`;
+  }
+
+  const wholeMins = Math.round(minutesFloat);
+  const hrs = Math.floor(wholeMins / 60);
+  const rem = wholeMins % 60;
+  if (options?.compact) {
+    return isBn ? `${toBengaliNumber(wholeMins)} মি.` : `${wholeMins}m`;
+  }
+  return rem > 0
+    ? isBn
+      ? `${toBengaliNumber(wholeMins)} মিনিট (${toBengaliNumber(hrs)} ঘ. ${toBengaliNumber(rem)} মি.)`
+      : `${wholeMins} min (${hrs}h ${rem}m)`
+    : isBn
+    ? `${toBengaliNumber(wholeMins)} মিনিট (${toBengaliNumber(hrs)} ঘণ্টা)`
+    : `${wholeMins} min (${hrs}h)`;
+}
+

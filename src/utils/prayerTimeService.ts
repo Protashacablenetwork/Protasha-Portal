@@ -288,162 +288,139 @@ export async function fetchLivePrayerTimes(district: DistrictInfo, date: Date = 
   return calculateLocalPrayerTimes(district, date);
 }
 
+function formatLocalYMD(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 /**
- * Generate location-based automated prayer time & sunrise/sunset notifications
+ * Generate location-based automated prayer time notifications BEFORE each waqt starts
+ * (triggers within 20 minutes prior to each of the 5 Fard prayer start times, once per waqt per day)
  */
 export function checkAndGeneratePrayerNotifications(
   district: DistrictInfo,
-  currentNotifications: NotificationItem[]
+  currentNotifications: NotificationItem[],
+  timingsOverride?: PrayerTimings
 ): { updatedNotifications: NotificationItem[]; newlyAdded: NotificationItem | null } {
   const now = new Date();
-  const currentHour = now.getHours();
-  const currentMin = now.getMinutes();
-  const totalMinutes = currentHour * 60 + currentMin;
-  const todayStr = now.toISOString().split('T')[0];
+  const nowMs = now.getTime();
+  const todayStr = formatLocalYMD(now);
   const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
 
-  const prayerTimes = calculateLocalPrayerTimes(district, now);
+  const prayerTimes = timingsOverride || calculateLocalPrayerTimes(district, now);
+  const PRE_WAQT_WINDOW_MS = 20 * 60 * 1000; // 20 minutes before waqt starts
 
-  let targetSlot: {
-    id: string;
-    titleBn: string;
-    titleEn: string;
-    bodyBn: string;
-    bodyEn: string;
-  } | null = null;
+  const waqtDefs: Array<{
+    key: 'fajr' | 'dhuhr' | 'asr' | 'maghrib' | 'isha';
+    startDate: Date;
+    timeBn: string;
+    nameBn: string;
+    nameEn: string;
+    nextInfoBn: string;
+  }> = [
+    {
+      key: 'fajr',
+      startDate: prayerTimes.raw.fajr,
+      timeBn: prayerTimes.fajr,
+      nameBn: 'ফজর',
+      nameEn: 'Fajr',
+      nextInfoBn: `সূর্যোদয়: ${prayerTimes.sunrise}`
+    },
+    {
+      key: 'dhuhr',
+      startDate: prayerTimes.raw.dhuhr,
+      timeBn: prayerTimes.dhuhr,
+      nameBn: 'যোহর',
+      nameEn: 'Dhuhr',
+      nextInfoBn: `আসর: ${prayerTimes.asr}`
+    },
+    {
+      key: 'asr',
+      startDate: prayerTimes.raw.asr,
+      timeBn: prayerTimes.asr,
+      nameBn: 'আসর',
+      nameEn: 'Asr',
+      nextInfoBn: `সূর্যাস্ত: ${prayerTimes.sunset}`
+    },
+    {
+      key: 'maghrib',
+      startDate: prayerTimes.raw.maghrib,
+      timeBn: prayerTimes.maghrib,
+      nameBn: 'মাগরিব',
+      nameEn: 'Maghrib',
+      nextInfoBn: `ইশা: ${prayerTimes.isha}`
+    },
+    {
+      key: 'isha',
+      startDate: prayerTimes.raw.isha,
+      timeBn: prayerTimes.isha,
+      nameBn: 'ইশা',
+      nameEn: 'Isha',
+      nextInfoBn: `তাহাজ্জুদ ও সেহরির শেষ: ${prayerTimes.sehriEnd}`
+    }
+  ];
 
-  // 1. Tahajjud & Sehri End (03:00 - 05:00)
-  if (totalMinutes >= 3 * 60 && totalMinutes < 5 * 60) {
-    targetSlot = {
-      id: `prayer_tahajjud_${citySlug}_${todayStr}`,
-      titleBn: `🌙 তাহাজ্জুদ ও সাহরীর শেষ সময়: ${district.nameBn}`,
-      titleEn: `🌙 Tahajjud & Sehri Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} সাহরী ও তাহাজ্জুদ সময়সূচি】\n• সাহরীর শেষ সময়: ${prayerTimes.sehriEnd}\n• ফজরের ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• আজকের ইফতার: ${prayerTimes.maghrib}\n\nতাহাজ্জুদ সালাত ও সাহরীর বরকতপূর্ণ সময়। আল্লাহ আপনার দিনটি শান্তিময় ও কল্যাণময় করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nSehri End: ${prayerTimes.sehriEnd} | Fajr starts: ${prayerTimes.fajr} | Iftar: ${prayerTimes.maghrib}`
-    };
-  }
-  // 2. Fajr Prayer (05:00 - 06:15)
-  else if (totalMinutes >= 5 * 60 && totalMinutes < 6 * 60 + 15) {
-    targetSlot = {
-      id: `prayer_fajr_${citySlug}_${todayStr}`,
-      titleBn: `🕌 ফজরের সালাতের ওয়াক্ত: ${district.nameBn}`,
-      titleEn: `🕌 Fajr Prayer Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} ফজরের সময়সূচি】\n• ফজরের ওয়াক্ত: ${prayerTimes.fajr}\n• সূর্যোদয়: ${prayerTimes.sunrise}\n\n'আস-সালাতু খাইরুম মিনান নাওম' — ঘুমের চেয়ে সালাত উত্তম। জামাতের সাথে ফজরের সালাত আদায় করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nFajr: ${prayerTimes.fajr} | Sunrise: ${prayerTimes.sunrise}`
-    };
-  }
-  // 3. Sunrise & Ishraq (06:15 - 08:30)
-  else if (totalMinutes >= 6 * 60 + 15 && totalMinutes < 8 * 60 + 30) {
-    targetSlot = {
-      id: `prayer_sunrise_${citySlug}_${todayStr}`,
-      titleBn: `🌅 সূর্যোদয় ও ইশরাক সালাত: ${district.nameBn}`,
-      titleEn: `🌅 Sunrise & Ishraq Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} সূর্যোদয় বার্তা】\n• সূর্যোদয়ের সময়: ${prayerTimes.sunrise}\n• ইশরাকের ওয়াক্ত: ${prayerTimes.ishraq}\n• আজকের সূর্যাস্ত: ${prayerTimes.sunset}\n\nসূর্যোদয়ের ১৫ মিনিট পর ইশরাকের সালাত আদায় করে এক পূর্ণ হজ ও ওমরার সওয়াব অর্জন করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nSunrise: ${prayerTimes.sunrise} | Ishraq: ${prayerTimes.ishraq} | Sunset: ${prayerTimes.sunset}`
-    };
-  }
-  // 4. Chasht / Dhuha (08:30 - 11:45)
-  else if (totalMinutes >= 8 * 60 + 30 && totalMinutes < 11 * 60 + 45) {
-    targetSlot = {
-      id: `prayer_chasht_${citySlug}_${todayStr}`,
-      titleBn: `☀️ চাশত (দুহা) সালাত বার্তা: ${district.nameBn}`,
-      titleEn: `☀️ Chasht / Dhuha Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} চাশতের সময়সূচি】\n• চাশত (দুহা) ওয়াক্ত: ${prayerTimes.chasht} থেকে যোহরের পূর্ব পর্যন্ত\n• যোহরের সম্ভাব্য সময়: ${prayerTimes.dhuhr}\n\nচাশতের সালাত শরীরের ৩৬০টি অঙ্গ-প্রত্যঙ্গের সদকা স্বরূপ। ব্যবসায় ও উপার্জনে বরকতের জন্য দোয়া করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nChasht / Dhuha: ${prayerTimes.chasht} | Dhuhr: ${prayerTimes.dhuhr}`
-    };
-  }
-  // 5. Dhuhr Prayer (11:45 - 15:00)
-  else if (totalMinutes >= 11 * 60 + 45 && totalMinutes < 15 * 60) {
-    targetSlot = {
-      id: `prayer_dhuhr_${citySlug}_${todayStr}`,
-      titleBn: `🕌 যোহরের সালাতের ওয়াক্ত: ${district.nameBn}`,
-      titleEn: `🕌 Dhuhr Prayer Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} যোহরের সময়সূচি】\n• যোহরের ওয়াক্ত: ${prayerTimes.dhuhr}\n• আসরের সম্ভাব্য সময়: ${prayerTimes.asr}\n\nদুপুরের কর্মব্যস্ততার মাঝে যোহরের সালাত জামাতে আদায় করুন। সালাতে রয়েছে অফুরন্ত শান্তি ও রিজিকের বরকত।`,
-      bodyEn: `【${district.nameEn} Schedule】\nDhuhr: ${prayerTimes.dhuhr} | Asr: ${prayerTimes.asr}`
-    };
-  }
-  // 6. Asr Prayer (15:00 - 17:15)
-  else if (totalMinutes >= 15 * 60 && totalMinutes < 17 * 60 + 15) {
-    targetSlot = {
-      id: `prayer_asr_${citySlug}_${todayStr}`,
-      titleBn: `🕌 আসরের সালাতের ওয়াক্ত: ${district.nameBn}`,
-      titleEn: `🕌 Asr Prayer Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} আসরের সময়সূচি】\n• আসরের ওয়াক্ত: ${prayerTimes.asr}\n• সূর্যাস্ত: ${prayerTimes.sunset}\n\nআসরের সালাত (সালাতুল উস্তা) হেফাজত করুন। সূর্যাস্তের পূর্বে সময়মতো আসরের সালাত আদায় নিশ্চিত করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nAsr: ${prayerTimes.asr} | Sunset: ${prayerTimes.sunset}`
-    };
-  }
-  // 7. Sunset & Maghrib (17:15 - 18:45)
-  else if (totalMinutes >= 17 * 60 + 15 && totalMinutes < 18 * 60 + 45) {
-    targetSlot = {
-      id: `prayer_sunset_${citySlug}_${todayStr}`,
-      titleBn: `🌇 সূর্যাস্ত ও মাগরিব সালাত: ${district.nameBn}`,
-      titleEn: `🌇 Sunset & Maghrib Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} সূর্যাস্ত ও মাগরিব】\n• আজকের সূর্যাস্ত: ${prayerTimes.sunset}\n• মাগরিবের ওয়াক্ত: ${prayerTimes.maghrib}\n• ইশার সময়: ${prayerTimes.isha}\n\nসূর্যাস্তের মুহূর্ত দোয়া কবুলের শ্রেষ্ঠ সময়। বিলম্ব না করে অবিলম্বে মাগরিবের সালাত আদায় করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nSunset: ${prayerTimes.sunset} | Maghrib: ${prayerTimes.maghrib} | Isha: ${prayerTimes.isha}`
-    };
-  }
-  // 8. Awwabin Prayer (18:45 - 19:45)
-  else if (totalMinutes >= 18 * 60 + 45 && totalMinutes < 19 * 60 + 45) {
-    targetSlot = {
-      id: `prayer_awwabin_${citySlug}_${todayStr}`,
-      titleBn: `🌙 আউয়াবীন সালাতের বার্তা: ${district.nameBn}`,
-      titleEn: `🌙 Awwabin Prayer Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} আউয়াবীন ওয়াক্ত】\n• আউয়াবীন সালাত: ${prayerTimes.awwabin} (মাগরিবের পর ৬ রাকাত নফল)\n• ইশার সম্ভাব্য সময়: ${prayerTimes.isha}\n\nহাদিস শরীফে আউয়াবীন সালাতের বিশেষ মর্যাদা ও গুনাহ মাফের সুসংবাদ রয়েছে।`,
-      bodyEn: `【${district.nameEn} Schedule】\nAwwabin: ${prayerTimes.awwabin} | Isha: ${prayerTimes.isha}`
-    };
-  }
-  // 9. Isha & Witr (19:45 - 23:59 or 00:00 - 03:00)
-  else {
-    targetSlot = {
-      id: `prayer_isha_${citySlug}_${todayStr}`,
-      titleBn: `🕌 ইশা ও বিতর সালাতের ওয়াক্ত: ${district.nameBn}`,
-      titleEn: `🕌 Isha & Witr Prayer Alert: ${district.nameEn}`,
-      bodyBn: `【${district.nameBn} ইশার সময়সূচি】\n• ইশার ওয়াক্ত: ${prayerTimes.isha}\n• বিতর সালাতের সময়: ইশার পর ঘুমানোর পূর্বে\n\nদিনের শেষ ফরজ সালাত ইশা জামাতে আদায় করে শান্তিময় ঘুমে যান। আল্লাহ আপনার রাত বরকতময় করুন।`,
-      bodyEn: `【${district.nameEn} Schedule】\nIsha: ${prayerTimes.isha}`
-    };
+  let targetWaqt: (typeof waqtDefs)[number] | null = null;
+  let minsLeft = 0;
+
+  for (const w of waqtDefs) {
+    const diffMs = w.startDate.getTime() - nowMs;
+    if (diffMs > 0 && diffMs <= PRE_WAQT_WINDOW_MS) {
+      targetWaqt = w;
+      minsLeft = Math.max(1, Math.ceil(diffMs / 60000));
+      break;
+    }
   }
 
-  if (!targetSlot) {
+  if (!targetWaqt) {
     return { updatedNotifications: currentNotifications, newlyAdded: null };
   }
 
-  const safeStorageKey = `notif_prayer_${targetSlot.id}`;
-  const alreadySent = safeStorage.getItem(safeStorageKey);
-  const existsInList = currentNotifications.some(n => n.id === targetSlot!.id);
-
-  if (!alreadySent && !existsInList) {
-    const formattedDate = `${toBengaliNumber(now.getDate())} ${now.toLocaleString('bn-BD', { month: 'short' })}`;
-    const formattedTime = now.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true });
-
-    const notifItem: NotificationItem = {
-      id: targetSlot.id,
-      titleBn: targetSlot.titleBn,
-      titleEn: targetSlot.titleEn,
-      bodyBn: targetSlot.bodyBn,
-      bodyEn: targetSlot.bodyEn,
-      messageBn: targetSlot.bodyBn,
-      messageEn: targetSlot.bodyEn,
-      date: formattedDate,
-      timeBn: `${formattedDate}, ${toBengaliNumber(formattedTime)}`,
-      timeEn: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
-      type: 'info',
-      isRead: false,
-      districtBn: district.nameBn,
-      districtEn: district.nameEn,
-      isPrayerAlert: true
-    };
-
-    try {
-      safeStorage.setItem(safeStorageKey, '1');
-    } catch {}
-
-    return {
-      updatedNotifications: [notifItem, ...currentNotifications],
-      newlyAdded: notifItem
-    };
+  // Strictly gate once per waqt per day across the device so app reopen/GPS switch never duplicates
+  const dailyGateKey = `notif_prayer_pre_${targetWaqt.key}_${todayStr}`;
+  if (safeStorage.getItem(dailyGateKey) === '1') {
+    return { updatedNotifications: currentNotifications, newlyAdded: null };
   }
 
-  return { updatedNotifications: currentNotifications, newlyAdded: null };
+  const notifId = `prayer_pre_${targetWaqt.key}_${citySlug}_${todayStr}`;
+  if (currentNotifications.some(n => n.id === notifId)) {
+    try { safeStorage.setItem(dailyGateKey, '1'); } catch {}
+    return { updatedNotifications: currentNotifications, newlyAdded: null };
+  }
+
+  const titleBn = `🕌 আর ${toBengaliNumber(minsLeft)} মিনিট পর ${targetWaqt.nameBn} ওয়াক্ত শুরু — ${district.nameBn}`;
+  const titleEn = `🕌 ${targetWaqt.nameEn} starts in ${minsLeft} min — ${district.nameEn}`;
+  const bodyBn = `【${district.nameBn} নামাজের ওয়াক্ত পূর্ব সতর্কতা】\n• ${targetWaqt.nameBn} ওয়াক্ত শুরু: ${targetWaqt.timeBn} (${toBengaliNumber(minsLeft)} মিনিট বাকি)\n• ${targetWaqt.nextInfoBn}\n\nআজকের ৫ ওয়াক্ত: ফজর ${prayerTimes.fajr} | যোহর ${prayerTimes.dhuhr} | আসর ${prayerTimes.asr} | মাগরিব ${prayerTimes.maghrib} | ইশা ${prayerTimes.isha}`;
+  const bodyEn = `【${district.nameEn} Prayer Alert】\n${targetWaqt.nameEn} starts at ${targetWaqt.timeBn} (in ${minsLeft} min).\nFajr: ${prayerTimes.fajr} | Dhuhr: ${prayerTimes.dhuhr} | Asr: ${prayerTimes.asr} | Maghrib: ${prayerTimes.maghrib} | Isha: ${prayerTimes.isha}`;
+
+  const formattedDate = `${toBengaliNumber(now.getDate())} ${BENGALI_MONTHS[now.getMonth()]}`;
+  const formattedTime = now.toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true });
+
+  const notifItem: NotificationItem = {
+    id: notifId,
+    titleBn,
+    titleEn,
+    bodyBn,
+    bodyEn,
+    messageBn: bodyBn,
+    messageEn: bodyEn,
+    date: formattedDate,
+    timeBn: `${formattedDate}, ${toBengaliNumber(formattedTime)}`,
+    timeEn: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+    type: 'info',
+    isRead: false,
+    districtBn: district.nameBn,
+    districtEn: district.nameEn,
+    isPrayerAlert: true
+  };
+
+  try {
+    safeStorage.setItem(dailyGateKey, '1');
+  } catch {}
+
+  return {
+    updatedNotifications: [notifItem, ...currentNotifications],
+    newlyAdded: notifItem
+  };
 }
 
 export const FASTING_REMINDER_STORAGE_KEY = 'protyasha_fasting_reminder_enabled';
@@ -473,10 +450,12 @@ export function buildSehriIftarScheduleNotification(
     minsLeft?: number;
     now?: Date;
     locationSource?: LocationSourceType;
+    scheduleLabelBn?: string;
+    scheduleLabelEn?: string;
   }
 ): NotificationItem {
   const now = options?.now || new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayStr = formatLocalYMD(now);
   const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
   const hijri = getHijriDate(now);
   const daysBnFull = ['রবিবার', 'সোমবার', 'মঙ্গলবার', 'বুধবার', 'বৃহস্পতিবার', 'শুক্রবার', 'শনিবার'];
@@ -488,7 +467,7 @@ export function buildSehriIftarScheduleNotification(
   const fastDurationBn = `${toBengaliNumber(durH)} ঘণ্টা ${toBengaliNumber(durM)} মিনিট`;
   const locSource = options?.locationSource || getLocationSourceType();
 
-  let id = options?.idOverride || `fasting_${slotType}_${citySlug}_${todayStr}`;
+  const id = options?.idOverride || `fasting_${slotType}_${citySlug}_${todayStr}`;
   let titleBn = '';
   let titleEn = '';
   let bodyBn = '';
@@ -517,9 +496,11 @@ export function buildSehriIftarScheduleNotification(
     bodyEn = `【${district.nameEn} Iftar Time】\nIftar & Maghrib starts at ${prayerTimes.maghrib}. May Allah accept your fast.`;
   } else {
     type = 'info';
-    titleBn = `আজকের সেহরি ও ইফতারের সময়সূচী — ${district.nameBn}`;
-    titleEn = `Today's Sehri & Iftar Timetable — ${district.nameEn}`;
-    bodyBn = `【${district.nameBn} (${district.divisionBn} বিভাগ) • ${hijri.formattedBn}】\n• সেহরির শেষ সময়: ${prayerTimes.sehriEnd}\n• ফজরের ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• সূর্যোদয়: ${prayerTimes.sunrise}\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n• রোজার ব্যাপ্তি: ${fastDurationBn}\n\nআপনার বর্তমান লোকেশন অনুযায়ী রিয়েল-টাইম সময়সূচী প্রদর্শিত হয়েছে।`;
+    const labelPrefixBn = options?.scheduleLabelBn ? `${options.scheduleLabelBn}: ` : '';
+    const labelPrefixEn = options?.scheduleLabelEn ? `${options.scheduleLabelEn}: ` : '';
+    titleBn = `${labelPrefixBn}সেহরি ও ইফতারের সময়সূচী — ${district.nameBn}`;
+    titleEn = `${labelPrefixEn}Sehri & Iftar Timetable — ${district.nameEn}`;
+    bodyBn = `【${district.nameBn} (${district.divisionBn} বিভাগ) • ${hijri.formattedBn}】\n• সেহরির শেষ সময়: ${prayerTimes.sehriEnd}\n• ফজরের ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• সূর্যোদয়: ${prayerTimes.sunrise}\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n• রোজার ব্যাপ্তি: ${fastDurationBn}\n\nনির্ধারিত দৈনিক সময়সূচী অনুযায়ী প্রদর্শিত (ভোর ২টা, দুপুর ১২টা ও বিকাল ৪টা)।`;
     bodyEn = `【${district.nameEn} • ${hijri.formattedBn}】\nSehri End: ${prayerTimes.sehriEnd} | Fajr: ${prayerTimes.fajr} | Iftar: ${prayerTimes.maghrib}`;
   }
 
@@ -560,9 +541,16 @@ export function buildSehriIftarScheduleNotification(
   };
 }
 
+export const SEHRI_IFTAR_DAILY_SLOTS = [
+  { key: '02am', hour: 2, minute: 0, labelBn: 'ভোর ২টার', labelEn: '2:00 AM' },
+  { key: '12pm', hour: 12, minute: 0, labelBn: 'দুপুর ১২টার', labelEn: '12:00 PM' },
+  { key: '04pm', hour: 16, minute: 0, labelBn: 'বিকাল ৪টার', labelEn: '4:00 PM' },
+] as const;
+
 /**
- * Automatically generates today's location-specific Sehri & Iftar timetable notification
- * for the user's own district (runs once per district per day).
+ * Fires Sehri & Iftar timetable notifications STRICTLY at 3 scheduled times per day:
+ * 2:00 AM (ভোর ২টা), 12:00 PM (দুপুর ১২টা), and 4:00 PM (বিকাল ৪টা).
+ * Never fires repeatedly upon every app launch outside those 3 scheduled slots.
  */
 export function checkAndGenerateDailySehriIftarNotification(
   district: DistrictInfo,
@@ -575,41 +563,45 @@ export function checkAndGenerateDailySehriIftarNotification(
   }
 
   const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const totalMins = now.getHours() * 60 + now.getMinutes();
+  const WINDOW_MINUTES = 30; // Fires within 30 mins starting at 02:00, 12:00, or 16:00
+
+  const matchedSlot = SEHRI_IFTAR_DAILY_SLOTS.find((s) => {
+    const startMins = s.hour * 60 + s.minute;
+    return totalMins >= startMins && totalMins < startMins + WINDOW_MINUTES;
+  });
+
+  if (!matchedSlot) {
+    return { updatedNotifications: currentNotifications, newlyAdded: null };
+  }
+
+  const todayStr = formatLocalYMD(now);
+  const dailyGateKey = `notif_fasting_sched_${matchedSlot.key}_${todayStr}`;
+
+  // Never repeat if already sent in this slot today (even if notification list changed/cleared)
+  if (safeStorage.getItem(dailyGateKey) === '1') {
+    return { updatedNotifications: currentNotifications, newlyAdded: null };
+  }
+
   const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
-  const dailyId = `fasting_daily_${citySlug}_${todayStr}`;
-  const storageKey = `notif_fasting_daily_${dailyId}`;
+  const dailyId = `fasting_sched_${matchedSlot.key}_${citySlug}_${todayStr}`;
 
-  const alreadySent = safeStorage.getItem(storageKey);
-  const existsInList = currentNotifications.some(n => n.id === dailyId);
-
-  if (alreadySent && existsInList) {
+  if (currentNotifications.some(n => n.id === dailyId)) {
+    try { safeStorage.setItem(dailyGateKey, '1'); } catch {}
     return { updatedNotifications: currentNotifications, newlyAdded: null };
   }
 
   const prayerTimes = timingsOverride || calculateLocalPrayerTimes(district, now);
   const notifItem = buildSehriIftarScheduleNotification(district, prayerTimes, 'daily_schedule', {
     idOverride: dailyId,
-    now
+    now,
+    scheduleLabelBn: matchedSlot.labelBn,
+    scheduleLabelEn: matchedSlot.labelEn,
   });
 
   try {
-    safeStorage.setItem(storageKey, '1');
+    safeStorage.setItem(dailyGateKey, '1');
   } catch {}
-
-  if (existsInList) {
-    return { updatedNotifications: currentNotifications, newlyAdded: null };
-  }
-
-  // Fire native browser notification if granted and this is a fresh send for today
-  if (!alreadySent && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-    try {
-      new Notification(notifItem.titleBn, {
-        body: `সেহরি শেষ: ${prayerTimes.sehriEnd} · ইফতার: ${prayerTimes.maghrib} (${district.nameBn})`,
-        tag: dailyId
-      });
-    } catch {}
-  }
 
   return {
     updatedNotifications: [notifItem, ...currentNotifications],
@@ -618,8 +610,8 @@ export function checkAndGenerateDailySehriIftarNotification(
 }
 
 /**
- * Checks if current time is in a Sehri or Iftar reminder window (30m before, 10m before, or exact Iftar time)
- * OR generates the daily timetable notification, strictly tailored to the user's real district.
+ * Checks if current time matches one of the 3 scheduled Sehri/Iftar timetable slots (2 AM, 12 PM, 4 PM)
+ * or is in a critical 10-min pre-time alert window before Sehri end / Iftar / exact Iftar time.
  */
 export function checkAndGenerateFastingReminders(
   district: DistrictInfo,
@@ -632,11 +624,11 @@ export function checkAndGenerateFastingReminders(
   }
 
   const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayStr = formatLocalYMD(now);
   const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
   const prayerTimes = timingsOverride || calculateLocalPrayerTimes(district, now);
 
-  // First ensure today's daily location-based Sehri & Iftar timetable notification exists
+  // 1. Check the 3 scheduled daily timetable slots (2:00 AM, 12:00 PM, 4:00 PM)
   const dailyResult = checkAndGenerateDailySehriIftarNotification(
     district,
     currentNotifications,
@@ -646,7 +638,7 @@ export function checkAndGenerateFastingReminders(
   let workingList = dailyResult.updatedNotifications;
   let newest: NotificationItem | null = dailyResult.newlyAdded;
 
-  const THIRTY_MIN_MS = 30 * 60 * 1000;
+  // 2. Check immediate last-10-min pre-Sehri, pre-Iftar & exact Iftar alerts
   const TEN_MIN_MS = 10 * 60 * 1000;
   const FIVE_MIN_MS = 5 * 60 * 1000;
 
@@ -654,6 +646,7 @@ export function checkAndGenerateFastingReminders(
   const iftarDiffMs = prayerTimes.raw.maghrib.getTime() - now.getTime();
 
   let slot: {
+    eventKey: string;
     id: string;
     slotType: 'sehri_reminder' | 'iftar_reminder' | 'iftar_time';
     minsLeft?: number;
@@ -661,41 +654,29 @@ export function checkAndGenerateFastingReminders(
 
   if (sehriDiffMs > 0 && sehriDiffMs <= TEN_MIN_MS) {
     slot = {
+      eventKey: 'sehri_10m',
       id: `fasting_sehri_10m_${citySlug}_${todayStr}`,
       slotType: 'sehri_reminder',
       minsLeft: Math.max(1, Math.ceil(sehriDiffMs / 60000))
     };
-  } else if (sehriDiffMs > TEN_MIN_MS && sehriDiffMs <= THIRTY_MIN_MS) {
-    slot = {
-      id: `fasting_sehri_30m_${citySlug}_${todayStr}`,
-      slotType: 'sehri_reminder',
-      minsLeft: Math.max(11, Math.ceil(sehriDiffMs / 60000))
-    };
   } else if (iftarDiffMs > 0 && iftarDiffMs <= TEN_MIN_MS) {
     slot = {
+      eventKey: 'iftar_10m',
       id: `fasting_iftar_10m_${citySlug}_${todayStr}`,
       slotType: 'iftar_reminder',
       minsLeft: Math.max(1, Math.ceil(iftarDiffMs / 60000))
     };
-  } else if (iftarDiffMs > TEN_MIN_MS && iftarDiffMs <= THIRTY_MIN_MS) {
-    slot = {
-      id: `fasting_iftar_30m_${citySlug}_${todayStr}`,
-      slotType: 'iftar_reminder',
-      minsLeft: Math.max(11, Math.ceil(iftarDiffMs / 60000))
-    };
   } else if (iftarDiffMs <= 0 && iftarDiffMs >= -FIVE_MIN_MS) {
     slot = {
+      eventKey: 'iftar_now',
       id: `fasting_iftar_now_${citySlug}_${todayStr}`,
       slotType: 'iftar_time'
     };
   }
 
   if (slot) {
-    const safeStorageKey = `notif_fasting_${slot.id}`;
-    const alreadySent = safeStorage.getItem(safeStorageKey);
-    const existsInList = workingList.some(n => n.id === slot!.id);
-
-    if (!alreadySent && !existsInList) {
+    const eventGateKey = `notif_fasting_evt_${slot.eventKey}_${todayStr}`;
+    if (safeStorage.getItem(eventGateKey) !== '1' && !workingList.some(n => n.id === slot!.id)) {
       const notifItem = buildSehriIftarScheduleNotification(district, prayerTimes, slot.slotType, {
         idOverride: slot.id,
         minsLeft: slot.minsLeft,
@@ -703,17 +684,8 @@ export function checkAndGenerateFastingReminders(
       });
 
       try {
-        safeStorage.setItem(safeStorageKey, '1');
+        safeStorage.setItem(eventGateKey, '1');
       } catch {}
-
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        try {
-          new Notification(notifItem.titleBn, {
-            body: notifItem.bodyBn.replace(/\n+/g, ' '),
-            tag: slot.id
-          });
-        } catch {}
-      }
 
       workingList = [notifItem, ...workingList];
       newest = notifItem;

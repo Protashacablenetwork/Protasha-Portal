@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "প্রত্যাশা ক্যাবল নেটওয়ার্ক",
+  "short_name": "প্রত্যাশা",
+  "description": "প্রত্যাশা স্মার্ট ক্যাবল নেটওয়ার্ক, বিল ও লেনদেন ব্যবস্থাপনা",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#042b23",
+  "theme_color": "#04362c",
+  "gcm_sender_id": "103953800507",
+  "icons": [
+    {
+      "src": "/bill-manager-logo.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/bill-manager-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    }
+  ]
+}

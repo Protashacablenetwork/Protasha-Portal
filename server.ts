@@ -549,11 +549,26 @@ interface StoredFcmDevice {
     userId?: string;
     role?: string;
     platform?: 'web' | 'android' | 'ios';
+    districtBn?: string;
+    districtEn?: string;
+    fastingReminderEnabled?: boolean;
     updatedAt: string;
 }
 
+interface StoredFcmBroadcast {
+    id: string;
+    title: string;
+    body: string;
+    imageUrl?: string;
+    link: string;
+    timestamp: number;
+    createdAt: string;
+}
+
 const fcmTokenFilePath = path.join(__dirname, 'data', 'fcm_tokens.json');
+const fcmBroadcastFilePath = path.join(__dirname, 'data', 'fcm_broadcasts.json');
 const registeredFcmDevices = new Map<string, StoredFcmDevice>();
+const recentFcmBroadcasts: StoredFcmBroadcast[] = [];
 
 const loadFcmTokensFromDisk = () => {
     try {
@@ -568,8 +583,22 @@ const loadFcmTokensFromDisk = () => {
                             userId: typeof item.userId === 'string' ? item.userId : undefined,
                             role: typeof item.role === 'string' ? item.role : undefined,
                             platform: item.platform === 'android' || item.platform === 'ios' ? item.platform : 'web',
+                            districtBn: typeof item.districtBn === 'string' ? item.districtBn : undefined,
+                            districtEn: typeof item.districtEn === 'string' ? item.districtEn : undefined,
+                            fastingReminderEnabled: typeof item.fastingReminderEnabled === 'boolean' ? item.fastingReminderEnabled : undefined,
                             updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
                         });
+                    }
+                });
+            }
+        }
+        if (fs.existsSync(fcmBroadcastFilePath)) {
+            const rawB = fs.readFileSync(fcmBroadcastFilePath, 'utf-8');
+            const parsedB = JSON.parse(rawB);
+            if (Array.isArray(parsedB)) {
+                parsedB.slice(0, 30).forEach((b) => {
+                    if (b && typeof b.id === 'string' && typeof b.title === 'string') {
+                        recentFcmBroadcasts.push(b);
                     }
                 });
             }
@@ -585,6 +614,16 @@ const saveFcmTokensToDisk = () => {
         }
         const list = Array.from(registeredFcmDevices.values()).slice(-1000);
         fs.writeFileSync(fcmTokenFilePath, JSON.stringify(list, null, 2), 'utf-8');
+    } catch {}
+};
+
+const saveFcmBroadcastsToDisk = () => {
+    try {
+        const dir = path.dirname(fcmBroadcastFilePath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.writeFileSync(fcmBroadcastFilePath, JSON.stringify(recentFcmBroadcasts.slice(0, 30), null, 2), 'utf-8');
     } catch {}
 };
 
@@ -630,14 +669,18 @@ app.get('/api/fcm/status', (_req: express.Request, res: express.Response) => {
 
 app.post('/api/fcm/register-token', (req: express.Request, res: express.Response) => {
     try {
-        const { token, userId, role, platform } = req.body || {};
+        const { token, userId, role, platform, districtBn, districtEn, fastingReminderEnabled } = req.body || {};
         if (typeof token === 'string' && token.trim().length > 10) {
             const cleanToken = token.trim();
+            const existing = registeredFcmDevices.get(cleanToken);
             registeredFcmDevices.set(cleanToken, {
                 token: cleanToken,
-                userId: typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 128) : undefined,
-                role: typeof role === 'string' && role.trim() ? role.trim().slice(0, 40) : undefined,
+                userId: typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 128) : existing?.userId,
+                role: typeof role === 'string' && role.trim() ? role.trim().slice(0, 40) : existing?.role,
                 platform: platform === 'android' || platform === 'ios' ? platform : 'web',
+                districtBn: typeof districtBn === 'string' && districtBn.trim() ? districtBn.trim().slice(0, 80) : existing?.districtBn,
+                districtEn: typeof districtEn === 'string' && districtEn.trim() ? districtEn.trim().slice(0, 80) : existing?.districtEn,
+                fastingReminderEnabled: typeof fastingReminderEnabled === 'boolean' ? fastingReminderEnabled : existing?.fastingReminderEnabled,
                 updatedAt: new Date().toISOString(),
             });
             if (registeredFcmDevices.size > 1000) {
@@ -651,6 +694,15 @@ app.post('/api/fcm/register-token', (req: express.Request, res: express.Response
     } catch (err: any) {
         return res.status(500).json({ success: false, message: err?.message || 'Failed to register token' });
     }
+});
+
+app.get('/api/fcm/recent', (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const since = Number(req.query.since || 0);
+    const filtered = Number.isFinite(since) && since > 0
+        ? recentFcmBroadcasts.filter((b) => b.timestamp > since)
+        : recentFcmBroadcasts.slice(0, 10);
+    return res.json({ success: true, items: filtered });
 });
 
 app.post('/api/fcm/unregister-token', (req: express.Request, res: express.Response) => {
@@ -822,6 +874,24 @@ app.post('/api/fcm/send', async (req: express.Request, res: express.Response) =>
             safeData.image = resolvedImageUrl;
         }
 
+        const broadcastId = safeData.notificationId || safeData.popupId || safeData.ticketId || `fcm_${Date.now().toString(36)}`;
+        if (broadcast !== false) {
+            const nowMs = Date.now();
+            recentFcmBroadcasts.unshift({
+                id: broadcastId,
+                title: cleanTitle,
+                body: cleanBody,
+                imageUrl: fcmHttpImageUrl || resolvedImageUrl || undefined,
+                link: safeData.link,
+                timestamp: nowMs,
+                createdAt: new Date(nowMs).toISOString(),
+            });
+            if (recentFcmBroadcasts.length > 30) {
+                recentFcmBroadcasts.length = 30;
+            }
+            saveFcmBroadcastsToDisk();
+        }
+
         let targetTokens: string[] = [];
         if (typeof token === 'string' && token.trim()) {
             targetTokens = [token.trim()];
@@ -869,8 +939,8 @@ app.post('/api/fcm/send', async (req: express.Request, res: express.Response) =>
                             notification: {
                                 title: cleanTitle,
                                 body: cleanBody,
-                                icon: '/favicon.ico',
-                                badge: '/favicon.ico',
+                                icon: '/bill-manager-logo.jpg',
+                                badge: '/bill-manager-logo.jpg',
                                 ...(fcmHttpImageUrl ? { image: fcmHttpImageUrl } : {}),
                             },
                             fcmOptions: {

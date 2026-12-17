@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.8.0';
-export const CURRENT_BUILD_NUMBER = 280;
+export const CURRENT_APP_VERSION = '2.9.2';
+export const CURRENT_BUILD_NUMBER = 292;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -21,18 +21,18 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-14',
-  titleBn: 'Firebase Cloud Messaging (FCM) পুশ ও ছবি-সহ নোটিফিকেশন আপডেট',
-  titleEn: 'Firebase Cloud Messaging (FCM) & Rich Image Notification Update',
+  releaseDate: '2026-12-16',
+  titleBn: 'অনিবন্ধিত তথ্য সুরক্ষা ও সেশন-গড়-মাসিক ব্যবহার সময় বিশ্লেষণ আপডেট',
+  titleEn: 'Visitor Privacy Control & Session/Average/Monthly Usage Analytics Update',
   featuresBn: [
-    'যেকোনো ব্রডকাস্ট নোটিশ, পপ-আপ নোটিশ, অ্যাপ আপডেট ও সাপোর্ট টিকেট বার্তা পাঠালেই স্বয়ংক্রিয়ভাবে ডিভাইসের নোটিফিকেশন বারে পুশ নোটিফিকেশন পৌঁছাবে',
-    'নোটিফিকেশনে সংযুক্ত ছবির লিংক ও ডিভাইস থেকে আপলোড করা ছবি সরাসরি ফোনের নোটিফিকেশন বারেও প্রদর্শিত হবে',
-    'অ্যান্ড্রয়েড অ্যাপ (APK/WebView) কনভার্সনের জন্য FCM চ্যানেল ও নেটিভ টোকেন রেজিস্ট্রেশন সাপোর্ট যুক্ত করা হয়েছে'
+    'অনিবন্ধিত ও ভিজিটর ব্যবহারকারীদের সকল তথ্য ও ডিভাইস লগ শুধুমাত্র অ্যাডমিনের জন্য সীমাবদ্ধ করা হয়েছে',
+    'ব্যবহারকারী তালিকা ও বিস্তারিত লগ পেইজে প্রতিটি সেশনে কত মিনিট ব্যবহার হয়েছে তা দেখানোর সুবিধা যুক্ত হয়েছে',
+    'প্রতি সেশনের গড় ব্যবহার (মিনিট) এবং চলতি মাসের মোট ব্যবহার সময় (মিনিট) যুক্ত করা হয়েছে'
   ],
   featuresEn: [
-    'Automatic FCM push notifications to device notification bars for broadcasts, popup notices, app updates, and support ticket messages',
-    'Rich image support in notification bars for both external image URLs and uploaded device images',
-    'Added Android notification channel and native FCM token registration bridge for APK conversion'
+    'Restricted all unregistered and visitor user counts, tabs, and logs to Admin view only',
+    'Added per-session active usage duration in minutes across user cards and session log history',
+    'Added average minutes per session and monthly total usage minutes analytics'
   ]
 };
 
@@ -297,6 +297,12 @@ export async function applyAppUpdateAndReload(): Promise<void> {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       for (const reg of regs) {
+        const sw = reg.active || reg.waiting || reg.installing;
+        const scriptUrl = sw?.scriptURL || '';
+        if (scriptUrl.includes('firebase-messaging-sw.js')) {
+          await reg.update().catch(() => {});
+          continue;
+        }
         if (reg.waiting) {
           reg.waiting.postMessage({ type: 'SKIP_WAITING' });
         }
@@ -305,7 +311,11 @@ export async function applyAppUpdateAndReload(): Promise<void> {
     }
     if (typeof window !== 'undefined' && 'caches' in window) {
       const keys = await window.caches.keys();
-      await Promise.all(keys.map(k => window.caches.delete(k).catch(() => {})));
+      await Promise.all(
+        keys
+          .filter((k) => !k.startsWith('pcn_fcm_'))
+          .map((k) => window.caches.delete(k).catch(() => {}))
+      );
     }
   } catch {}
 

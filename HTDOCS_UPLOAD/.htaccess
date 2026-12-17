@@ -10,8 +10,9 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
 
-  # Serve root index.html & service worker directly
+  # Serve root index.html, manifest & service worker directly
   RewriteRule ^index\.html$ - [L]
+  RewriteRule ^manifest\.json$ - [L]
   RewriteRule ^firebase-messaging-sw\.js$ - [L]
 
   # Fix relative ./assets/... and ./version.json requests when loaded from nested SPA URLs (works on both root / and subfolder /app/)
@@ -20,6 +21,9 @@
 
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^.+/version\.json$ version.json [L]
+
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^.+/manifest\.json$ manifest.json [L]
 
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^.+/firebase-messaging-sw\.js$ firebase-messaging-sw.js [L]
@@ -35,7 +39,7 @@
 </IfModule>
 
 <IfModule mod_headers.c>
-  <FilesMatch "^(index\.html|version\.json)$">
+  <FilesMatch "^(index\.html|version\.json|manifest\.json)$">
     Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
     Header set Pragma "no-cache"
   </FilesMatch>

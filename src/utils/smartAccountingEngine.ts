@@ -1,4 +1,20 @@
-import { Language, StaffAccount, Transaction } from '../types';
+import {
+  AppPresenceRecord,
+  AppUser,
+  AuditLog,
+  BannerAd,
+  IpAccessLog,
+  Language,
+  NotificationItem,
+  PaymentChannel,
+  PopupNotice,
+  RecycleBinItem,
+  ServiceStatusConfig,
+  StaffAccount,
+  SupportTicket,
+  Transaction,
+  UserRole,
+} from '../types';
 import { getLocalDateString, getLocalYearMonth, toBengaliNumber, toEnglishNumber } from './formatters';
 import {
   getPrevMonthKey,
@@ -14,6 +30,12 @@ import {
   normalizePersonName,
 } from './ownerDueSync';
 import { normalizeAttendanceRecord } from './staffSync';
+import {
+  computeUserUsageMetrics,
+  formatUsageMinutesText,
+  isPresenceLive,
+  matchIpLogsForUser,
+} from './presenceAndIpLog';
 import type { BillServiceSummary } from '../portals/ayByay/utils/billSyncHelper';
 import type { AiEntryPayload } from '../components/AiAssistantModal';
 
@@ -33,6 +55,7 @@ export interface SmartAccountingInput {
   lang: Language;
   canWrite: boolean;
   userName: string;
+  userRole?: UserRole;
   transactions: Transaction[];
   ayByayTxns: any[];
   autoBillTxns?: any[];
@@ -41,9 +64,22 @@ export interface SmartAccountingInput {
   quickHisabOwners: any[];
   quickSummaryDoc: any;
   inventoryItems?: any[];
+  inventoryLogs?: any[];
   attendanceRecords?: any[];
   billSummaries?: BillServiceSummary[];
   billCustomers?: BillCustomerHint[];
+  supportTickets?: SupportTicket[];
+  channels?: PaymentChannel[];
+  banners?: BannerAd[];
+  popupNotices?: PopupNotice[];
+  notifications?: NotificationItem[];
+  appUsers?: AppUser[];
+  presenceRecords?: AppPresenceRecord[];
+  ipLogs?: IpAccessLog[];
+  recycleBinItems?: RecycleBinItem[];
+  auditLogs?: AuditLog[];
+  serviceStatuses?: Record<string, ServiceStatusConfig>;
+  currentDistrict?: { nameBn?: string; nameEn?: string; divisionBn?: string; divisionEn?: string } | null;
 }
 
 export interface SmartAccountingResult {
@@ -563,6 +599,7 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
     message,
     lang,
     canWrite,
+    userRole = 'user',
     transactions,
     ayByayTxns,
     autoBillTxns = [],
@@ -571,10 +608,25 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
     quickHisabOwners,
     quickSummaryDoc,
     inventoryItems = [],
+    inventoryLogs = [],
     attendanceRecords = [],
     billSummaries = [],
     billCustomers = [],
+    supportTickets = [],
+    channels = [],
+    banners = [],
+    popupNotices = [],
+    notifications = [],
+    appUsers = [],
+    presenceRecords = [],
+    ipLogs = [],
+    recycleBinItems = [],
+    auditLogs = [],
+    serviceStatuses = {},
+    currentDistrict = null,
   } = input;
+
+  const isAdmin = userRole === 'admin';
 
   const isBn = lang === 'bn';
   const trimmed = message.trim();
@@ -1256,4 +1308,293 @@ export function runSmartAccountingAssistant(input: SmartAccountingInput): SmartA
       ? `${timeScope.labelBn} হিসাবের সারসংক্ষেপ:\n• কোম্পানি আয়-ব্যয় (ব্যালেন্স কার্ড) — আয়: ${fmtMoney(ayInc, true)}, ব্যয়: ${fmtMoney(ayExp, true)}, নিট: ${fmtMoney(ayInc - ayExp, true)}\n• মূল লেনদেন খাতা — আয়: ${fmtMoney(mInc, true)}, খরচ: ${fmtMoney(mExp, true)}, নিট: ${fmtMoney(mInc - mExp, true)}\n• সক্রিয় স্টাফ বকেয়া: ${fmtMoney(staffDue, true)} (${fmtCount(actualStaff.length, true)} জন)`
       : `Summary (${timeScope.labelEn}):\n• Ay-Byay (Balance Card) — Income: ${fmtMoney(ayInc, false)}, Expense: ${fmtMoney(ayExp, false)}, Net: ${fmtMoney(ayInc - ayExp, false)}\n• Main Ledger — Income: ${fmtMoney(mInc, false)}, Expense: ${fmtMoney(mExp, false)}, Net: ${fmtMoney(mInc - mExp, false)}\n• Active Staff Dues: ${fmtMoney(staffDue, false)} (${actualStaff.length} staff)`,
   };
+}
+
+/**
+ * Compiles a compact, role-safe snapshot of the ENTIRE application state
+ * for server-side Gemini AI reasoning. Never includes PINs or restricted admin logs for non-admins.
+ */
+export function buildWholeAppAiSnapshot(input: Omit<SmartAccountingInput, 'message'>): Record<string, any> {
+  const {
+    lang,
+    userName,
+    userRole = 'user',
+    canWrite,
+    transactions = [],
+    ayByayTxns = [],
+    autoBillTxns = [],
+    salaries = [],
+    staffAccounts = [],
+    quickHisabOwners = [],
+    quickSummaryDoc,
+    inventoryItems = [],
+    inventoryLogs = [],
+    attendanceRecords = [],
+    billSummaries = [],
+    billCustomers = [],
+    supportTickets = [],
+    channels = [],
+    banners = [],
+    popupNotices = [],
+    notifications = [],
+    appUsers = [],
+    presenceRecords = [],
+    ipLogs = [],
+    recycleBinItems = [],
+    auditLogs = [],
+    serviceStatuses = {},
+    currentDistrict = null,
+  } = input;
+
+  const isAdmin = userRole === 'admin';
+  const currentYM = getLocalYearMonth();
+  const prevYM = getPrevMonthKey(currentYM);
+  const todayYMD = getLocalDateString();
+  const nowMs = Date.now();
+
+  const mergedAyRaw = mergeAyByayTransactions(ayByayTxns, autoBillTxns);
+  const ayCur = computeAyByayMonthStats(currentYM, mergedAyRaw, salaries, quickSummaryDoc);
+  const ayPrev = computeAyByayMonthStats(prevYM, mergedAyRaw, salaries, quickSummaryDoc);
+
+  const mainNormalized = normalizeMainTxns(transactions);
+  const ayNormalized = normalizeAyTxnsForSearch(mergedAyRaw);
+
+  const mainIncAll = mainNormalized.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+  const mainExpAll = mainNormalized.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+  const mainChannelBalances = ['নগদ', 'বিকাশ', 'নগদ অ্যাপ', 'ব্যাংক'].map((ch) => {
+    const list = mainNormalized.filter((t) => t.method === ch);
+    const inc = list.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+    const exp = list.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+    return { channel: ch, income: Math.round(inc), expense: Math.round(exp), netBalance: Math.round(inc - exp), count: list.length };
+  });
+
+  const cashReserveEntry = quickSummaryDoc?.monthlyCashReserves?.[currentYM];
+  const dividendLedger = computeOwnersDividendLedger(
+    quickHisabOwners,
+    staffAccounts,
+    ayCur.netProfit,
+    Number(cashReserveEntry?.amount) || 0,
+    { selectedMonth: currentYM, ayByaySalaries: salaries }
+  );
+
+  const actualStaff = (staffAccounts || []).filter(isActualStaffAccount);
+  const staffSummary = actualStaff.map((st) => ({
+    name: st.name,
+    role: st.role,
+    phone: st.phone,
+    totalDue: Math.round(Number(st.totalDue) || 0),
+    totalCollected: Math.round(Number(st.totalCollected) || 0),
+    remainingDue: Math.round(
+      st.remainingDue !== undefined ? Number(st.remainingDue) || 0 : (Number(st.totalDue) || 0) - (Number(st.totalCollected) || 0)
+    ),
+    baseSalary: Number(st.baseSalary) || 0,
+  }));
+
+  const monthAtt = (attendanceRecords || []).filter((a) => String(a?.month || a?.date || '').startsWith(currentYM));
+  const todayAtt = (attendanceRecords || []).filter((a) => a?.date === todayYMD);
+
+  const registeredUsers = (appUsers || []).filter((u) => u && u.role !== 'visitor');
+  const regPresence = (presenceRecords || []).filter(
+    (p) => p && p.userType !== 'visitor' && p.userType !== 'unregistered' && p.role !== 'visitor'
+  );
+  const regLogs = (ipLogs || []).filter(
+    (l) => l && l.userType !== 'visitor' && l.userType !== 'unregistered' && l.role !== 'visitor'
+  );
+
+  const usersUsageSummary = registeredUsers.slice(0, 30).map((u) => {
+    const uPres = regPresence.find((p) => (u.id && p.userId === u.id) || (u.phone && p.userPhone === u.phone));
+    const live = uPres ? isPresenceLive(uPres, nowMs) : false;
+    const uLogs = matchIpLogsForUser({ id: u.id, phone: u.phone }, regLogs);
+    const metrics = computeUserUsageMetrics(uLogs, nowMs, uPres, live);
+    return {
+      name: u.name,
+      role: u.role,
+      status: u.status,
+      isOnline: live,
+      currentScreen: uPres?.currentScreen || '',
+      latestSessionMinutes: Math.round(metrics.latestSessionMinutes * 10) / 10,
+      avgMinutesPerSession: Math.round(metrics.avgMinutesPerSession * 10) / 10,
+      monthlyMinutes: Math.round(metrics.monthlyMinutes * 10) / 10,
+      totalSessions: metrics.totalSessions,
+    };
+  });
+
+  const sehriNotif = (notifications || []).find((n) => n && n.sehriIftarData);
+
+  const snapshot: Record<string, any> = {
+    meta: {
+      appName: 'প্রত্যাশা ক্যাবল নেটওয়ার্ক (Protyasha Cable Network)',
+      todayDate: todayYMD,
+      currentMonth: currentYM,
+      currentMonthBn: getMonthBengaliName(currentYM),
+      previousMonth: prevYM,
+      previousMonthBn: getMonthBengaliName(prevYM),
+      preferredLang: lang,
+      viewer: { name: userName, role: userRole, canWrite },
+      district: currentDistrict?.nameBn || currentDistrict?.nameEn || 'ঢাকা',
+    },
+    ayByayPortal: {
+      currentMonth: { monthBn: getMonthBengaliName(currentYM), ...ayCur },
+      previousMonth: { monthBn: getMonthBengaliName(prevYM), ...ayPrev },
+      recentTransactions: ayNormalized.slice(0, 25).map((t) => ({
+        type: t.type,
+        title: t.title,
+        category: t.category,
+        amount: t.amount,
+        method: t.method,
+        date: t.dateYMD,
+      })),
+    },
+    mainLedger: {
+      overallIncome: Math.round(mainIncAll),
+      overallExpense: Math.round(mainExpAll),
+      overallNetBalance: Math.round(mainIncAll - mainExpAll),
+      totalEntries: mainNormalized.length,
+      channelBalances: mainChannelBalances,
+      recentTransactions: mainNormalized.slice(0, 25).map((t) => ({
+        type: t.type,
+        title: t.title,
+        category: t.category,
+        amount: t.amount,
+        method: t.method,
+        date: t.dateYMD,
+      })),
+    },
+    quickHisabDividend: {
+      month: currentYM,
+      netProfit: Math.round(ayCur.netProfit),
+      effectiveCashReserve: Math.round(dividendLedger.effectiveCashReserve),
+      distributableProfit: Math.round(dividendLedger.distributableProfit),
+      totalShareUnits: dividendLedger.totalShareUnits,
+      totalCompanyDueAllOwners: Math.round(dividendLedger.totalCompanyDueAllOwners),
+      totalNetPayableAfterDeduction: Math.round(dividendLedger.totalNetPayableAfterDeduction),
+      partners: quickHisabOwners.map((o) => {
+        const d = dividendLedger.byOwnerId[String(o.id)];
+        return {
+          name: o.name,
+          shareUnits: d?.shareUnits ?? o.shareUnits,
+          sharePercentage: d ? Number(d.sharePercentage.toFixed(1)) : 0,
+          signedShareAmount: d ? Math.round(d.signedShareAmount) : 0,
+          applicableCompanyDue: d ? Math.round(d.applicableCompanyDue) : 0,
+          deductedFromSalary: d ? Math.round(d.deductedFromSalary) : 0,
+          deductedAmount: d ? Math.round(d.deductedAmount) : 0,
+          netPayable: d ? Math.round(d.netPayable) : 0,
+        };
+      }),
+    },
+    billManager: {
+      serviceSummaries: billSummaries.map((b) => ({
+        serviceType: b.serviceType,
+        monthYM: b.monthYM,
+        bnMonth: b.bnMonth,
+        totalPay: Math.round(b.totalPay),
+        totalDue: Math.round(b.totalDue),
+        customerCount: b.count,
+      })),
+      totalCachedCustomersCount: billCustomers.length,
+    },
+    staffAndPayroll: {
+      staffCount: staffSummary.length,
+      totalStaffRemainingDue: staffSummary.reduce((s, x) => s + x.remainingDue, 0),
+      staff: staffSummary,
+      currentMonthSalaries: (salaries || [])
+        .filter((s) => s && s.month === currentYM)
+        .map((s) => ({
+          staffName: s.staffName,
+          netSalary: Math.round(parseNumber(s.netSalary)),
+          paymentStatus: s.paymentStatus,
+        })),
+      attendance: {
+        todayTotal: todayAtt.length,
+        todayPresent: todayAtt.filter((a) => a.status === 'present' || a.status === 'late').length,
+        monthTotal: monthAtt.length,
+        monthPresent: monthAtt.filter((a) => a.status === 'present' || a.status === 'late').length,
+        monthAbsent: monthAtt.filter((a) => a.status === 'absent').length,
+        monthLeave: monthAtt.filter((a) => a.status === 'leave').length,
+      },
+    },
+    inventory: {
+      totalItems: inventoryItems.length,
+      lowStockItems: inventoryItems
+        .filter((it) => Number(it.quantity) <= Number(it.minAlert || 2))
+        .map((it) => ({ name: it.name, quantity: it.quantity, unit: it.unit || 'pcs' })),
+      items: inventoryItems.slice(0, 30).map((it) => ({
+        name: it.name,
+        category: it.category,
+        quantity: it.quantity,
+        unit: it.unit || 'pcs',
+      })),
+      recentLogsCount: inventoryLogs.length,
+    },
+    supportTickets: {
+      total: supportTickets.length,
+      pending: supportTickets.filter((t) => t.status === 'pending').length,
+      reviewing: supportTickets.filter((t) => t.status === 'reviewing').length,
+      inProgress: supportTickets.filter((t) => t.status === 'in_progress').length,
+      resolved: supportTickets.filter((t) => t.status === 'resolved').length,
+      recentTickets: supportTickets.slice(0, 15).map((t) => ({
+        ticketNumber: t.ticketNumber,
+        customerName: t.customerName,
+        category: t.category,
+        priority: t.priority,
+        status: t.status,
+        assignedStaffName: t.assignedStaffName || '',
+        area: t.area || '',
+        createdAt: t.createdAt,
+      })),
+    },
+    appChannelsAndBanners: {
+      channels: channels.map((c) => ({ name: c.name, labelBn: c.labelBn })),
+      activeBannersCount: banners.filter((b) => b.isActive).length,
+      banners: banners.filter((b) => b.isActive).map((b) => ({ titleBn: b.titleBn, subtitleBn: b.subtitleBn })),
+      lockedServices: Object.entries(serviceStatuses || {})
+        .filter(([, cfg]) => cfg && cfg.isActive === false)
+        .map(([k, cfg]) => ({ service: k, title: cfg.title || k })),
+    },
+    noticesAndSchedules: {
+      activePopupNotices: popupNotices
+        .filter((p) => p.isActive)
+        .map((p) => ({ title: p.title, priority: p.priority, audience: p.audience, message: p.message })),
+      recentNotifications: notifications.slice(0, 10).map((n) => ({
+        titleBn: n.titleBn,
+        bodyBn: n.bodyBn,
+        timeBn: n.timeBn,
+        type: n.type,
+      })),
+      sehriIftar: sehriNotif?.sehriIftarData || null,
+    },
+    usersAndUsage: {
+      registeredUsersCount: registeredUsers.length,
+      onlineRegisteredCount: usersUsageSummary.filter((u) => u.isOnline).length,
+      users: usersUsageSummary,
+    },
+    recycleBinCount: recycleBinItems.length,
+    appModulesGuide: [
+      'হোম ড্যাশবোর্ড ও চ্যানেল ব্যালেন্স কার্ড',
+      'মূল লেনদেন খাতা ও রসিদ প্রিন্ট',
+      'আয়-ব্যয় পোর্টাল, মাসিক PDF রিপোর্ট, বেতন খাতা ও ইনভেন্টরি',
+      'কুইক হিসাব ও মালিক শেয়ার লভ্যাংশ বণ্টন',
+      'বিল ম্যানেজার প্রো (নেট বিল, ডিস বিল, নেট সংযোগ, বকেয়া বিল)',
+      'স্টাফ কালেকশন, কোম্পানি পাওনা ও দৈনিক হাজিরা',
+      'গ্রাহক সাপোর্ট টিকেট ও লাইভ ট্র্যাকিং',
+      'সেহরি-ইফতার ও নামাজের সময়সূচী, জেলাভিত্তিক আবহাওয়া, পপআপ নোটিশ, গুগল ড্রাইভ ব্যাকআপ ও রিসাইকেল বিন',
+    ],
+  };
+
+  if (isAdmin) {
+    const visPresence = (presenceRecords || []).filter(
+      (p) => p && (p.userType === 'visitor' || p.userType === 'unregistered' || p.role === 'visitor')
+    );
+    snapshot.adminOnlySecurityAndVisitors = {
+      visitorPresenceTotal: visPresence.length,
+      visitorOnlineNow: visPresence.filter((p) => isPresenceLive(p, nowMs)).length,
+      recentAuditLogs: (auditLogs || []).slice(0, 15).map((a) => ({
+        actionBn: a.actionBn || a.action,
+        user: a.user,
+        details: a.details,
+      })),
+    };
+  }
+
+  return snapshot;
 }

@@ -55,7 +55,14 @@ import {
 import { sounds } from './utils/audio';
 import { formatCurrency } from './utils/formatters';
 import { savePersistentImage, getPersistentImage, getSyncPersistentImage, deletePersistentImage } from './utils/imageStorage';
-import { registerFcmDevice, sendFcmNotification, showDeviceBarNotification } from './utils/fcmClient';
+import {
+  registerFcmDevice,
+  sendFcmNotification,
+  showDeviceBarNotification,
+  showNotificationItemInDeviceBar,
+  syncBackgroundWorkerSchedule,
+} from './utils/fcmClient';
+import { buildCardPayloadFromNotificationItem } from './utils/notificationCardRenderer';
 import { ArrowLeft, ExternalLink, Lock, ShieldAlert, Trash2, Zap } from 'lucide-react';
 
 // Core initial-screen components
@@ -371,7 +378,13 @@ export default function App() {
   useEffect(() => {
     document.body.classList.add('app-ready');
     setTimeout(() => {
-      void registerFcmDevice({ userId: userRef.current?.id, role: userRef.current?.role }, true);
+      void registerFcmDevice(
+        {
+          userId: userRef.current?.id,
+          role: userRef.current?.role,
+        },
+        true
+      );
     }, 2500);
     const rafId = typeof requestAnimationFrame !== 'undefined'
       ? requestAnimationFrame(() => setTimeout(warmCloudCore, 0))
@@ -735,11 +748,6 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const seenBroadcastIdsRef = useRef<Set<string> | null>(null);
   const seenPopupNoticeIdsRef = useRef<Set<string> | null>(null);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    void registerFcmDevice({ userId: user.id, role: user.role }, false);
-  }, [user?.id, user?.role]);
 
   // Per-User Notification Read Tracking
   const userKey = user ? (user.id || user.phone || user.role) : 'visitor';
@@ -1410,7 +1418,12 @@ export default function App() {
                   void showDeviceBarNotification(
                     fresh.title || 'জরুরি নোটিশ',
                     fresh.message || 'নতুন নোটিশ প্রকাশিত হয়েছে',
-                    { id: fresh.id, link: '/#notifications', image: fresh.imageUrl }
+                    {
+                      id: fresh.id,
+                      link: '/#notifications',
+                      image: fresh.imageUrl,
+                      requireInteraction: fresh.priority === 'urgent',
+                    }
                   );
                 });
               }
@@ -2478,14 +2491,21 @@ export default function App() {
     return false;
   }, [user?.role, securityBlocklist, clientDeviceAndIp]);
 
-  // Admin Real-Time Subscriptions for Active Presence, Active Sessions, IP Access Logs & Security Threats
+  // Real-Time Subscriptions for Active Presence, Active Sessions & IP Access Logs (Visible to all users), plus Admin-only Security & OTP
   useEffect(() => {
-    if (user?.role !== 'admin') {
+    if (!user) {
       setPresenceRecords([]);
       setActiveDeviceSessions({});
       setIpLogs([]);
       setSecurityThreats([]);
+      setPendingOtpCount(0);
       return;
+    }
+
+    const isAdminUser = user.role === 'admin';
+    if (!isAdminUser) {
+      setSecurityThreats([]);
+      setPendingOtpCount(0);
     }
 
     let cancelled = false;
@@ -2502,7 +2522,7 @@ export default function App() {
       .then(({ subscribeAppPresence, subscribeIpAccessLogs }) => {
         if (cancelled) return;
         unsubPresence = subscribeAppPresence(setPresenceRecords);
-        unsubIpLogs = subscribeIpAccessLogs(setIpLogs, 250);
+        unsubIpLogs = subscribeIpAccessLogs(setIpLogs, 600);
       })
       .catch(() => {});
 
@@ -2513,25 +2533,27 @@ export default function App() {
       })
       .catch(() => {});
 
-    import('./utils/securityShield')
-      .then(({ subscribeSecurityThreats }) => {
-        if (cancelled) return;
-        unsubThreats = subscribeSecurityThreats(setSecurityThreats, 200);
-      })
-      .catch(() => {});
+    if (isAdminUser) {
+      import('./utils/securityShield')
+        .then(({ subscribeSecurityThreats }) => {
+          if (cancelled) return;
+          unsubThreats = subscribeSecurityThreats(setSecurityThreats, 200);
+        })
+        .catch(() => {});
 
-    import('./utils/pinResetOtp')
-      .then(({ subscribePinResetRequests }) => {
-        if (cancelled) return;
-        unsubOtpRequests = subscribePinResetRequests((items) => {
-          const now = Date.now();
-          const active = items.filter(
-            (r) => (r.status === 'pending' || r.status === 'verified') && (r.expiresAt <= 0 || r.expiresAt > now)
-          ).length;
-          setPendingOtpCount(active);
-        });
-      })
-      .catch(() => {});
+      import('./utils/pinResetOtp')
+        .then(({ subscribePinResetRequests }) => {
+          if (cancelled) return;
+          unsubOtpRequests = subscribePinResetRequests((items) => {
+            const now = Date.now();
+            const active = items.filter(
+              (r) => (r.status === 'pending' || r.status === 'verified') && (r.expiresAt <= 0 || r.expiresAt > now)
+            ).length;
+            setPendingOtpCount(active);
+          });
+        })
+        .catch(() => {});
+    }
 
     return () => {
       cancelled = true;
@@ -2542,7 +2564,7 @@ export default function App() {
       if (unsubThreats) unsubThreats();
       if (unsubOtpRequests) unsubOtpRequests();
     };
-  }, [user?.role]);
+  }, [user?.id, user?.role]);
 
   const livePresenceStats = useMemo(() => {
     let total = 0;
@@ -2635,6 +2657,19 @@ export default function App() {
     return DEFAULT_BOOT_DISTRICT;
   });
 
+  useEffect(() => {
+    if (!user?.id) return;
+    void registerFcmDevice(
+      {
+        userId: user.id,
+        role: user.role,
+        districtBn: currentDistrict.nameBn,
+        districtEn: currentDistrict.nameEn,
+      },
+      false
+    );
+  }, [user?.id, user?.role, currentDistrict.nameEn, currentDistrict.nameBn]);
+
   // Weather data state
   const [weatherData, setWeatherData] = useState<WeatherData | null>(null);
 
@@ -2670,7 +2705,10 @@ export default function App() {
       return next;
     });
     sounds.playSuccess();
-    const firstLine = (notif.bodyBn || '').split('\n')[0] || notif.titleBn;
+    void showNotificationItemInDeviceBar(notif);
+    const firstLine = notif.sehriIftarData
+      ? `সেহরি শেষ: ${notif.sehriIftarData.sehriEndBn} · ইফতার: ${notif.sehriIftarData.iftarBn}`
+      : (notif.bodyBn || '').split('\n')[0] || notif.titleBn;
     showAppToast(notif.titleBn, firstLine, 'emerald', 8000);
   }, [showAppToast]);
 
@@ -2703,7 +2741,9 @@ export default function App() {
           }
         }
 
-        const todayKey = `${activeDistrict.nameEn}_${new Date().toISOString().slice(0, 10)}`;
+        const nowLocal = new Date();
+        const localDateStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+        const todayKey = `${activeDistrict.nameEn}_${localDateStr}`;
         let liveTimings: PrayerTimings | undefined =
           liveTimingsCacheRef.current?.key === todayKey ? liveTimingsCacheRef.current.timings : undefined;
 
@@ -2721,6 +2761,7 @@ export default function App() {
         if (w) setWeatherData(w);
 
         let toastToTrigger: NotificationItem | null = null;
+        const deviceBarQueue: NotificationItem[] = [];
         setNotifications(prevNotifications => {
           let working = prevNotifications;
           let newlyAdded: NotificationItem | null = null;
@@ -2729,21 +2770,28 @@ export default function App() {
           if (w) {
             const weatherRes = checkAndGenerateWeatherNotifications(w, working);
             working = weatherRes.updatedNotifications;
-            if (weatherRes.newlyAdded) newlyAdded = weatherRes.newlyAdded;
+            if (weatherRes.newlyAdded) {
+              newlyAdded = weatherRes.newlyAdded;
+              deviceBarQueue.push(weatherRes.newlyAdded);
+            }
           }
 
-          // 2. Prayer Times & Sunrise/Sunset Notifications (user's own district)
-          const prayerRes = prayerMod.checkAndGeneratePrayerNotifications(activeDistrict, working);
+          // 2. Pre-Waqt Prayer Time Notifications (before each waqt starts, user's own district)
+          const prayerRes = prayerMod.checkAndGeneratePrayerNotifications(activeDistrict, working, liveTimings);
           working = prayerRes.updatedNotifications;
-          if (prayerRes.newlyAdded) newlyAdded = prayerRes.newlyAdded;
+          if (prayerRes.newlyAdded) {
+            newlyAdded = prayerRes.newlyAdded;
+            deviceBarQueue.push(prayerRes.newlyAdded);
+          }
 
-          // 3. Daily & Pre-Time Sehri/Iftar Schedule Notifications (strictly for user's own district)
+          // 3. 3x Daily Scheduled (2 AM, 12 PM, 4 PM) & Pre-Time Sehri/Iftar Schedule Notifications
           const fastingEnabled = prayerMod.isFastingReminderEnabled();
           const fastingRes = prayerMod.checkAndGenerateFastingReminders(activeDistrict, working, fastingEnabled, liveTimings);
           working = fastingRes.updatedNotifications;
           if (fastingRes.newlyAdded) {
             newlyAdded = fastingRes.newlyAdded;
             toastToTrigger = fastingRes.newlyAdded;
+            deviceBarQueue.push(fastingRes.newlyAdded);
           }
 
           if (newlyAdded) {
@@ -2760,6 +2808,157 @@ export default function App() {
           }
           return prevNotifications;
         });
+
+        deviceBarQueue.slice(-2).forEach((notifItem) => {
+          void showNotificationItemInDeviceBar(notifItem);
+        });
+
+        // Sync upcoming background schedule slots (3x daily Sehri/Iftar at 2 AM, 12 PM, 4 PM + pre-waqt prayer alerts) to Service Worker
+        void (async () => {
+          try {
+            const fastingEnabled = prayerMod.isFastingReminderEnabled();
+            const baseTimings = liveTimings || prayerMod.calculateLocalPrayerTimes(activeDistrict, nowLocal);
+            const upcomingCards: Array<{
+              id: string;
+              triggerAtMs: number;
+              title: string;
+              body: string;
+              imageUrl?: string;
+              link: string;
+            }> = [];
+            const nowMs = Date.now();
+            const sehriEndMs = baseTimings.raw.sehriEnd.getTime();
+            const iftarMs = baseTimings.raw.maghrib.getTime();
+            const citySlug = (activeDistrict.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
+
+            // A) Upcoming Pre-Waqt Prayer alerts (15 mins before each Fard prayer starts)
+            const preWaqtList = [
+              { key: 'fajr', nameBn: 'ফজর', timeBn: baseTimings.fajr, ms: baseTimings.raw.fajr.getTime() - 15 * 60 * 1000 },
+              { key: 'dhuhr', nameBn: 'যোহর', timeBn: baseTimings.dhuhr, ms: baseTimings.raw.dhuhr.getTime() - 15 * 60 * 1000 },
+              { key: 'asr', nameBn: 'আসর', timeBn: baseTimings.asr, ms: baseTimings.raw.asr.getTime() - 15 * 60 * 1000 },
+              { key: 'maghrib', nameBn: 'মাগরিব', timeBn: baseTimings.maghrib, ms: baseTimings.raw.maghrib.getTime() - 15 * 60 * 1000 },
+              { key: 'isha', nameBn: 'ইশা', timeBn: baseTimings.isha, ms: baseTimings.raw.isha.getTime() - 15 * 60 * 1000 },
+            ];
+            for (const pw of preWaqtList) {
+              if (pw.ms > nowMs - 5 * 60 * 1000) {
+                upcomingCards.push({
+                  id: `prayer_pre_${pw.key}_${citySlug}_${localDateStr}`,
+                  triggerAtMs: pw.ms,
+                  title: `🕌 আর ১৫ মিনিট পর ${pw.nameBn} ওয়াক্ত শুরু — ${activeDistrict.nameBn}`,
+                  body: `${pw.nameBn} ওয়াক্ত শুরু: ${pw.timeBn} | ফজর ${baseTimings.fajr} · যোহর ${baseTimings.dhuhr} · আসর ${baseTimings.asr} · মাগরিব ${baseTimings.maghrib} · ইশা ${baseTimings.isha}`,
+                  link: '/#notifications',
+                });
+              }
+            }
+
+            // B) 3x Daily Scheduled Sehri & Iftar timetable cards (2 AM, 12 PM, 4 PM) + urgent 10m alerts
+            if (fastingEnabled) {
+              const { renderNotificationCardDataUrl } = await import('./utils/notificationCardRenderer');
+              const { resolveBarImageUrl } = await import('./utils/fcmClient');
+
+              for (const dayOffset of [0, 1]) {
+                const targetDay = new Date(nowLocal);
+                targetDay.setDate(targetDay.getDate() + dayOffset);
+                const dayYmd = `${targetDay.getFullYear()}-${String(targetDay.getMonth() + 1).padStart(2, '0')}-${String(targetDay.getDate()).padStart(2, '0')}`;
+                const dayTimings = dayOffset === 0 ? baseTimings : prayerMod.calculateLocalPrayerTimes(activeDistrict, targetDay);
+                for (const schedSlot of prayerMod.SEHRI_IFTAR_DAILY_SLOTS) {
+                  const triggerDate = new Date(targetDay);
+                  triggerDate.setHours(schedSlot.hour, schedSlot.minute, 0, 0);
+                  const triggerMs = triggerDate.getTime();
+                  if (triggerMs > nowMs - 10 * 60 * 1000 && triggerMs <= nowMs + 26 * 3600 * 1000) {
+                    const cardId = `fasting_sched_${schedSlot.key}_${citySlug}_${dayYmd}`;
+                    const notifModel = prayerMod.buildSehriIftarScheduleNotification(
+                      activeDistrict,
+                      dayTimings,
+                      'daily_schedule',
+                      {
+                        idOverride: cardId,
+                        now: triggerDate,
+                        scheduleLabelBn: schedSlot.labelBn,
+                        scheduleLabelEn: schedSlot.labelEn,
+                      }
+                    );
+                    const rawImg = await renderNotificationCardDataUrl(
+                      buildCardPayloadFromNotificationItem(notifModel)
+                    ).catch(() => undefined);
+                    const imageUrl = rawImg ? await resolveBarImageUrl(rawImg).catch(() => rawImg) : undefined;
+                    upcomingCards.push({
+                      id: cardId,
+                      triggerAtMs: triggerMs,
+                      title: notifModel.titleBn,
+                      body: `সেহরি শেষ: ${dayTimings.sehriEnd} · ফজর: ${dayTimings.fajr} · ইফতার: ${dayTimings.maghrib}`,
+                      imageUrl,
+                      link: '/#sehri-iftar',
+                    });
+                  }
+                }
+              }
+
+              const defs: Array<{
+                offsetMs: number;
+                base?: number;
+                id: string;
+                slotType: 'sehri_reminder' | 'iftar_reminder' | 'iftar_time';
+                minsLeft?: number;
+                body: string;
+              }> = [
+                {
+                  offsetMs: -10 * 60 * 1000,
+                  id: `bg_sehri_10m_${citySlug}_${localDateStr}`,
+                  slotType: 'sehri_reminder',
+                  minsLeft: 10,
+                  body: `সেহরি শেষ: ${baseTimings.sehriEnd} · ফজর: ${baseTimings.fajr}`,
+                },
+                {
+                  offsetMs: -10 * 60 * 1000,
+                  base: iftarMs,
+                  id: `bg_iftar_10m_${citySlug}_${localDateStr}`,
+                  slotType: 'iftar_reminder',
+                  minsLeft: 10,
+                  body: `আজকের ইফতার: ${baseTimings.maghrib} · সূর্যাস্ত: ${baseTimings.sunset}`,
+                },
+                {
+                  offsetMs: 0,
+                  base: iftarMs,
+                  id: `bg_iftar_now_${citySlug}_${localDateStr}`,
+                  slotType: 'iftar_time',
+                  body: `ইফতার ও মাগরিব: ${baseTimings.maghrib}`,
+                },
+              ];
+
+              for (const slot of defs) {
+                const targetMs = (slot.base ?? sehriEndMs) + slot.offsetMs;
+                if (targetMs > nowMs - 10 * 60 * 1000) {
+                  const notifModel = prayerMod.buildSehriIftarScheduleNotification(
+                    activeDistrict,
+                    baseTimings,
+                    slot.slotType,
+                    { idOverride: slot.id, minsLeft: slot.minsLeft, now: new Date(targetMs) }
+                  );
+                  const rawImg = await renderNotificationCardDataUrl(
+                    buildCardPayloadFromNotificationItem(notifModel)
+                  ).catch(() => undefined);
+                  const imageUrl = rawImg ? await resolveBarImageUrl(rawImg).catch(() => rawImg) : undefined;
+                  upcomingCards.push({
+                    id: slot.id,
+                    triggerAtMs: targetMs,
+                    title: notifModel.titleBn,
+                    body: slot.body,
+                    imageUrl,
+                    link: '/#sehri-iftar',
+                  });
+                }
+              }
+            }
+
+            await syncBackgroundWorkerSchedule({
+              districtBn: activeDistrict.nameBn,
+              districtEn: activeDistrict.nameEn,
+              fastingReminderEnabled: fastingEnabled,
+              scheduledCards: upcomingCards,
+            });
+          } catch {}
+        })();
 
         if (toastToTrigger) {
           const item = toastToTrigger as NotificationItem;
@@ -2784,19 +2983,20 @@ export default function App() {
     };
   }, [Boolean(user), currentDistrict.nameEn, showAppToast]);
 
-  // Dedicated 30-second Sehri & Iftar Real-Time Reminder Scheduler (30m, 10m, Iftar time & Daily timetable)
+  // Dedicated 30-second Pre-Waqt Prayer & Scheduled Sehri/Iftar Real-Time Checker
   useEffect(() => {
     if (!user) return;
-    const checkFastingReminder = async () => {
+    const checkPrayerAndFastingSchedule = async () => {
       const [{ getUserPreferredDistrict }, prayerMod] = await Promise.all([
         import('./utils/weatherService'),
         import('./utils/prayerTimeService')
       ]);
-      const enabled = prayerMod.isFastingReminderEnabled();
-      if (!enabled) return;
+      const fastingEnabled = prayerMod.isFastingReminderEnabled();
 
       const activeDistrict = getUserPreferredDistrict() || currentDistrict;
-      const todayKey = `${activeDistrict.nameEn}_${new Date().toISOString().slice(0, 10)}`;
+      const nowLocal = new Date();
+      const localDateStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+      const todayKey = `${activeDistrict.nameEn}_${localDateStr}`;
       let liveTimings: PrayerTimings | undefined =
         liveTimingsCacheRef.current?.key === todayKey ? liveTimingsCacheRef.current.timings : undefined;
 
@@ -2810,35 +3010,56 @@ export default function App() {
         } catch {}
       }
 
+      let newestItem: NotificationItem | null = null;
       setNotifications(prev => {
-        const { updatedNotifications, newlyAdded } = prayerMod.checkAndGenerateFastingReminders(
-          activeDistrict,
-          prev,
-          enabled,
-          liveTimings
-        );
-        if (newlyAdded) {
-          const trimmed = updatedNotifications.slice(0, 80);
+        let working = prev;
+
+        const prayerRes = prayerMod.checkAndGeneratePrayerNotifications(activeDistrict, working, liveTimings);
+        working = prayerRes.updatedNotifications;
+        if (prayerRes.newlyAdded) {
+          newestItem = prayerRes.newlyAdded;
+        }
+
+        if (fastingEnabled) {
+          const fastingRes = prayerMod.checkAndGenerateFastingReminders(
+            activeDistrict,
+            working,
+            fastingEnabled,
+            liveTimings
+          );
+          working = fastingRes.updatedNotifications;
+          if (fastingRes.newlyAdded) {
+            newestItem = fastingRes.newlyAdded;
+          }
+        }
+
+        if (newestItem) {
+          const trimmed = working.slice(0, 80);
           try {
             safeStorage.setItem('protyasha_notifications', JSON.stringify(trimmed));
           } catch {}
-          sounds.playSuccess();
-          const summaryLine = newlyAdded.sehriIftarData
-            ? `সেহরি শেষ: ${newlyAdded.sehriIftarData.sehriEndBn} · ইফতার: ${newlyAdded.sehriIftarData.iftarBn}`
-            : newlyAdded.bodyBn.split('\n')[0];
-          showAppToast(newlyAdded.titleBn, summaryLine, 'emerald', 10000);
           return trimmed;
         }
         return prev;
       });
+
+      if (newestItem) {
+        const item = newestItem as NotificationItem;
+        sounds.playSuccess();
+        void showNotificationItemInDeviceBar(item);
+        const summaryLine = item.sehriIftarData
+          ? `সেহরি শেষ: ${item.sehriIftarData.sehriEndBn} · ইফতার: ${item.sehriIftarData.iftarBn}`
+          : item.bodyBn.split('\n')[0];
+        showAppToast(item.titleBn, summaryLine, 'emerald', 9000);
+      }
     };
 
-    const initialCheck = setTimeout(() => { void checkFastingReminder(); }, 3200);
-    const interval = setInterval(() => { void checkFastingReminder(); }, 30 * 1000);
+    const initialCheck = setTimeout(() => { void checkPrayerAndFastingSchedule(); }, 4200);
+    const interval = setInterval(() => { void checkPrayerAndFastingSchedule(); }, 30 * 1000);
     const handleSettingChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
       if (custom.detail?.enabled) {
-        void checkFastingReminder();
+        void checkPrayerAndFastingSchedule();
       }
     };
     window.addEventListener('fasting-reminder-setting-changed', handleSettingChange);
@@ -2879,13 +3100,7 @@ export default function App() {
 
           markUpdateNotified(res);
 
-          const firstFeature = lang === 'bn'
-            ? (res.releaseInfo.featuresBn[0] || res.releaseInfo.titleBn)
-            : (res.releaseInfo.featuresEn[0] || res.releaseInfo.titleEn);
-          void showDeviceBarNotification(updateNotif.titleBn, firstFeature, {
-            id: updateNotif.id,
-            link: '/#notifications'
-          });
+          void showNotificationItemInDeviceBar(updateNotif);
         }
 
         if (!isBackgroundCheck || (!isSkipped && dismissedUpdateSigRef.current !== sig)) {
@@ -3076,7 +3291,6 @@ export default function App() {
 
     if (user.role === 'staff') {
       if (isRecycleBinOpen) setIsRecycleBinOpen(false);
-      if (isUserManagementOpen) setIsUserManagementOpen(false);
       if (isBannerManagerOpen) setIsBannerManagerOpen(false);
       if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
@@ -3087,7 +3301,6 @@ export default function App() {
       if (isDriveBackupOpen) setIsDriveBackupOpen(false);
     } else if (user.role === 'sub-admin') {
       if (isRecycleBinOpen && !canAddTransactions(user)) setIsRecycleBinOpen(false);
-      if (isUserManagementOpen) setIsUserManagementOpen(false);
       if (isBannerManagerOpen) setIsBannerManagerOpen(false);
       if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
@@ -3195,6 +3408,62 @@ export default function App() {
       window.history.replaceState({ appRoot: true }, '');
     } catch {}
   }, []);
+
+  // Deep-link handler when tapping a device bar notification (#sehri-iftar or #notifications)
+  useEffect(() => {
+    if (!user) return;
+    const handleNotificationDeepLink = (rawUrl?: string) => {
+      const target = String(rawUrl || `${window.location.pathname}${window.location.search}${window.location.hash}`).toLowerCase();
+      if (target.includes('sehri-iftar')) {
+        setIsNotificationsOpen(false);
+        setSelectedNotificationDetail(null);
+        setPrayerInitialView('daily');
+        setIsPrayerTimesOpen(true);
+        pushHistoryStep();
+        if (window.location.hash.toLowerCase().includes('sehri-iftar')) {
+          try {
+            window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
+          } catch {}
+        }
+      } else if (target.includes('#notifications')) {
+        setIsPrayerTimesOpen(false);
+        setIsNotificationsOpen(true);
+        pushHistoryStep();
+        if (window.location.hash.toLowerCase().includes('notifications')) {
+          try {
+            window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}`);
+          } catch {}
+        }
+      }
+    };
+
+    handleNotificationDeepLink();
+
+    const onHashChange = () => handleNotificationDeepLink();
+    const onCustomOpen = (e: Event) => {
+      const url = (e as CustomEvent<{ url?: string }>).detail?.url;
+      if (url) handleNotificationDeepLink(url);
+    };
+    const onSwMessage = (e: MessageEvent) => {
+      const data = e.data || {};
+      if (data && data.type === 'PCN_OPEN_URL' && data.url) {
+        handleNotificationDeepLink(String(data.url));
+      }
+    };
+
+    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('pcn-open-url', onCustomOpen);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('pcn-open-url', onCustomOpen);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, [Boolean(user), pushHistoryStep]);
 
   // Use a stateRef to always read live states in popstate without stale closure or missing dependencies
   const stateRef = useRef({
@@ -3800,11 +4069,7 @@ export default function App() {
                       if (n.id) seenBroadcastIdsRef.current!.add(n.id);
                     });
                     freshItems.slice(0, 2).forEach((fresh) => {
-                      void showDeviceBarNotification(
-                        fresh.titleBn || fresh.titleEn || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
-                        fresh.bodyBn || fresh.bodyEn || 'নতুন বার্তা এসেছে',
-                        { id: fresh.id, link: '/#notifications', image: fresh.image }
-                      );
+                      void showNotificationItemInDeviceBar(fresh);
                     });
                   }
                   setNotifications(prev => {
@@ -4153,13 +4418,15 @@ export default function App() {
   };
 
   // Notification Broadcast by Admin
-  const handleSendNotification = (data: Omit<NotificationItem, 'id' | 'isRead'>) => {
+  const handleSendNotification = (data: Omit<NotificationItem, 'id' | 'isRead'> & { id?: string }) => {
     if (user?.role !== 'admin') return;
+    const isFasting = Boolean(data.sehriIftarData || data.isFastingAlert);
     const newNotif: NotificationItem = {
       ...data,
-      id: `notif-${Date.now()}`,
+      id: data.id || `notif-${Date.now()}`,
       isRead: false,
-      readBy: []
+      readBy: [],
+      isGlobal: true
     };
     const updatedNotifications = [newNotif, ...notifications];
     seenBroadcastIdsRef.current?.add(newNotif.id);
@@ -4168,16 +4435,22 @@ export default function App() {
     sounds.playSuccess();
     saveNotificationsToCloud(updatedNotifications);
 
+    const fcmBody = newNotif.sehriIftarData
+      ? `সেহরি শেষ: ${newNotif.sehriIftarData.sehriEndBn} · ফজর: ${newNotif.sehriIftarData.fajrBn} · ইফতার: ${newNotif.sehriIftarData.iftarBn}`
+      : newNotif.bodyBn || newNotif.bodyEn || 'নতুন বার্তা এসেছে';
+
     void sendFcmNotification(
       newNotif.titleBn || newNotif.titleEn || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
-      newNotif.bodyBn || newNotif.bodyEn || 'নতুন বার্তা এসেছে',
+      fcmBody,
       {
         notificationId: newNotif.id,
         type: newNotif.type || 'info',
-        link: '/#notifications'
+        isFastingAlert: isFasting ? 'true' : 'false',
+        link: isFasting ? '/#sehri-iftar' : '/#notifications'
       },
       true,
-      newNotif.image
+      newNotif.image,
+      isFasting && !newNotif.image ? buildCardPayloadFromNotificationItem(newNotif) : undefined
     );
 
     triggerConfetti({
@@ -6020,7 +6293,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-white dark:bg-slate-900 app-theme-shell flex flex-col w-full selection:bg-rose-500 selection:text-white">
       {/* Admin Floating Indicator when Global App Lock is Active */}
-      {systemLock.isLocked && user?.role === 'admin' && !isLoginOpen && (
+      {!isAiAssistantOpen && systemLock.isLocked && user?.role === 'admin' && !isLoginOpen && (
         <div className="sticky top-0 z-[85] w-full bg-gradient-to-r from-rose-700 via-red-600 to-rose-700 text-white px-3 py-1.5 shadow-md flex items-center justify-between gap-2 text-[11px] font-bold">
           <div className="flex items-center gap-1.5 truncate">
             <Lock className="w-3.5 h-3.5 shrink-0 animate-pulse" />
@@ -6044,7 +6317,7 @@ export default function App() {
       )}
 
       {/* Full Screen Responsive App Container for Mobile Native App & Desktop PC Full-Screen */}
-      <div className={`relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
+      <div className={`${isAiAssistantOpen ? 'hidden' : 'relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all'} ${activePortal ? 'has-active-portal' : ''}`}>
         
         {/* PIN Reset Dedicated Full Page (NOT POPUP) */}
         {isPinResetOpen ? (
@@ -6622,12 +6895,8 @@ export default function App() {
                     pushHistoryStep();
                   }}
                   onOpenUserManagement={() => {
-                    if (user?.role === 'admin') {
-                      setIsUserManagementOpen(true);
-                      pushHistoryStep();
-                    } else {
-                      openLoginView();
-                    }
+                    setIsUserManagementOpen(true);
+                    pushHistoryStep();
                   }}
                   onOpenDriveBackup={() => {
                     if (user?.role === 'admin') {
@@ -6708,22 +6977,43 @@ export default function App() {
 
         {/* ================= MODALS & EDITORS ================= */}
 
-        <React.Suspense fallback={null}>
-        {/* Admin User Management Modal */}
-        {user?.role === 'admin' && isUserManagementOpen && (
+        <React.Suspense
+          fallback={
+            isUserManagementOpen ? (
+              <div className="fixed inset-0 z-[75] flex flex-col items-center justify-center gap-2 bg-slate-50/95 dark:bg-slate-950/95 text-slate-500">
+                <div className="w-8 h-8 rounded-full border-3 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
+                <span className="text-xs font-bold">
+                  {lang === 'bn' ? 'ব্যবহারকারী তালিকা লোড হচ্ছে...' : 'Loading user list...'}
+                </span>
+              </div>
+            ) : null
+          }
+        >
+        {/* User Directory & Activity Log Modal (Read-only activity for all users, full control for Admin) */}
+        {isUserManagementOpen && (
           <UserManagementModal
             isOpen={isUserManagementOpen}
             lang={lang}
             currentUser={user}
             staffAccounts={staffAccounts}
             staffLinks={staffLinks}
-            presenceRecords={presenceRecords}
+            presenceRecords={
+              user?.role === 'admin'
+                ? presenceRecords
+                : presenceRecords.filter((r) => Boolean(r.isRegistered || r.userType === 'registered'))
+            }
+            ipLogs={
+              user?.role === 'admin'
+                ? ipLogs
+                : ipLogs.filter((l) => l.userType === 'registered')
+            }
             activeSessions={activeDeviceSessions}
             onClose={() => closeOverlayViaBack(() => setIsUserManagementOpen(false))}
             onSubViewChange={(isSubView) => {
               isUserMgmtSubViewActiveRef.current = isSubView;
             }}
             onUserUpdated={(updatedUser) => {
+              if (user?.role !== 'admin') return;
               setLoginUsers(prev => {
                 const exists = prev.some(u => u.id === updatedUser.id);
                 return exists ? prev.map(u => (u.id === updatedUser.id ? updatedUser : u)) : [updatedUser, ...prev];
@@ -6780,23 +7070,7 @@ export default function App() {
           />
         )}
 
-        {/* AI Accounting Assistant Modal ("হিসাব সহায়ক") */}
-        {isAiAssistantOpen && (
-          <AiAssistantModal
-            isOpen={isAiAssistantOpen}
-            lang={lang}
-            user={user}
-            transactions={transactions}
-            staffAccounts={staffAccounts}
-            quickHisabOwners={quickHisabOwners}
-            onClose={() => closeOverlayViaBack(() => setIsAiAssistantOpen(false))}
-            onCreateTransactionFromAi={handleAiCreateTransaction}
-            onUndoTransactionFromAi={handleAiUndoTransaction}
-            onSubViewChange={(isSubView) => {
-              isAiAssistantSubViewActiveRef.current = isSubView;
-            }}
-          />
-        )}
+        {/* AI Accounting Assistant Modal rendered outside hidden dashboard shell below */}
 
         {/* Comprehensive App Guide Modal ("অ্যাপ গাইড") */}
         {isAppGuideOpen && (
@@ -7271,12 +7545,8 @@ export default function App() {
               pushHistoryStep();
             }}
             onOpenUserManagement={() => {
-              if (user?.role === 'admin') {
-                setIsUserManagementOpen(true);
-                pushHistoryStep();
-              } else {
-                openLoginView();
-              }
+              setIsUserManagementOpen(true);
+              pushHistoryStep();
             }}
             onOpenServiceManager={() => {
               setIsServiceManagerOpen(true);
@@ -7344,8 +7614,8 @@ export default function App() {
           />
         )}
 
-        {/* Audit Log Modal */}
-        {isAuditLogOpen && (
+        {/* Audit Log Modal (Admin Only) */}
+        {user?.role === 'admin' && isAuditLogOpen && (
           <AuditLogModal
             isOpen={isAuditLogOpen}
             logs={auditLogs}
@@ -7865,6 +8135,26 @@ export default function App() {
         )}
 
       </div>
+
+      {/* AI Accounting Assistant ("হিসাব সহায়ক") rendered in normal document flow so Android keyboard adjustPan & adjustResize work natively */}
+      {isAiAssistantOpen && (
+        <React.Suspense fallback={null}>
+          <AiAssistantModal
+            isOpen={isAiAssistantOpen}
+            lang={lang}
+            user={user}
+            transactions={transactions}
+            staffAccounts={staffAccounts}
+            quickHisabOwners={quickHisabOwners}
+            onClose={() => closeOverlayViaBack(() => setIsAiAssistantOpen(false))}
+            onCreateTransactionFromAi={handleAiCreateTransaction}
+            onUndoTransactionFromAi={handleAiUndoTransaction}
+            onSubViewChange={(isSubView) => {
+              isAiAssistantSubViewActiveRef.current = isSubView;
+            }}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }
