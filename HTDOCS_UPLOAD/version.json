@@ -1,17 +1,17 @@
 {
-  "version": "2.9.5",
-  "buildNumber": 295,
+  "version": "2.9.6",
+  "buildNumber": 296,
   "releaseDate": "2026-12-18",
-  "titleBn": "বিল ম্যানেজার শিট কন্ট্রোল ও অ্যানিমেটেড আপডেট অভিজ্ঞতা",
-  "titleEn": "Bill Manager Sheet Control & Animated Update Experience",
+  "titleBn": "ক্লাউড সিংক স্থিতিশীলতা ও ফায়ারবেস আপগ্রেড",
+  "titleEn": "Cloud Sync Stability & Firebase Upgrade",
   "featuresBn": [
-    "বিল ম্যানেজার প্রো-এর ভেতরেই শুধুমাত্র এডমিনের জন্য গুগল শিট লিংক যোগ, টেস্ট, পরিবর্তন ও বাদ দেওয়ার ফিচার যুক্ত হয়েছে",
-    "অ্যাপ আপডেট পপ-আপে লাইভ অ্যানিমেটেড রকেট ও সরাসরি APK ডাউনলোড অভিজ্ঞতা আরও উন্নত করা হয়েছে",
-    "ক্লাউড সিংক স্থিতিশীলতা, অফলাইন রিকভারি এবং ১০টি UI ডিজাইন প্রিসেট আরও দ্রুত করা হয়েছে"
+    "ফায়ারবেস SDK সর্বশেষ সংস্করণে আপগ্রেড করা হয়েছে এবং রিয়েলটাইম সিংক আরও স্থিতিশীল করা হয়েছে",
+    "স্টার্টআপ, লগইন ও সিংক করার সময় পুরোনো ক্যাশ অটো-রিকভারি ও এরর সুরক্ষা যুক্ত হয়েছে",
+    "অফলাইন মোড টগল ও আপডেট চেক লিসেনার আরও নির্ভরযোগ্য করা হয়েছে"
   ],
   "featuresEn": [
-    "Added Admin-only Google Sheet link manager (add, test, edit, remove, and cloud-sync) inside Bill Manager Pro",
-    "Upgraded the in-app update popup with live animated rocket effects and seamless direct APK download",
-    "Enhanced cloud sync resilience, offline recovery, and 10 full-app UI Design Studio performance"
+    "Upgraded Firebase SDK to the latest release for more stable real-time synchronization",
+    "Added automatic local cache recovery and safer error handling during startup, login, and sync",
+    "Hardened offline mode toggling and app update version listeners"
   ]
 }
