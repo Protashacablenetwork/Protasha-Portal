@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { ChevronRight, Settings2, Sparkles } from 'lucide-react';
 import { BannerAd, Language, UserSession } from '../types';
 import { sounds } from '../utils/audio';
+import { useUiDesign } from '../utils/uiDesignPresets';
 
 interface PromoCarouselProps {
   banners: BannerAd[];
@@ -21,6 +22,7 @@ export const PromoCarousel: React.FC<PromoCarouselProps> = ({
   onExploreOffer,
   onOpenBannerManager
 }) => {
+  const { designId, meta } = useUiDesign();
   const activeBanners = useMemo(() => {
     return (banners || []).filter(b => b && b.isActive !== false);
   }, [banners]);
@@ -255,9 +257,15 @@ export const PromoCarousel: React.FC<PromoCarouselProps> = ({
         onTouchStart={(e) => handleDragStart(e.touches[0].clientX)}
         onTouchMove={(e) => handleDragMove(e.touches[0].clientX)}
         onTouchEnd={handleDragEnd}
-        className={`relative overflow-hidden rounded-2xl bg-slate-900 shadow-md border border-slate-200/80 dark:border-slate-800 touch-pan-y select-none h-28 sm:h-36 md:h-40 lg:h-44 ${
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
+        className={`app-theme-card relative overflow-hidden bg-slate-900 shadow-md border touch-pan-y select-none h-28 sm:h-36 md:h-40 lg:h-44 ${
+          designId === 'minimal_nordic'
+            ? 'rounded-xl border-zinc-300 dark:border-zinc-700'
+            : designId === 'obsidian_luxe'
+              ? 'rounded-2xl border-amber-500/40'
+              : designId === 'sky_glass'
+                ? 'rounded-[28px] border-white/75 dark:border-sky-400/30'
+                : 'rounded-2xl border-slate-200/80 dark:border-slate-800'
+        } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       >
         <div 
           className="flex h-full"

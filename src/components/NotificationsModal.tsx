@@ -30,6 +30,7 @@ import { sounds } from '../utils/audio';
 import { compressImage } from '../utils/imageCompressor';
 import { BellRing } from 'lucide-react';
 import { getNotificationPermissionState, requestPushPermission } from '../utils/fcmClient';
+import { pruneNotificationsLast30Days } from '../utils/notificationRetention';
 import promoWeekend from '../assets/images/protyasha_weekend_add_money_banner_1792226649420.jpg';
 
 interface NotificationsModalProps {
@@ -109,10 +110,11 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   const t = translations[lang];
   const isAdmin = user?.role === 'admin';
 
-  const unreadCount = (notifications || []).filter(n => n && !n.isRead).length;
-  const readCount = (notifications || []).filter(n => n && n.isRead).length;
+  const recentNotifications = pruneNotificationsLast30Days(notifications || []);
+  const unreadCount = recentNotifications.filter(n => n && !n.isRead).length;
+  const readCount = recentNotifications.filter(n => n && n.isRead).length;
 
-  const filteredNotifications = (notifications || []).filter(n => {
+  const filteredNotifications = recentNotifications.filter(n => {
     if (!n) return false;
     if (filterTab === 'unread') return !n.isRead;
     if (filterTab === 'read') return n.isRead;
@@ -216,6 +218,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
           bodyEn: notifBody.trim(),
           timeBn: timeFormattedBn,
           timeEn: timeFormattedEn,
+          timestamp: now.getTime(),
           type: notifType,
           amount: notifAmount ? parseFloat(notifAmount) : undefined,
           image: cleanImage
@@ -301,7 +304,7 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
           <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
             filterTab === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
           }`}>
-            {toBengaliNumber(notifications.length)}
+            {toBengaliNumber(recentNotifications.length)}
           </span>
         </button>
 
@@ -344,6 +347,10 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             {toBengaliNumber(readCount)}
           </span>
         </button>
+
+        <span className="ml-auto shrink-0 text-[10px] font-bold text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70">
+          {isBn ? 'সর্বশেষ ৩০ দিন' : 'Last 30 days'}
+        </span>
       </div>
 
       {/* Notifications Scroll List */}
@@ -710,10 +717,10 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
             <Bell className="w-10 h-10 mx-auto mb-2 stroke-1 opacity-50" />
             <p className="text-xs font-semibold">
               {filterTab === 'unread' 
-                ? (isBn ? 'কোনো অপঠিত বার্তা নেই' : 'No unread notifications') 
+                ? (isBn ? 'গত ৩০ দিনে কোনো অপঠিত বার্তা নেই' : 'No unread notifications in the last 30 days') 
                 : filterTab === 'read'
-                  ? (isBn ? 'কোনো পঠিত বার্তা নেই' : 'No read notifications')
-                  : (isBn ? 'কোনো নোটিফিকেশন নেই' : 'No notifications yet')}
+                  ? (isBn ? 'গত ৩০ দিনে কোনো পঠিত বার্তা নেই' : 'No read notifications in the last 30 days')
+                  : (isBn ? 'গত ৩০ দিনে কোনো নোটিফিকেশন নেই' : 'No notifications in the last 30 days')}
             </p>
           </div>
         ) : (

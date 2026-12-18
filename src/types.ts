@@ -69,6 +69,8 @@ export interface NotificationItem {
   date?: string;
   timeBn: string;
   timeEn: string;
+  timestamp?: number;
+  createdAt?: number | string;
   type: 'offer' | 'cashback' | 'trx' | 'info' | 'weather' | 'alert';
   amount?: number;
   image?: string;

@@ -389,7 +389,7 @@
                         var pre = document.createElement('link');
                         pre.rel = 'preload';
                         pre.as = 'script';
-                        pre.href = './static-runtime.js?v=292';
+                        pre.href = './static-runtime.js?v=293';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -412,11 +412,11 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js?v=292', '/static-runtime.js?v=292');
+                        loadRuntime('./static-runtime.js?v=293', '/static-runtime.js?v=293');
                       };
 
                       // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
-                      var EXPECTED_BUILD = 292;
+                      var EXPECTED_BUILD = 293;
                       var probeBase = function (base) {
                         var checkWithMethod = function (method) {
                           var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -466,7 +466,7 @@
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
-                        var assetTag = '?v=292';
+                        var assetTag = '?v=293';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';

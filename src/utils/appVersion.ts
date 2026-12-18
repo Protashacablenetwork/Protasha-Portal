@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.9.2';
-export const CURRENT_BUILD_NUMBER = 292;
+export const CURRENT_APP_VERSION = '2.9.3';
+export const CURRENT_BUILD_NUMBER = 293;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -21,18 +21,18 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-16',
-  titleBn: 'অনিবন্ধিত তথ্য সুরক্ষা ও সেশন-গড়-মাসিক ব্যবহার সময় বিশ্লেষণ আপডেট',
-  titleEn: 'Visitor Privacy Control & Session/Average/Monthly Usage Analytics Update',
+  releaseDate: '2026-12-17',
+  titleBn: '১০টি ফুল-অ্যাপ UI ডিজাইন স্টুডিও ও ৩০ দিনের স্মার্ট লগ আপডেট',
+  titleEn: '10-Preset Full-App UI Design Studio & 30-Day Smart Logs Update',
   featuresBn: [
-    'অনিবন্ধিত ও ভিজিটর ব্যবহারকারীদের সকল তথ্য ও ডিভাইস লগ শুধুমাত্র অ্যাডমিনের জন্য সীমাবদ্ধ করা হয়েছে',
-    'ব্যবহারকারী তালিকা ও বিস্তারিত লগ পেইজে প্রতিটি সেশনে কত মিনিট ব্যবহার হয়েছে তা দেখানোর সুবিধা যুক্ত হয়েছে',
-    'প্রতি সেশনের গড় ব্যবহার (মিনিট) এবং চলতি মাসের মোট ব্যবহার সময় (মিনিট) যুক্ত করা হয়েছে'
+    'এডমিন প্যানেল থেকে পুরো অ্যাপের ড্যাশবোর্ড কার্ড, হেডার, ব্যালেন্স ও নেভবারসহ ১০টি UI ডিজাইন পরিবর্তনের সুবিধা যুক্ত হয়েছে',
+    'ব্যবহারকারী সেশন লগ, অডিট লগ, সিস্টেম রেকর্ড ও নোটিফিকেশনে স্বয়ংক্রিয় ৩০ দিনের রোলিং ডেটা ফিল্টার যুক্ত হয়েছে',
+    'মোবাইল চ্যাট কিবোর্ড হ্যান্ডলিং ও দৈনিক গড় ব্যবহার সময় বিশ্লেষণ আরও উন্নত করা হয়েছে'
   ],
   featuresEn: [
-    'Restricted all unregistered and visitor user counts, tabs, and logs to Admin view only',
-    'Added per-session active usage duration in minutes across user cards and session log history',
-    'Added average minutes per session and monthly total usage minutes analytics'
+    'Added Admin UI Design Studio with 10 distinct full-app dashboard & card layout presets synced across devices',
+    'Enforced rolling 30-day data retention across session logs, audit logs, system records, and notifications',
+    'Improved mobile chat input keyboard lock behavior and daily average app usage duration calculations'
   ]
 };
 
@@ -287,6 +287,7 @@ export function buildUpdateNotificationItem(result: UpdateCheckResult): Notifica
     date: now.toISOString().split('T')[0],
     timeBn,
     timeEn,
+    timestamp: now.getTime(),
     type: 'info',
     isGlobal: true
   };

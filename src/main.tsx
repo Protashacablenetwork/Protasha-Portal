@@ -7,7 +7,10 @@ import {
 import { GlobalFeedbackHost } from './components/GlobalFeedbackHost';
 import { Language } from './types';
 import { safeStorage } from './utils/safeStorage';
+import { initUiDesignSystem } from './utils/uiDesignPresets';
 import './index.css';
+
+initUiDesignSystem();
 
 import App from './App.tsx';
 

@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Send,
@@ -10,6 +11,7 @@ import {
   Loader2,
   Lock,
   Radio,
+  ChevronDown,
 } from 'lucide-react';
 import {
   AppPresenceRecord,
@@ -171,11 +173,34 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const baselineViewportHeightRef = useRef<number>(0);
   const lastViewportWidthRef = useRef<number>(0);
   const isInputFocusedRef = useRef<boolean>(false);
+  const keyboardFallbackActiveRef = useRef<boolean>(false);
+  const prevDetectedKbRef = useRef<number>(0);
 
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const [keyboardFallbackActive, setKeyboardFallbackActive] = useState(false);
   const [viewportBox, setViewportBox] = useState<{
-    height: number | null;
+    top: number;
+    height: number;
     detectedKeyboardPx: number;
-  }>({ height: null, detectedKeyboardPx: 0 });
+  }>({ top: 0, height: 0, detectedKeyboardPx: 0 });
+
+  const isTouchMobileDevice = () => {
+    if (typeof window === 'undefined') return false;
+    const coarse = window.matchMedia?.('(pointer: coarse)')?.matches;
+    const narrow = (window.innerWidth || document.documentElement.clientWidth || 0) <= 1024;
+    const hasTouch = 'ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0;
+    return Boolean((coarse || hasTouch) && narrow);
+  };
+
+  const dismissKeyboardAndLowerBar = useCallback(() => {
+    isInputFocusedRef.current = false;
+    keyboardFallbackActiveRef.current = false;
+    setIsInputFocused(false);
+    setKeyboardFallbackActive(false);
+    if (inputRef.current && document.activeElement === inputRef.current) {
+      inputRef.current.blur();
+    }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -185,12 +210,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     };
   }, []);
 
-  const syncViewportMetrics = () => {
+  const syncViewportMetrics = useCallback(() => {
     if (typeof window === 'undefined') return 0;
     const vv = window.visualViewport;
     const winH = window.innerHeight || document.documentElement.clientHeight || 0;
     const winW = window.innerWidth || document.documentElement.clientWidth || 0;
     const vvH = vv && vv.height > 0 ? vv.height : winH;
+    const vvTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
     const effectiveH = Math.round(winH > 0 ? Math.min(vvH, winH) : vvH);
 
     if (Math.abs(winW - lastViewportWidthRef.current) > 60 || baselineViewportHeightRef.current === 0) {
@@ -201,20 +227,28 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     }
 
     const detectedKb = Math.max(0, Math.round(baselineViewportHeightRef.current - effectiveH));
+
+    // Auto-lower if native viewport reveals keyboard was dismissed
+    if (prevDetectedKbRef.current >= 60 && detectedKb < 30) {
+      dismissKeyboardAndLowerBar();
+    }
+    prevDetectedKbRef.current = detectedKb;
+
     setViewportBox((prev) =>
-      prev.height === effectiveH && prev.detectedKeyboardPx === detectedKb
+      prev.top === vvTop && prev.height === effectiveH && prev.detectedKeyboardPx === detectedKb
         ? prev
-        : { height: effectiveH > 0 ? effectiveH : null, detectedKeyboardPx: detectedKb }
+        : { top: vvTop, height: effectiveH, detectedKeyboardPx: detectedKb }
     );
 
     return detectedKb;
-  };
+  }, [dismissKeyboardAndLowerBar]);
 
-  // Preserve dashboard scroll position and track visualViewport (for resizes-visual browsers) without blocking native adjustPan/adjustResize
+  // Lock body scroll and track viewport + keyboard dismissal hooks while modal is open
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
 
-    const prevScrollY = window.scrollY || window.pageYOffset || 0;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
     try {
       const vk = (navigator as any).virtualKeyboard;
@@ -235,24 +269,82 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       }
     };
 
+    const onKeyEvent = (e: KeyboardEvent) => {
+      const code = (e as any).keyCode;
+      if (
+        e.key === 'Escape' ||
+        e.key === 'GoBack' ||
+        e.key === 'BrowserBack' ||
+        e.key === 'Back' ||
+        code === 4 ||
+        code === 27
+      ) {
+        if (isInputFocusedRef.current || keyboardFallbackActiveRef.current) {
+          dismissKeyboardAndLowerBar();
+        }
+      }
+    };
+
+    const onWindowFocusOrVisibility = () => {
+      if (!isMountedRef.current) return;
+      if (document.visibilityState === 'hidden') return;
+      if (document.activeElement !== inputRef.current) {
+        dismissKeyboardAndLowerBar();
+      }
+      syncViewportMetrics();
+    };
+
+    const onFocusOut = () => {
+      setTimeout(() => {
+        if (!isMountedRef.current) return;
+        if (document.activeElement !== inputRef.current) {
+          dismissKeyboardAndLowerBar();
+          syncViewportMetrics();
+        }
+      }, 60);
+    };
+
+    const focusPoll = window.setInterval(() => {
+      if (!isMountedRef.current) return;
+      if (isInputFocusedRef.current || keyboardFallbackActiveRef.current) {
+        if (document.activeElement !== inputRef.current) {
+          dismissKeyboardAndLowerBar();
+        } else {
+          syncViewportMetrics();
+        }
+      }
+    }, 250);
+
     vv?.addEventListener('resize', onViewportChange);
     vv?.addEventListener('scroll', onViewportChange);
     window.addEventListener('resize', onViewportChange);
+    window.addEventListener('keydown', onKeyEvent, true);
+    window.addEventListener('keyup', onKeyEvent, true);
+    window.addEventListener('focusout', onFocusOut);
+    window.addEventListener('focus', onWindowFocusOrVisibility);
+    document.addEventListener('visibilitychange', onWindowFocusOrVisibility);
 
     requestAnimationFrame(() => {
       scrollBottomRef.current?.scrollIntoView({ block: 'end' });
     });
 
     return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      window.clearInterval(focusPoll);
       vv?.removeEventListener('resize', onViewportChange);
       vv?.removeEventListener('scroll', onViewportChange);
       window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('keydown', onKeyEvent, true);
+      window.removeEventListener('keyup', onKeyEvent, true);
+      window.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('focus', onWindowFocusOrVisibility);
+      document.removeEventListener('visibilitychange', onWindowFocusOrVisibility);
       isInputFocusedRef.current = false;
-      requestAnimationFrame(() => {
-        window.scrollTo(0, prevScrollY);
-      });
+      keyboardFallbackActiveRef.current = false;
+      setIsInputFocused(false);
+      setKeyboardFallbackActive(false);
     };
-  }, [isOpen]);
+  }, [isOpen, syncViewportMetrics, dismissKeyboardAndLowerBar]);
 
   useEffect(() => {
     setMessages((prev) => (prev.length === 1 && prev[0].id === 'welcome-ai' ? [welcomeMsg] : prev));
@@ -495,6 +587,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
     sounds.playTap();
     if (!customText) setInputText('');
+    if (isTouchMobileDevice()) {
+      dismissKeyboardAndLowerBar();
+    }
 
     // Ensure app context is loaded before answering query
     await ensureFullContextLoaded();
@@ -764,21 +859,26 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       ];
 
   const isAgentResponding = isSending || isTypingReply || streamingMsgId !== null;
-  const hasNativeVisualShrink = viewportBox.detectedKeyboardPx >= 60 && Boolean(viewportBox.height);
+  const isTouchMobile = isTouchMobileDevice();
+  const shouldUseFallbackHeight =
+    keyboardFallbackActive && isInputFocused && viewportBox.detectedKeyboardPx < 90;
+  const fallbackSpacerPx =
+    shouldUseFallbackHeight && viewportBox.height > 0
+      ? Math.max(180, Math.round(viewportBox.height * 0.405))
+      : shouldUseFallbackHeight
+        ? 280
+        : 0;
 
   if (!isOpen) return null;
 
-  return (
+  const modalContent = (
     <div
       ref={containerRef}
-      style={
-        hasNativeVisualShrink && viewportBox.height
-          ? { height: `${viewportBox.height}px` }
-          : undefined
-      }
-      className={`w-full flex flex-col bg-[#F7F6F2] dark:bg-slate-950 ${
-        hasNativeVisualShrink ? 'overflow-hidden' : 'min-h-[100dvh]'
-      }`}
+      style={{
+        top: `${viewportBox.top}px`,
+        height: viewportBox.height > 0 ? `${viewportBox.height}px` : '100dvh',
+      }}
+      className="fixed left-0 right-0 z-[80] flex flex-col overflow-hidden bg-[#F7F6F2] dark:bg-slate-950"
     >
       {/* Header */}
       <header className="sticky top-0 z-30 bg-[#F7F6F2]/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 px-4 sm:px-6 lg:px-10 py-3 shrink-0">
@@ -910,9 +1010,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       {/* Messages Area */}
       <main
         ref={mainScrollRef}
-        className={`flex-1 px-4 sm:px-6 lg:px-10 py-5 pb-4 ${
-          hasNativeVisualShrink ? 'min-h-0 overflow-y-auto' : ''
-        }`}
+        onClick={(e) => {
+          if (!isInputFocused && !keyboardFallbackActive) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, textarea, [role="button"]')) return;
+          dismissKeyboardAndLowerBar();
+        }}
+        className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-10 py-5 pb-4"
       >
         <div className="w-full space-y-4">
           {messages.map((msg) => {
@@ -1031,11 +1135,24 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         </div>
       </main>
 
-      {/* Bottom Input Bar in normal flow so Android adjustPan & adjustResize handle open and keyboard-close button natively */}
-      <footer className="mt-auto md:sticky md:bottom-0 z-20 shrink-0 bg-[#F7F6F2] dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800/90 px-3 sm:px-6 lg:px-10 pt-2 pb-2.5 sm:pt-3 sm:pb-4 shadow-xl">
+      {/* Bottom Input Bar */}
+      <footer className="shrink-0 bg-[#F7F6F2] dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800/90 px-3 sm:px-6 lg:px-10 pt-2 pb-2.5 sm:pt-3 sm:pb-4 shadow-xl">
         <div className="w-full max-w-5xl mx-auto space-y-2">
-          {/* Quick Suggestion Pills */}
+          {/* Quick Suggestion Pills + Keyboard Lower Pill */}
           <div className="flex items-center lg:flex-wrap gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {isTouchMobile && (isInputFocused || keyboardFallbackActive) && (
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  dismissKeyboardAndLowerBar();
+                }}
+                className="px-3 py-1 rounded-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer shadow-xs active:scale-95 transition-transform"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>{isBn ? 'কিবোর্ড নামান' : 'Lower bar'}</span>
+              </button>
+            )}
             {quickSuggestions.map((prompt) => (
               <button
                 key={prompt}
@@ -1065,27 +1182,37 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
               value={inputText}
               onChange={(e) => {
                 setInputText(e.target.value);
-                if (hasNativeVisualShrink && mainScrollRef.current) {
+                if (mainScrollRef.current) {
                   mainScrollRef.current.scrollTop = mainScrollRef.current.scrollHeight;
                 }
               }}
               onFocus={() => {
                 isInputFocusedRef.current = true;
-                const scrollToInput = () => {
+                setIsInputFocused(true);
+                const activateIfNeeded = () => {
                   if (!isMountedRef.current || !isInputFocusedRef.current) return;
                   const kb = syncViewportMetrics();
-                  if (kb >= 60 && mainScrollRef.current) {
+                  if (isTouchMobileDevice() && kb < 90) {
+                    keyboardFallbackActiveRef.current = true;
+                    setKeyboardFallbackActive(true);
+                  } else if (kb >= 90) {
+                    keyboardFallbackActiveRef.current = false;
+                    setKeyboardFallbackActive(false);
+                  }
+                  if (mainScrollRef.current) {
                     mainScrollRef.current.scrollTop = mainScrollRef.current.scrollHeight;
                   }
                   scrollBottomRef.current?.scrollIntoView({ block: 'end' });
-                  inputRef.current?.scrollIntoView({ block: 'nearest' });
                 };
-                scrollToInput();
-                setTimeout(scrollToInput, 120);
-                setTimeout(scrollToInput, 300);
+                activateIfNeeded();
+                setTimeout(activateIfNeeded, 120);
+                setTimeout(activateIfNeeded, 320);
               }}
               onBlur={() => {
                 isInputFocusedRef.current = false;
+                setIsInputFocused(false);
+                keyboardFallbackActiveRef.current = false;
+                setKeyboardFallbackActive(false);
                 setTimeout(() => {
                   if (!isMountedRef.current || isInputFocusedRef.current) return;
                   syncViewportMetrics();
@@ -1101,7 +1228,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
             <button
               type="submit"
               disabled={isAgentResponding || !inputText.trim()}
-              onMouseDown={(e) => e.preventDefault()}
               aria-label={isBn ? 'পাঠান' : 'Send'}
               className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#1D4ED8] hover:bg-blue-700 text-white flex items-center justify-center shadow-md shadow-blue-600/25 active:scale-95 transition-all cursor-pointer disabled:opacity-45 shrink-0"
             >
@@ -1110,6 +1236,31 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
           </form>
         </div>
       </footer>
+
+      {/* Opaque bottom keyboard spacer: stays hidden behind open keyboard; when Back/Hide closes keyboard without OS resize event, tapping anywhere here immediately lowers the input bar */}
+      {fallbackSpacerPx > 0 && (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            sounds.playTap();
+            dismissKeyboardAndLowerBar();
+          }}
+          style={{ height: `${fallbackSpacerPx}px` }}
+          className="shrink-0 w-full bg-[#EFECE4] dark:bg-slate-900 border-t border-slate-200/80 dark:border-slate-800 flex flex-col items-center justify-center gap-2 px-4 cursor-pointer select-none active:opacity-80 transition-opacity"
+        >
+          <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center text-slate-700 dark:text-slate-200">
+            <ChevronDown className="w-5 h-5" />
+          </div>
+          <p className="text-xs font-extrabold text-slate-700 dark:text-slate-200 text-center">
+            {isBn
+              ? 'কিবোর্ড বন্ধ হলে এখানে ট্যাপ করুন — ইনপুট বার নিচে নামবে'
+              : 'Tap here to lower input bar'}
+          </p>
+        </div>
+      )}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

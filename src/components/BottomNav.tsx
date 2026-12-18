@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Language } from '../types';
 import { sounds } from '../utils/audio';
+import { useUiDesign } from '../utils/uiDesignPresets';
 
 export type TabId = 'home' | 'transactions' | 'ledger' | 'profile';
 
@@ -17,7 +18,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   onTabChange,
   onQuickEntry
 }) => {
+  const { meta } = useUiDesign();
   const isBn = lang === 'bn';
+  const navStyle = meta.navStyle;
 
   const navBarRef = useRef<HTMLElement | null>(null);
   const shapeRef = useRef<SVGSVGElement | null>(null);
@@ -39,6 +42,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const [showLongPressMenu, setShowLongPressMenu] = useState(false);
 
   const updateCurve = useCallback(() => {
+    if (navStyle !== 'curved') return;
     const nav = navBarRef.current;
     const shape = shapeRef.current;
     const path = pathRef.current;
@@ -49,13 +53,12 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     const height = nav.clientHeight;
     if (!width || !height) return;
 
-    // Resolve center relative to <nav> even if wrapped inside .pcn-nav-item-wrap
     const anchorEl =
       activeEl.offsetParent === nav
         ? activeEl
-        : (activeEl.parentElement && activeEl.parentElement.offsetParent === nav
-            ? activeEl.parentElement
-            : activeEl);
+        : activeEl.parentElement && activeEl.parentElement.offsetParent === nav
+          ? activeEl.parentElement
+          : activeEl;
     const center = anchorEl.offsetLeft + anchorEl.offsetWidth / 2;
 
     const curveWidth = Math.min(92, width * 0.23);
@@ -81,7 +84,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
     shape.setAttribute('viewBox', `0 0 ${width} ${height}`);
     path.setAttribute('d', d);
-  }, [activeTab]);
+  }, [activeTab, navStyle]);
 
   useLayoutEffect(() => {
     updateCurve();
@@ -114,12 +117,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     };
   }, [updateCurve]);
 
-  // Show nav immediately when switching tabs
   useEffect(() => {
     setIsNavHidden(false);
   }, [activeTab]);
 
-  // Scroll hide/show effect (hides while scrolling down, reveals on scroll up or pause)
   useEffect(() => {
     const handleScroll = () => {
       const currentScrollY = window.scrollY;
@@ -155,7 +156,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     }, 100);
   }, []);
 
-  // Close long-press popup when tapping/clicking outside
   useEffect(() => {
     if (!showLongPressMenu) return;
     const handleDocumentClick = (e: MouseEvent | TouchEvent) => {
@@ -234,28 +234,43 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     }
   };
 
+  const navModeClass =
+    navStyle === 'floating_pill'
+      ? 'ui-nav-floating'
+      : navStyle === 'glass_pill'
+        ? 'ui-nav-floating ui-nav-glass'
+        : navStyle === 'docked_clean'
+          ? 'ui-nav-docked'
+          : navStyle === 'minimal_bar'
+            ? 'ui-nav-minimal'
+            : '';
+
   return (
     <nav
       ref={navBarRef}
       id="bottomNav"
       aria-label={isBn ? 'মূল নেভিগেশন' : 'Main Navigation'}
-      className={`pcn-bottom-nav print:hidden ${isNavHidden ? 'hide-nav' : ''}`}
+      className={`pcn-bottom-nav print:hidden ${navModeClass} ${isNavHidden ? 'hide-nav' : ''}`}
     >
-      {/* Dynamic SVG Curved Background */}
-      <svg
-        ref={shapeRef}
-        id="navShape"
-        className="pcn-nav-shape"
-        xmlns="http://www.w3.org/2000/svg"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <path ref={pathRef} id="navPath" />
-      </svg>
+      {/* Dynamic SVG Curved Background (classic_protyasha only) */}
+      {navStyle === 'curved' && (
+        <svg
+          ref={shapeRef}
+          id="navShape"
+          className="pcn-nav-shape"
+          xmlns="http://www.w3.org/2000/svg"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path ref={pathRef} id="navPath" />
+        </svg>
+      )}
 
       {/* 1. Home (হোম) */}
       <button
-        ref={(el) => { itemRefs.current.home = el; }}
+        ref={(el) => {
+          itemRefs.current.home = el;
+        }}
         type="button"
         aria-current={activeTab === 'home' ? 'page' : undefined}
         onClick={() => triggerTabClick('home')}
@@ -272,7 +287,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       {/* 2. Transactions (লেনদেন) with Long Press Income / Expense Quick Entry */}
       <div className="pcn-nav-item-wrap">
         <button
-          ref={(el) => { itemRefs.current.transactions = el; }}
+          ref={(el) => {
+            itemRefs.current.transactions = el;
+          }}
           id="transactionBtn"
           type="button"
           aria-current={activeTab === 'transactions' ? 'page' : undefined}
@@ -303,7 +320,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           <span className="pcn-nav-text">{isBn ? 'লেনদেন' : 'History'}</span>
         </button>
 
-        {/* Long Press Popup Menu */}
         <div
           ref={longPressMenuRef}
           id="longPressMenu"
@@ -334,7 +350,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
       {/* 3. Account Book (হিসাব খাতা) */}
       <button
-        ref={(el) => { itemRefs.current.ledger = el; }}
+        ref={(el) => {
+          itemRefs.current.ledger = el;
+        }}
         type="button"
         aria-current={activeTab === 'ledger' ? 'page' : undefined}
         onClick={() => triggerTabClick('ledger')}
@@ -352,7 +370,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
       {/* 4. Menu (মেনু) */}
       <button
-        ref={(el) => { itemRefs.current.profile = el; }}
+        ref={(el) => {
+          itemRefs.current.profile = el;
+        }}
         type="button"
         aria-current={activeTab === 'profile' ? 'page' : undefined}
         onClick={() => triggerTabClick('profile')}

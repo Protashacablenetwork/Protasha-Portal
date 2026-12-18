@@ -73,7 +73,9 @@ import {
 } from '../utils/deviceSession';
 import {
   PRESENCE_ACTIVE_WINDOW_MS,
+  SESSION_LOG_RETENTION_DAYS,
   isPresenceLive,
+  isIpLogWithinRetention,
   matchPresenceForUser,
   matchIpLogsForUser,
   getIpLogLaunchMs,
@@ -503,6 +505,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
 
     for (const log of ipLogs) {
       if (log.userType === 'registered') continue;
+      if (!isIpLogWithinRetention(log, nowMs)) continue;
       const devKey = log.deviceId || log.id;
       if (!devKey) continue;
       const launch = getIpLogLaunchMs(log);
@@ -1913,15 +1916,15 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                       <div className="p-3 rounded-2xl bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/70 dark:border-violet-900/50 space-y-1">
                         <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-violet-800 dark:text-violet-300 uppercase tracking-wide">
                           <Activity className="w-3.5 h-3.5 shrink-0" />
-                          <span>{isBn ? 'গড় ব্যবহার (প্রতি সেশন)' : 'Average Per Session'}</span>
+                          <span>{isBn ? 'গড় ব্যবহার (প্রতিদিন)' : 'Daily Avg Usage'}</span>
                         </div>
                         <p className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
-                          {formatUsageMinutesText(usageMetrics.avgMinutesPerSession, lang)}
+                          {formatUsageMinutesText(usageMetrics.avgMinutesPerDay, lang)}
                         </p>
                         <p className="text-[10px] text-violet-700/80 dark:text-violet-300/80 font-semibold">
                           {isBn
-                            ? `সর্বমোট ব্যবহার: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`
-                            : `All-time: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`}
+                            ? `${toBengaliNumber(usageMetrics.activeDaysCount)} দিনে মোট: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`
+                            : `${usageMetrics.activeDaysCount} days total: ${formatUsageMinutesText(usageMetrics.totalMinutes, lang)}`}
                         </p>
                       </div>
 
@@ -1940,20 +1943,22 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         </p>
                         <p className="text-[10px] text-rose-700/80 dark:text-rose-300/80 font-semibold">
                           {isBn
-                            ? `এই মাসে ${toBengaliNumber(usageMetrics.monthlySessionsCount)} সেশন • গড় ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutes, lang)}`
-                            : `${usageMetrics.monthlySessionsCount} sessions • Avg ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutes, lang)}`}
+                            ? `${toBengaliNumber(usageMetrics.monthlyActiveDaysCount)} দিন (${toBengaliNumber(usageMetrics.monthlySessionsCount)} সেশন) • দৈনিক গড় ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutesPerDay, lang)}`
+                            : `${usageMetrics.monthlyActiveDaysCount} days (${usageMetrics.monthlySessionsCount} sess.) • Daily avg ${formatUsageMinutesText(usageMetrics.monthlyAvgMinutesPerDay, lang)}`}
                         </p>
                       </div>
                     </div>
                   </div>
 
-                  {/* Detailed App Launch & IP Access Log History */}
+                  {/* Detailed App Launch & IP Access Log History (Last 30 Days) */}
                   <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
-                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <History className="w-4 h-4 text-[#E52E2E]" />
                         <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                          {isBn ? 'সেশন ভিত্তিক ব্যবহার, চালু ও IP লগ হিস্ট্রি' : 'Session Usage, App Launch & IP History'}
+                          {isBn
+                            ? `ব্যবহারকারী সেশন ও IP লগ হিস্ট্রি (সর্বশেষ ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিন)`
+                            : `User Session & IP Log History (Last ${SESSION_LOG_RETENTION_DAYS} Days)`}
                         </h3>
                       </div>
                       <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
@@ -1966,8 +1971,8 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                         <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
                         <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
                           {isBn
-                            ? 'এই ব্যবহারকারীর অ্যাপ চালুর বা আইপি লগ এখনো রেকর্ড হয়নি'
-                            : 'No app launch or IP logs recorded for this user yet'}
+                            ? `গত ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনে এই ব্যবহারকারীর কোনো সেশন বা আইপি লগ পাওয়া যায়নি`
+                            : `No session or IP logs found in the last ${SESSION_LOG_RETENTION_DAYS} days`}
                         </p>
                       </div>
                     ) : (
@@ -2703,10 +2708,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                                 </div>
                                 <div className="px-1.5 py-1 rounded-lg bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/60 dark:border-violet-900/40 text-center">
                                   <span className="block text-[8px] font-bold text-violet-700 dark:text-violet-300">
-                                    {isBn ? 'গড় / সেশন' : 'Avg / Sess.'}
+                                    {isBn ? 'দৈনিক গড়' : 'Avg / Day'}
                                   </span>
                                   <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
-                                    {formatUsageMinutesText(usageMetrics.avgMinutesPerSession, lang, { compact: true })}
+                                    {formatUsageMinutesText(usageMetrics.avgMinutesPerDay, lang, { compact: true })}
                                   </span>
                                 </div>
                                 <div className="px-1.5 py-1 rounded-lg bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-900/40 text-center">
@@ -2861,10 +2866,10 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({
                                 </div>
                                 <div className="px-1.5 py-1 rounded-lg bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200/60 dark:border-violet-900/40 text-center">
                                   <span className="block text-[8px] font-bold text-violet-700 dark:text-violet-300">
-                                    {isBn ? 'গড় / সেশন' : 'Avg / Sess.'}
+                                    {isBn ? 'দৈনিক গড়' : 'Avg / Day'}
                                   </span>
                                   <span className="block text-[10px] font-black text-slate-900 dark:text-white truncate tabular-nums">
-                                    {formatUsageMinutesText(vUsage.avgMinutesPerSession, lang, { compact: true })}
+                                    {formatUsageMinutesText(vUsage.avgMinutesPerDay, lang, { compact: true })}
                                   </span>
                                 </div>
                                 <div className="px-1.5 py-1 rounded-lg bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-900/40 text-center">

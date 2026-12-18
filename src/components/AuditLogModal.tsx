@@ -33,11 +33,15 @@ import {
 import { formatTime12HourFromMs, formatTransactionDate, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import {
+  SESSION_LOG_RETENTION_DAYS,
+  SESSION_LOG_RETENTION_MS,
   formatUsageMinutesText,
   getIpLogSessionDurationMs,
+  isIpLogWithinRetention,
   isPresenceLive,
   normalizePhoneDigits
 } from '../utils/presenceAndIpLog';
+import { isSecurityThreatWithinRetention } from '../utils/securityShield';
 import { DeviceSessionRecord, getSessionLastActiveMs, isDeviceSessionLive } from '../utils/deviceSession';
 import { showConfirm } from '../utils/uiFeedback';
 
@@ -289,9 +293,14 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
     };
   }, [presenceRecords, activeSessions, nowMs, isBn]);
 
+  const recentIpLogs = useMemo(
+    () => ipLogs.filter((entry) => isIpLogWithinRetention(entry, nowMs)),
+    [ipLogs, nowMs]
+  );
+
   const filteredIpLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return ipLogs.filter((entry) => {
+    return recentIpLogs.filter((entry) => {
       if (ipFilter === 'registered' && entry.userType !== 'registered') return false;
       if (ipFilter === 'unregistered' && entry.userType === 'registered') return false;
       if (!q) return true;
@@ -305,7 +314,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
         String(entry.currentScreen || '').toLowerCase().includes(q)
       );
     });
-  }, [ipLogs, ipFilter, searchQuery]);
+  }, [recentIpLogs, ipFilter, searchQuery]);
 
   const filteredLiveRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -324,21 +333,33 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
     });
   }, [liveRecords, liveFilter, searchQuery]);
 
+  const recentAuditLogs = useMemo(() => {
+    const cutoff = nowMs - SESSION_LOG_RETENTION_MS;
+    return logs
+      .filter((log) => Number(log.time || 0) >= cutoff)
+      .sort((a, b) => Number(b.time || 0) - Number(a.time || 0));
+  }, [logs, nowMs]);
+
   const filteredAuditLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return logs;
-    return logs.filter(
+    if (!q) return recentAuditLogs;
+    return recentAuditLogs.filter(
       (log) =>
         String(log.actionBn || '').toLowerCase().includes(q) ||
         String(log.action || '').toLowerCase().includes(q) ||
         String(log.details || '').toLowerCase().includes(q) ||
         String(log.user || '').toLowerCase().includes(q)
     );
-  }, [logs, searchQuery]);
+  }, [recentAuditLogs, searchQuery]);
+
+  const recentSecurityThreats = useMemo(
+    () => securityThreats.filter((item) => isSecurityThreatWithinRetention(item, nowMs)),
+    [securityThreats, nowMs]
+  );
 
   const filteredThreats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return securityThreats.filter((item) => {
+    return recentSecurityThreats.filter((item) => {
       if (threatFilter === 'critical' && item.severity !== 'critical') return false;
       if (
         threatFilter === 'bot' &&
@@ -359,7 +380,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
         String(item.threatType || '').toLowerCase().includes(q)
       );
     });
-  }, [securityThreats, threatFilter, searchQuery]);
+  }, [recentSecurityThreats, threatFilter, searchQuery]);
 
   const blockedIpSet = useMemo(
     () => new Set((securityBlocklist?.blockedIps || []).map((ip) => String(ip).trim())),
@@ -436,8 +457,8 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {isBn
-                  ? 'আইপি লগ, রিয়েল-টাইম সক্রিয় ইউজার ও সিস্টেম কার্যক্রম'
-                  : 'Automatic IP logs, live active users & activity history'}
+                  ? `সর্বশেষ ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনের রোলিং লগ (নতুন যোগ হবে, পুরোনো বাদ যাবে)`
+                  : `Rolling ${SESSION_LOG_RETENTION_DAYS}-day IP logs, live users & audit history`}
               </p>
             </div>
           </div>
@@ -521,7 +542,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
               setActiveTab('security');
             }}
             className={`p-2.5 rounded-2xl text-left shadow-2xs active:scale-[0.98] transition-transform cursor-pointer border ${
-              securityThreats.length > 0
+              recentSecurityThreats.length > 0
                 ? 'bg-gradient-to-br from-rose-600 to-orange-600 text-white border-rose-500'
                 : 'bg-white dark:bg-slate-800 border-emerald-200/80 dark:border-emerald-900/50'
             }`}
@@ -529,23 +550,23 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
             <div className="flex items-center justify-between">
               <span
                 className={`text-[10px] font-bold truncate ${
-                  securityThreats.length > 0 ? 'text-white/90' : 'text-slate-600 dark:text-slate-300'
+                  recentSecurityThreats.length > 0 ? 'text-white/90' : 'text-slate-600 dark:text-slate-300'
                 }`}
               >
                 {isBn ? 'হামলা প্রতিরোধ' : 'Threats Blocked'}
               </span>
               <ShieldAlert
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  securityThreats.length > 0 ? 'text-white' : 'text-emerald-500'
+                  recentSecurityThreats.length > 0 ? 'text-white' : 'text-emerald-500'
                 }`}
               />
             </div>
             <p
               className={`text-lg font-black leading-tight mt-0.5 tabular-nums ${
-                securityThreats.length > 0 ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                recentSecurityThreats.length > 0 ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
               }`}
             >
-              {isBn ? `${toBengaliNumber(securityThreats.length)} টি` : securityThreats.length}
+              {isBn ? `${toBengaliNumber(recentSecurityThreats.length)} টি` : recentSecurityThreats.length}
             </p>
           </button>
         </div>
@@ -566,7 +587,7 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
           >
             <Globe className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
-              {isBn ? `আইপি (${toBengaliNumber(ipLogs.length)})` : `IP (${ipLogs.length})`}
+              {isBn ? `আইপি (${toBengaliNumber(recentIpLogs.length)})` : `IP (${recentIpLogs.length})`}
             </span>
           </button>
 
@@ -605,8 +626,8 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
               {isBn
-                ? `হামলা (${toBengaliNumber(securityThreats.length)})`
-                : `Shield (${securityThreats.length})`}
+                ? `হামলা (${toBengaliNumber(recentSecurityThreats.length)})`
+                : `Shield (${recentSecurityThreats.length})`}
             </span>
           </button>
 
@@ -625,8 +646,8 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
             <History className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
               {isBn
-                ? `অডিট (${toBengaliNumber(logs.length)})`
-                : `Audit (${logs.length})`}
+                ? `অডিট (${toBengaliNumber(recentAuditLogs.length)})`
+                : `Audit (${recentAuditLogs.length})`}
             </span>
           </button>
         </div>
@@ -690,17 +711,24 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                 ))}
               </div>
 
-              {isAdmin && onClearIpLogs && ipLogs.length > 0 && (
-                <button
-                  type="button"
-                  disabled={isClearing}
-                  onClick={handleClearAll}
-                  className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{isClearing ? (isBn ? 'মুছছে...' : 'Clearing...') : isBn ? 'সব লগ মুছুন' : 'Clear All'}</span>
-                </button>
-              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  {isBn
+                    ? `সর্বশেষ ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনের লগ`
+                    : `Last ${SESSION_LOG_RETENTION_DAYS} days`}
+                </span>
+                {isAdmin && onClearIpLogs && recentIpLogs.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isClearing}
+                    onClick={handleClearAll}
+                    className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isClearing ? (isBn ? 'মুছছে...' : 'Clearing...') : isBn ? 'সব লগ মুছুন' : 'Clear All'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {filteredIpLogs.length === 0 ? (
@@ -708,8 +736,8 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                 <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
                   {isBn
-                    ? 'এখনো কোনো আইপি (IP) লগ পাওয়া যায়নি'
-                    : 'No IP access logs recorded yet'}
+                    ? `গত ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনে কোনো আইপি (IP) লগ পাওয়া যায়নি`
+                    : `No IP access logs recorded in the last ${SESSION_LOG_RETENTION_DAYS} days`}
                 </p>
               </div>
             ) : (
@@ -1100,19 +1128,26 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                 ))}
               </div>
 
-              {isAdmin && onClearSecurityThreats && securityThreats.length > 0 && (
-                <button
-                  type="button"
-                  disabled={isClearingThreats}
-                  onClick={handleClearAllThreats}
-                  className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>
-                    {isClearingThreats ? (isBn ? 'মুছছে...' : 'Clearing...') : isBn ? 'সব লগ মুছুন' : 'Clear All'}
-                  </span>
-                </button>
-              )}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  {isBn
+                    ? `সর্বশেষ ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিন`
+                    : `Last ${SESSION_LOG_RETENTION_DAYS} days`}
+                </span>
+                {isAdmin && onClearSecurityThreats && recentSecurityThreats.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isClearingThreats}
+                    onClick={handleClearAllThreats}
+                    className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isClearingThreats ? (isBn ? 'মুছছে...' : 'Clearing...') : isBn ? 'সব লগ মুছুন' : 'Clear All'}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {filteredThreats.length === 0 ? (
@@ -1253,14 +1288,27 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
           </>
         )}
 
-        {/* ================= TAB 4: AUDIT ACTIVITY LOGS ================= */}
+        {/* ================= TAB 4: AUDIT ACTIVITY LOGS (ROLLING 30 DAYS) ================= */}
         {activeTab === 'audit' && (
           <>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                {isBn
+                  ? `সর্বশেষ ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনের সিস্টেম ও কার্যক্রম রেকর্ড (${toBengaliNumber(filteredAuditLogs.length)} টি)`
+                  : `Last ${SESSION_LOG_RETENTION_DAYS} days audit records (${filteredAuditLogs.length})`}
+              </span>
+              <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                {isBn ? '৩০ দিনের রোলিং লগ' : '30-Day Rolling'}
+              </span>
+            </div>
+
             {filteredAuditLogs.length === 0 ? (
               <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-2">
                 <History className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                  {isBn ? 'কোনো অডিট লগ পাওয়া যায়নি' : 'No audit logs found'}
+                  {isBn
+                    ? `গত ${toBengaliNumber(SESSION_LOG_RETENTION_DAYS)} দিনে কোনো অডিট লগ পাওয়া যায়নি`
+                    : `No audit logs found in the last ${SESSION_LOG_RETENTION_DAYS} days`}
                 </p>
               </div>
             ) : (

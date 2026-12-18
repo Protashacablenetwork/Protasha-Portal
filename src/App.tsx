@@ -81,6 +81,13 @@ import {
   resolveEffectiveDark,
   saveAndApplyAppearance
 } from './utils/appTheme';
+import {
+  applyUiDesignToDom,
+  loadUiDesignConfig,
+  mergeUiDesignConfig,
+  saveAndApplyUiDesign,
+  UiDesignConfig
+} from './utils/uiDesignPresets';
 
 const TransactionList = React.lazy(() =>
   import('./components/TransactionList').then((m) => ({ default: m.TransactionList }))
@@ -136,6 +143,9 @@ const FooterSettingsModal = React.lazy(() =>
 );
 const LoginThemeManagerModal = React.lazy(() =>
   import('./components/LoginThemeManagerModal').then((m) => ({ default: m.LoginThemeManagerModal }))
+);
+const UiDesignManagerModal = React.lazy(() =>
+  import('./components/UiDesignManagerModal').then((m) => ({ default: m.UiDesignManagerModal }))
 );
 const ChangePinModal = React.lazy(() =>
   import('./components/ChangePinModal').then((m) => ({ default: m.ChangePinModal }))
@@ -273,6 +283,12 @@ import {
 } from './utils/recycleBin';
 import { isActualStaffAccount, isOwnerRoleAccount, isSubAdminOrAdminRoleText } from './utils/ownerDueSync';
 import type { UpdateCheckResult } from './utils/appVersion';
+import {
+  isNotificationWithinRetention,
+  MAX_CLOUD_NOTIFICATIONS,
+  MAX_LOCAL_NOTIFICATIONS,
+  pruneNotificationsLast30Days
+} from './utils/notificationRetention';
 
 const DEFAULT_BOOT_DISTRICT: DistrictInfo = {
   nameBn: 'জামালপুর',
@@ -312,7 +328,7 @@ const mergeCloudAndLocalNotifications = (
     seen.add(item.id);
     merged.push(item);
   }
-  return merged;
+  return pruneNotificationsLast30Days(merged, MAX_LOCAL_NOTIFICATIONS);
 };
 
 const getStablePopupAckUserKey = (u: UserSession | null): string => {
@@ -744,8 +760,19 @@ export default function App() {
     });
   };
 
-  // Notifications State (Cloud-first)
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  // Notifications State (Cloud-first + 30-day rolling retention)
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+    try {
+      const saved = safeStorage.getItem('protyasha_notifications');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return pruneNotificationsLast30Days(cleanDemoNotifications(parsed), MAX_LOCAL_NOTIFICATIONS);
+        }
+      }
+    } catch {}
+    return [];
+  });
   const seenBroadcastIdsRef = useRef<Set<string> | null>(null);
   const seenPopupNoticeIdsRef = useRef<Set<string> | null>(null);
 
@@ -1706,12 +1733,21 @@ export default function App() {
     return initialFooterConfig;
   });
 
-  // Audit Logs
+  const AUDIT_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+  const pruneAuditLogsLast30Days = (logsList: AuditLog[], nowMs = Date.now()): AuditLog[] => {
+    const cutoff = nowMs - AUDIT_LOG_RETENTION_MS;
+    return (Array.isArray(logsList) ? logsList : [])
+      .filter((l) => l && Number(l.time || 0) >= cutoff)
+      .sort((a, b) => Number(b.time || 0) - Number(a.time || 0))
+      .slice(0, 800);
+  };
+
+  // Audit Logs (Rolling 30-day window)
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
     const saved = safeStorage.getItem('protyasha_audit');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        return pruneAuditLogsLast30Days(JSON.parse(saved));
       } catch {
         return [];
       }
@@ -1936,6 +1972,7 @@ export default function App() {
         auditSnap,
         heroCoverSnap,
         loginThemeSnap,
+        uiDesignSnap,
         ticketsSnap,
         attendanceSnap,
         binSnap
@@ -1952,6 +1989,7 @@ export default function App() {
         getDoc(doc(db, 'settings', 'audit_logs')),
         getDoc(doc(db, 'settings', 'hero_cover')),
         getDoc(doc(db, 'settings', 'login_theme_config')),
+        getDoc(doc(db, 'settings', 'ui_design_config')),
         getDocs(collection(db, 'support_tickets')),
         getDocs(collection(db, 'staff_attendance')),
         getDocs(collection(db, 'recycle_bin')).catch(() => null)
@@ -2025,8 +2063,15 @@ export default function App() {
       } catch {}
 
       if (notifSnap.exists() && Array.isArray(notifSnap.data()?.list)) {
-        const cleanedCloud = cleanDemoNotifications(notifSnap.data().list);
+        const rawCloud = notifSnap.data().list as NotificationItem[];
+        const cleanedCloud = pruneNotificationsLast30Days(cleanDemoNotifications(rawCloud), MAX_CLOUD_NOTIFICATIONS);
         setNotifications(prev => mergeCloudAndLocalNotifications(cleanedCloud, prev));
+        if (cleanedCloud.length < rawCloud.length && user?.role === 'admin') {
+          cloudSet(['settings', 'broadcast_notifications'], {
+            list: cleanedCloud,
+            updatedAt: new Date().toISOString()
+          }).catch(() => {});
+        }
       }
       if (serviceSnap.exists() && serviceSnap.data()?.statuses) {
         setServiceStatuses(prev => ({ ...prev, ...serviceSnap.data().statuses }));
@@ -2056,7 +2101,15 @@ export default function App() {
         }
       }
       if (auditSnap.exists() && Array.isArray(auditSnap.data()?.logs)) {
-        setAuditLogs(auditSnap.data().logs);
+        const rawLogs = auditSnap.data().logs as AuditLog[];
+        const pruned = pruneAuditLogsLast30Days(rawLogs);
+        setAuditLogs(pruned);
+        if (pruned.length < rawLogs.length && user?.role === 'admin') {
+          cloudSet(['settings', 'audit_logs'], {
+            logs: pruned,
+            updatedAt: new Date().toISOString()
+          }).catch(() => {});
+        }
       }
       if (heroCoverSnap?.exists()) {
         const hc = heroCoverSnap.data();
@@ -2089,6 +2142,10 @@ export default function App() {
             : mergedTheme;
           safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(themeForLocal));
         } catch {}
+      }
+      if (uiDesignSnap?.exists()) {
+        const mergedUi = saveAndApplyUiDesign(mergeUiDesignConfig(uiDesignSnap.data()));
+        setUiDesignConfig(mergedUi);
       }
       if (binSnap) {
         const binRows: RecycleBinItem[] = [];
@@ -2354,6 +2411,12 @@ export default function App() {
   const [isAppReportOpen, setIsAppReportOpen] = useState(false);
   const [isFooterSettingsOpen, setIsFooterSettingsOpen] = useState(false);
   const [isLoginThemeManagerOpen, setIsLoginThemeManagerOpen] = useState(false);
+  const [isUiDesignManagerOpen, setIsUiDesignManagerOpen] = useState(false);
+  const [uiDesignConfig, setUiDesignConfig] = useState<UiDesignConfig>(() => {
+    const initial = loadUiDesignConfig();
+    applyUiDesignToDom(initial);
+    return initial;
+  });
   const [loginThemeConfig, setLoginThemeConfig] = useState<LoginThemeConfig>(() => {
     try {
       const saved = safeStorage.getItem(LOGIN_THEME_STORAGE_KEY);
@@ -2519,10 +2582,13 @@ export default function App() {
     const ticker = window.setInterval(() => setPresenceNowMs(Date.now()), 10_000);
 
     import('./utils/presenceAndIpLog')
-      .then(({ subscribeAppPresence, subscribeIpAccessLogs }) => {
+      .then(({ subscribeAppPresence, subscribeIpAccessLogs, pruneExpiredIpAccessLogs }) => {
         if (cancelled) return;
         unsubPresence = subscribeAppPresence(setPresenceRecords);
         unsubIpLogs = subscribeIpAccessLogs(setIpLogs, 600);
+        if (isAdminUser) {
+          void pruneExpiredIpAccessLogs();
+        }
       })
       .catch(() => {});
 
@@ -2535,9 +2601,10 @@ export default function App() {
 
     if (isAdminUser) {
       import('./utils/securityShield')
-        .then(({ subscribeSecurityThreats }) => {
+        .then(({ subscribeSecurityThreats, pruneExpiredSecurityThreats }) => {
           if (cancelled) return;
-          unsubThreats = subscribeSecurityThreats(setSecurityThreats, 200);
+          unsubThreats = subscribeSecurityThreats(setSecurityThreats, 250);
+          void pruneExpiredSecurityThreats();
         })
         .catch(() => {});
 
@@ -2696,9 +2763,13 @@ export default function App() {
 
   // Push a device-local notification (e.g., Sehri & Iftar timetable for user's own district) without polluting global cloud broadcasts
   const handlePushLocalNotification = useCallback((notif: NotificationItem) => {
+    const stamped: NotificationItem = {
+      ...notif,
+      timestamp: notif.timestamp || Date.now()
+    };
     setNotifications(prev => {
-      const filtered = prev.filter(n => n.id !== notif.id);
-      const next = [notif, ...filtered].slice(0, 80);
+      const filtered = prev.filter(n => n.id !== stamped.id);
+      const next = pruneNotificationsLast30Days([stamped, ...filtered], MAX_LOCAL_NOTIFICATIONS);
       try {
         safeStorage.setItem('protyasha_notifications', JSON.stringify(next));
       } catch {}
@@ -2795,7 +2866,7 @@ export default function App() {
           }
 
           if (newlyAdded) {
-            const trimmed = working.slice(0, 80);
+            const trimmed = pruneNotificationsLast30Days(working, MAX_LOCAL_NOTIFICATIONS);
             try {
               safeStorage.setItem('protyasha_notifications', JSON.stringify(trimmed));
             } catch (e) {
@@ -3034,7 +3105,7 @@ export default function App() {
         }
 
         if (newestItem) {
-          const trimmed = working.slice(0, 80);
+          const trimmed = pruneNotificationsLast30Days(working, MAX_LOCAL_NOTIFICATIONS);
           try {
             safeStorage.setItem('protyasha_notifications', JSON.stringify(trimmed));
           } catch {}
@@ -3091,7 +3162,7 @@ export default function App() {
           const updateNotif = buildUpdateNotificationItem(res);
           setNotifications(prev => {
             if (prev.some(n => n.id === updateNotif.id)) return prev;
-            const next = [updateNotif, ...prev];
+            const next = pruneNotificationsLast30Days([updateNotif, ...prev], MAX_LOCAL_NOTIFICATIONS);
             try {
               safeStorage.setItem('protyasha_notifications', JSON.stringify(next));
             } catch {}
@@ -3296,6 +3367,7 @@ export default function App() {
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
       if (isFooterSettingsOpen) setIsFooterSettingsOpen(false);
       if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
+      if (isUiDesignManagerOpen) setIsUiDesignManagerOpen(false);
       if (isServiceManagerOpen) setIsServiceManagerOpen(false);
       if (isPopupNoticeManagerOpen) setIsPopupNoticeManagerOpen(false);
       if (isDriveBackupOpen) setIsDriveBackupOpen(false);
@@ -3306,12 +3378,14 @@ export default function App() {
       if (isChannelManagerOpen) setIsChannelManagerOpen(false);
       if (isFooterSettingsOpen) setIsFooterSettingsOpen(false);
       if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
+      if (isUiDesignManagerOpen) setIsUiDesignManagerOpen(false);
       if (isServiceManagerOpen) setIsServiceManagerOpen(false);
       if (isPopupNoticeManagerOpen) setIsPopupNoticeManagerOpen(false);
       if (isDriveBackupOpen) setIsDriveBackupOpen(false);
     } else if (user.role !== 'admin') {
       if (isHeroCoverEditorOpen) setIsHeroCoverEditorOpen(false);
       if (isLoginThemeManagerOpen) setIsLoginThemeManagerOpen(false);
+      if (isUiDesignManagerOpen) setIsUiDesignManagerOpen(false);
     }
   }, [
     user,
@@ -3331,6 +3405,7 @@ export default function App() {
     isChannelManagerOpen,
     isFooterSettingsOpen,
     isLoginThemeManagerOpen,
+    isUiDesignManagerOpen,
     isDriveBackupOpen,
     isChangePinOpen
   ]);
@@ -3363,6 +3438,7 @@ export default function App() {
   const isPopupManagerSubViewActiveRef = useRef(false);
   const isServiceManagerSubViewActiveRef = useRef(false);
   const isLoginThemeSubViewActiveRef = useRef(false);
+  const isUiDesignSubViewActiveRef = useRef(false);
 
   const pushHistoryStep = useCallback(() => {
     if (!isNavigatingBackRef.current) {
@@ -3485,6 +3561,7 @@ export default function App() {
     isChangePinOpen,
     isFooterSettingsOpen,
     isLoginThemeManagerOpen,
+    isUiDesignManagerOpen,
     isWeatherOpen,
     isPrayerTimesOpen,
     isNotificationsOpen,
@@ -3526,6 +3603,7 @@ export default function App() {
     isChangePinOpen,
     isFooterSettingsOpen,
     isLoginThemeManagerOpen,
+    isUiDesignManagerOpen,
     isWeatherOpen,
     isPrayerTimesOpen,
     isNotificationsOpen,
@@ -3664,6 +3742,12 @@ export default function App() {
           return;
         }
         setIsLoginThemeManagerOpen(false);
+      } else if (s.isUiDesignManagerOpen) {
+        if (isUiDesignSubViewActiveRef.current) {
+          releaseBackLock();
+          return;
+        }
+        setIsUiDesignManagerOpen(false);
       } else if (s.isWeatherOpen) {
         if (isWeatherSubViewActiveRef.current) {
           releaseBackLock();
@@ -3835,6 +3919,7 @@ export default function App() {
     let unsubAdminProfile: (() => void) | null = null;
     let unsubHeroCover: (() => void) | null = null;
     let unsubLoginTheme: (() => void) | null = null;
+    let unsubUiDesign: (() => void) | null = null;
 
     // Hydrate cached IndexedDB hero cover if localStorage lacked space
     void getPersistentImage('hero_cover').then((cachedHero) => {
@@ -4022,6 +4107,23 @@ export default function App() {
               }
             );
           } catch {}
+          try {
+            unsubUiDesign = onSnapshot(
+              doc(db, 'settings', 'ui_design_config'),
+              (snapshot) => {
+                if (!snapshot.exists()) return;
+                try {
+                  const applied = saveAndApplyUiDesign(mergeUiDesignConfig(snapshot.data()));
+                  setUiDesignConfig(applied);
+                } catch (parseErr) {
+                  console.warn('[UiDesign] Snapshot merge skipped:', parseErr);
+                }
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.GET, 'settings/ui_design_config');
+              }
+            );
+          } catch {}
         })
         .catch(() => {});
     }, 180);
@@ -4035,6 +4137,7 @@ export default function App() {
       if (unsubAdminProfile) unsubAdminProfile();
       if (unsubHeroCover) unsubHeroCover();
       if (unsubLoginTheme) unsubLoginTheme();
+      if (unsubUiDesign) unsubUiDesign();
     };
   }, []);
 
@@ -4060,7 +4163,7 @@ export default function App() {
                     const timeB = typeof b.id === 'string' && b.id.includes('-') ? parseInt(b.id.split('-').pop() || '0', 10) : 0;
                     return timeB - timeA;
                   });
-                  const cleaned = cleanDemoNotifications(sorted);
+                  const cleaned = pruneNotificationsLast30Days(cleanDemoNotifications(sorted), MAX_CLOUD_NOTIFICATIONS);
                   if (seenBroadcastIdsRef.current === null) {
                     seenBroadcastIdsRef.current = new Set(cleaned.map((n) => n.id));
                   } else {
@@ -4096,9 +4199,10 @@ export default function App() {
                 if (!snapshot.exists()) return;
                 const data = snapshot.data();
                 if (data && Array.isArray(data.logs)) {
-                  setAuditLogs(data.logs);
+                  const pruned = pruneAuditLogsLast30Days(data.logs);
+                  setAuditLogs(pruned);
                   try {
-                    safeStorage.setItem('protyasha_audit', JSON.stringify(data.logs));
+                    safeStorage.setItem('protyasha_audit', JSON.stringify(pruned));
                   } catch {}
                 }
               },
@@ -4234,9 +4338,10 @@ export default function App() {
   const userDistrictSlug = (currentDistrict?.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '');
   const userDistrictUnderscoreSlug = (currentDistrict?.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
 
-  // Map notifications with active user's read status & strictly isolate automated Sehri/Iftar, prayer & weather alerts by user's real location
+  // Map notifications with active user's read status & strictly keep rolling 30-day messages + user's district alerts
   const userNotifications = notifications
     .filter(n => {
+      if (!isNotificationWithinRetention(n)) return false;
       // Isolate location-based Sehri/Iftar, prayer & weather alerts by user's real/selected district
       if (
         n.isFastingAlert ||
@@ -4279,7 +4384,7 @@ export default function App() {
     new Set(transactions.filter(t => !t.isDeleted).map(t => t.person).filter(Boolean))
   );
 
-  // Helper to add audit log and persist to dedicated Firestore doc
+  // Helper to add audit log (newest prepended, >30 days pruned from back) and persist to Firestore
   const logAction = (action: string, actionBn: string, details: string) => {
     const newLog: AuditLog = {
       id: `log-${Date.now()}`,
@@ -4289,7 +4394,7 @@ export default function App() {
       details,
       time: Date.now()
     };
-    const updatedLogs = [newLog, ...auditLogs].slice(0, 100);
+    const updatedLogs = pruneAuditLogsLast30Days([newLog, ...auditLogs]);
     setAuditLogs(updatedLogs);
     cloudSet(['settings', 'audit_logs'], {
       logs: updatedLogs,
@@ -4388,8 +4493,11 @@ export default function App() {
   };
 
   const saveNotificationsToCloud = (list: NotificationItem[]) => {
-    // Only persist global/admin broadcasts to Firestore; per-district auto notifications stay strictly on each user's device
-    let cloudBroadcasts = list.filter(n => n && !isLocalAutoNotification(n)).slice(0, 50);
+    // Only persist global/admin broadcasts (within last 30 days) to Firestore; per-district auto notifications stay strictly on each user's device
+    let cloudBroadcasts = pruneNotificationsLast30Days(
+      list.filter(n => n && !isLocalAutoNotification(n)),
+      MAX_CLOUD_NOTIFICATIONS
+    );
     // Keep total document size safely below Firestore's 1 MiB UTF-8 byte limit
     const getUtf8Bytes = (items: NotificationItem[]) => {
       const json = JSON.stringify({ list: items });
@@ -4421,14 +4529,16 @@ export default function App() {
   const handleSendNotification = (data: Omit<NotificationItem, 'id' | 'isRead'> & { id?: string }) => {
     if (user?.role !== 'admin') return;
     const isFasting = Boolean(data.sehriIftarData || data.isFastingAlert);
+    const nowMs = Date.now();
     const newNotif: NotificationItem = {
       ...data,
-      id: data.id || `notif-${Date.now()}`,
+      id: data.id || `notif-${nowMs}`,
+      timestamp: data.timestamp || nowMs,
       isRead: false,
       readBy: [],
       isGlobal: true
     };
-    const updatedNotifications = [newNotif, ...notifications];
+    const updatedNotifications = pruneNotificationsLast30Days([newNotif, ...notifications], MAX_LOCAL_NOTIFICATIONS);
     seenBroadcastIdsRef.current?.add(newNotif.id);
     setNotifications(updatedNotifications);
     logAction('Sent Notification', 'নোটিফিকেশন পাঠানো হয়েছে', `${newNotif.titleBn}`);
@@ -4936,7 +5046,11 @@ export default function App() {
           });
         },
         onNotificationRestored: (notif) => {
-          setNotifications(prev => (prev.some(n => n.id === notif.id) ? prev : [notif, ...prev]));
+          setNotifications(prev =>
+            prev.some(n => n.id === notif.id)
+              ? prev
+              : pruneNotificationsLast30Days([notif, ...prev], MAX_LOCAL_NOTIFICATIONS)
+          );
         }
       });
       setRecycleBinItems(prev => prev.filter(i => i.id !== item.id));
@@ -6293,7 +6407,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-white dark:bg-slate-900 app-theme-shell flex flex-col w-full selection:bg-rose-500 selection:text-white">
       {/* Admin Floating Indicator when Global App Lock is Active */}
-      {!isAiAssistantOpen && systemLock.isLocked && user?.role === 'admin' && !isLoginOpen && (
+      {systemLock.isLocked && user?.role === 'admin' && !isLoginOpen && (
         <div className="sticky top-0 z-[85] w-full bg-gradient-to-r from-rose-700 via-red-600 to-rose-700 text-white px-3 py-1.5 shadow-md flex items-center justify-between gap-2 text-[11px] font-bold">
           <div className="flex items-center gap-1.5 truncate">
             <Lock className="w-3.5 h-3.5 shrink-0 animate-pulse" />
@@ -6317,7 +6431,7 @@ export default function App() {
       )}
 
       {/* Full Screen Responsive App Container for Mobile Native App & Desktop PC Full-Screen */}
-      <div className={`${isAiAssistantOpen ? 'hidden' : 'relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all'} ${activePortal ? 'has-active-portal' : ''}`}>
+      <div className={`relative w-full bg-white dark:bg-slate-900 app-theme-shell min-h-screen flex flex-col transition-all ${activePortal ? 'has-active-portal' : ''}`}>
         
         {/* PIN Reset Dedicated Full Page (NOT POPUP) */}
         {isPinResetOpen ? (
@@ -6844,6 +6958,14 @@ export default function App() {
                       openLoginView();
                     }
                   }}
+                  onOpenUiDesignManager={() => {
+                    if (user?.role === 'admin') {
+                      setIsUiDesignManagerOpen(true);
+                      pushHistoryStep();
+                    } else {
+                      openLoginView();
+                    }
+                  }}
                   onOpenAppReport={() => {
                     setIsAppReportOpen(true);
                     pushHistoryStep();
@@ -7070,7 +7192,25 @@ export default function App() {
           />
         )}
 
-        {/* AI Accounting Assistant Modal rendered outside hidden dashboard shell below */}
+        {/* AI Accounting Assistant Modal ("হিসাব সহায়ক") */}
+        {isAiAssistantOpen && (
+          <React.Suspense fallback={null}>
+            <AiAssistantModal
+              isOpen={isAiAssistantOpen}
+              lang={lang}
+              user={user}
+              transactions={transactions}
+              staffAccounts={staffAccounts}
+              quickHisabOwners={quickHisabOwners}
+              onClose={() => closeOverlayViaBack(() => setIsAiAssistantOpen(false))}
+              onCreateTransactionFromAi={handleAiCreateTransaction}
+              onUndoTransactionFromAi={handleAiUndoTransaction}
+              onSubViewChange={(isSubView) => {
+                isAiAssistantSubViewActiveRef.current = isSubView;
+              }}
+            />
+          </React.Suspense>
+        )}
 
         {/* Comprehensive App Guide Modal ("অ্যাপ গাইড") */}
         {isAppGuideOpen && (
@@ -7536,6 +7676,14 @@ export default function App() {
                 openLoginView();
               }
             }}
+            onOpenUiDesignManager={() => {
+              if (user?.role === 'admin') {
+                setIsUiDesignManagerOpen(true);
+                pushHistoryStep();
+              } else {
+                openLoginView();
+              }
+            }}
             onOpenAppReport={() => {
               setIsAppReportOpen(true);
               pushHistoryStep();
@@ -7774,6 +7922,48 @@ export default function App() {
                   safeStorage.setItem(LOGIN_THEME_STORAGE_KEY, JSON.stringify(prevForLocal));
                 } catch {}
                 void reportCloudError(err, CloudOperationType.WRITE, 'settings/login_theme_config');
+                throw err;
+              }
+            }}
+          />
+        )}
+
+        {/* Admin Full-App UI Design & Card Studio */}
+        {user?.role === 'admin' && isUiDesignManagerOpen && (
+          <UiDesignManagerModal
+            isOpen={isUiDesignManagerOpen}
+            lang={lang}
+            currentConfig={uiDesignConfig}
+            onClose={() => closeOverlayViaBack(() => setIsUiDesignManagerOpen(false))}
+            onSubViewChange={(isSubView) => {
+              isUiDesignSubViewActiveRef.current = isSubView;
+            }}
+            onSave={async (nextCfg) => {
+              const prevCfg = uiDesignConfig;
+              const payload: UiDesignConfig = mergeUiDesignConfig({
+                ...nextCfg,
+                updatedAt: new Date().toISOString(),
+                updatedBy: user?.name || 'Admin'
+              });
+              const applied = saveAndApplyUiDesign(payload);
+              setUiDesignConfig(applied);
+              try {
+                await cloudSet(
+                  ['settings', 'ui_design_config'],
+                  payload as unknown as Record<string, any>,
+                  undefined,
+                  false,
+                  true
+                );
+                logAction(
+                  'Updated App UI Design',
+                  'অ্যাপের UI ডিজাইন পরিবর্তন',
+                  `Preset: ${payload.designId} (${payload.cardCornerStyle})`
+                );
+              } catch (err) {
+                saveAndApplyUiDesign(prevCfg);
+                setUiDesignConfig(prevCfg);
+                void reportCloudError(err, CloudOperationType.WRITE, 'settings/ui_design_config');
                 throw err;
               }
             }}
@@ -8135,26 +8325,6 @@ export default function App() {
         )}
 
       </div>
-
-      {/* AI Accounting Assistant ("হিসাব সহায়ক") rendered in normal document flow so Android keyboard adjustPan & adjustResize work natively */}
-      {isAiAssistantOpen && (
-        <React.Suspense fallback={null}>
-          <AiAssistantModal
-            isOpen={isAiAssistantOpen}
-            lang={lang}
-            user={user}
-            transactions={transactions}
-            staffAccounts={staffAccounts}
-            quickHisabOwners={quickHisabOwners}
-            onClose={() => closeOverlayViaBack(() => setIsAiAssistantOpen(false))}
-            onCreateTransactionFromAi={handleAiCreateTransaction}
-            onUndoTransactionFromAi={handleAiUndoTransaction}
-            onSubViewChange={(isSubView) => {
-              isAiAssistantSubViewActiveRef.current = isSubView;
-            }}
-          />
-        </React.Suspense>
-      )}
     </div>
   );
 }

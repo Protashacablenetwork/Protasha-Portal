@@ -26,6 +26,7 @@ import {
   unmarkDeletedStaffId
 } from './staffSync';
 import { saveStoredUser } from './userStorage';
+import { MAX_CLOUD_NOTIFICATIONS, pruneNotificationsLast30Days } from './notificationRetention';
 
 export const RECYCLE_BIN_STORAGE_KEY = 'protyasha_recycle_bin';
 export const RECYCLE_BIN_TX_DELETED_AT_KEY = 'protyasha_deleted_tx_timestamps';
@@ -687,7 +688,10 @@ export async function restoreRecycleBinItem(
         } catch {}
       }
       const exists = existingList.some((n) => n.id === notif.id);
-      const next = exists ? existingList : [notif, ...existingList].slice(0, 50);
+      const next = pruneNotificationsLast30Days(
+        exists ? existingList : [notif, ...existingList],
+        MAX_CLOUD_NOTIFICATIONS
+      );
       await safeSetDoc(notifRef, { list: next, updatedAt: nowIso });
       try {
         safeStorage.setItem('protyasha_notifications', JSON.stringify(next));

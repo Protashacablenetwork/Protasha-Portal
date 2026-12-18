@@ -21,6 +21,7 @@ import {
 } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { canModifyTransaction, isSubAdmin as checkIsSubAdmin } from '../utils/permissions';
+import { useUiDesign } from '../utils/uiDesignPresets';
 
 interface TransactionListProps {
   transactions: Transaction[];
@@ -51,6 +52,18 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   onPrevMonth,
   onNextMonth
 }) => {
+  const { designId, meta } = useUiDesign();
+  const isCardFeed =
+    designId === 'pastel_bento' ||
+    designId === 'indigo_cloud' ||
+    designId === 'sky_glass' ||
+    designId === 'widget_orange' ||
+    designId === 'violet_storage' ||
+    designId === 'obsidian_luxe';
+  const isGlass = designId === 'sky_glass';
+  const isObsidian = designId === 'obsidian_luxe';
+  const isNordic = designId === 'minimal_nordic';
+
   const t = translations[lang];
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -176,16 +189,25 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         </button>
       </div>
 
-      {/* Filter Tabs matching Capture.JPG (All, In, Out) */}
-      <div className="grid grid-cols-3 gap-2 p-1 bg-slate-100/80 dark:bg-slate-800/80 rounded-2xl mb-3">
+      {/* Filter Tabs */}
+      <div
+        className={`grid grid-cols-3 gap-2 p-1 rounded-2xl mb-3 ${
+          isGlass
+            ? 'bg-white/60 dark:bg-slate-900/50 backdrop-blur-md border border-white/75 dark:border-sky-400/20'
+            : isNordic
+              ? 'bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-700 rounded-xl'
+              : 'bg-slate-100/80 dark:bg-slate-800/80'
+        }`}
+      >
         <button
           onClick={() => {
             sounds.playTap();
             setFilterType('all');
           }}
-          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+          style={filterType === 'all' ? { backgroundColor: meta.primaryHex } : undefined}
+          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer ${
             filterType === 'all'
-              ? 'bg-[#E52E2E] text-white shadow-sm'
+              ? 'text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
           }`}
         >
@@ -197,9 +219,10 @@ export const TransactionList: React.FC<TransactionListProps> = ({
             sounds.playTap();
             setFilterType('income');
           }}
-          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+          style={filterType === 'income' ? { backgroundColor: meta.primaryHex } : undefined}
+          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer ${
             filterType === 'income'
-              ? 'bg-[#E52E2E] text-white shadow-sm'
+              ? 'text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
           }`}
         >
@@ -211,9 +234,10 @@ export const TransactionList: React.FC<TransactionListProps> = ({
             sounds.playTap();
             setFilterType('expense');
           }}
-          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 ${
+          style={filterType === 'expense' ? { backgroundColor: meta.primaryHex } : undefined}
+          className={`py-2 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer ${
             filterType === 'expense'
-              ? 'bg-[#E52E2E] text-white shadow-sm'
+              ? 'text-white shadow-sm'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
           }`}
         >
@@ -241,9 +265,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         </div>
       )}
 
-
-
-      {/* Search Input Bar matching Capture.JPG */}
+      {/* Search Input Bar */}
       <div className="relative mb-3.5">
         <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
           <Search className="w-4 h-4" />
@@ -253,7 +275,13 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={lang === 'bn' ? 'নাম, মোবাইল বা ট্রানজেকশন আইডি খুঁজুন...' : 'Search name, mobile or Trx ID...'}
-          className="w-full h-11 pl-10 pr-4 text-xs sm:text-sm bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 rounded-2xl border border-slate-200/90 dark:border-slate-700 shadow-2xs focus:outline-none focus:border-[#E52E2E] transition-all"
+          className={`w-full h-11 pl-10 pr-4 text-xs sm:text-sm text-slate-800 dark:text-slate-100 border shadow-2xs focus:outline-none transition-all ${
+            isNordic ? 'rounded-xl border-zinc-300 dark:border-zinc-700' : 'rounded-2xl border-slate-200/90 dark:border-slate-700'
+          } ${
+            isGlass
+              ? 'bg-white/70 dark:bg-slate-900/60 backdrop-blur-md border-white/80 dark:border-sky-400/25'
+              : 'bg-white dark:bg-slate-800'
+          }`}
         />
         {searchQuery && (
           <button
@@ -266,12 +294,12 @@ export const TransactionList: React.FC<TransactionListProps> = ({
       </div>
 
       {/* Transactions Feed */}
-      <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+      <div className={isCardFeed ? 'space-y-2' : 'divide-y divide-slate-100 dark:divide-slate-800/80'}>
         {displayList.length === 0 ? (
           <div className="py-16 text-center text-slate-400 dark:text-slate-500">
             <p className="text-sm font-medium">{t.no_data}</p>
             <p className="text-xs mt-1">
-              {lang === 'bn' 
+              {lang === 'bn'
                 ? 'অন্য কোনো মাস নির্বাচন করুন অথবা ফিল্টার রিসেট করুন'
                 : 'Select another month or reset filters'}
             </p>
@@ -292,7 +320,17 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                   sounds.playTap();
                   onSelectTransaction(trx);
                 }}
-                className="py-3.5 px-2 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-2xl transition-all active:scale-[0.99] group"
+                className={`flex items-center justify-between gap-3 cursor-pointer transition-all active:scale-[0.99] group ${
+                  isCardFeed
+                    ? `app-theme-card p-3 rounded-2xl border shadow-2xs ${
+                        isObsidian
+                          ? 'bg-[#18181B] border-amber-500/25 text-white hover:border-amber-400/50'
+                          : isGlass
+                            ? 'bg-white/65 dark:bg-slate-900/55 backdrop-blur-lg border-white/80 dark:border-sky-400/25'
+                            : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 hover:shadow-sm'
+                      }`
+                    : `py-3.5 px-2 rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800/60`
+                }`}
               >
                 {/* Left Side: Direction Arrow + Details */}
                 <div className="flex items-center gap-3 min-w-0">

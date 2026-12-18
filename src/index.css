@@ -2381,3 +2381,387 @@ html.theme-wallpaper-tint.theme-oled-black body {
     animation: none !important;
   }
 }
+
+/* ============================================================
+   10 FULL-APP UI DESIGN PRESETS (ADMIN STUDIO SYSTEM)
+   ============================================================ */
+:root {
+  --ui-page-bg: var(--brand-page-bg, #ffffff);
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #f8fafc;
+  --ui-card-border: rgba(226, 232, 240, 0.9);
+  --ui-card-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.06);
+  --ui-radius-card: 24px;
+  --ui-radius-tile: 16px;
+  --ui-hero-grad: linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to));
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: linear-gradient(135deg, var(--brand-grad-from), var(--brand-grad-to));
+  --ui-nav-active-fg: #ffffff;
+}
+
+html.dark {
+  --ui-page-bg: #0f172a;
+  --ui-card-bg: #0f172a;
+  --ui-card-muted: #1e293b;
+  --ui-card-border: rgba(30, 41, 59, 0.95);
+  --ui-card-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.45);
+  --ui-nav-pill-bg: #1e293b;
+}
+
+/* 2. Pastel Bento Business */
+html[data-ui-design="pastel_bento"] {
+  --ui-page-bg: #f4f3fb;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #ede9fe;
+  --ui-card-border: rgba(167, 139, 250, 0.25);
+  --ui-card-shadow: 0 8px 24px -10px rgba(109, 40, 217, 0.14);
+  --ui-hero-grad: linear-gradient(135deg, #7c3aed 0%, #9333ea 55%, #a855f7 100%);
+  --ui-nav-pill-bg: rgba(255, 255, 255, 0.94);
+  --ui-nav-active-bg: linear-gradient(135deg, #6d28d9, #7c3aed);
+}
+html.dark[data-ui-design="pastel_bento"] {
+  --ui-page-bg: #0d0b1a;
+  --ui-card-bg: #161329;
+  --ui-card-muted: #1f1b38;
+  --ui-card-border: rgba(139, 92, 246, 0.26);
+  --ui-nav-pill-bg: rgba(22, 19, 41, 0.94);
+}
+
+/* 3. Sky Glassmorphism */
+html[data-ui-design="sky_glass"] {
+  --ui-page-bg: linear-gradient(180deg, #dff1ff 0%, #eef7ff 45%, #e3f1ff 100%);
+  --ui-card-bg: rgba(255, 255, 255, 0.72);
+  --ui-card-muted: rgba(224, 242, 254, 0.75);
+  --ui-card-border: rgba(255, 255, 255, 0.85);
+  --ui-card-shadow: 0 10px 28px -10px rgba(14, 165, 233, 0.22);
+  --ui-hero-grad: linear-gradient(160deg, #38bdf8 0%, #0ea5e9 55%, #0284c7 100%);
+  --ui-nav-pill-bg: rgba(56, 189, 248, 0.88);
+  --ui-nav-active-bg: #ffffff;
+  --ui-nav-active-fg: #0369a1;
+}
+html.dark[data-ui-design="sky_glass"] {
+  --ui-page-bg: linear-gradient(180deg, #06182c 0%, #091d36 50%, #071324 100%);
+  --ui-card-bg: rgba(15, 35, 62, 0.74);
+  --ui-card-muted: rgba(14, 116, 144, 0.22);
+  --ui-card-border: rgba(56, 189, 248, 0.24);
+  --ui-nav-pill-bg: rgba(12, 34, 62, 0.9);
+  --ui-nav-active-bg: #38bdf8;
+  --ui-nav-active-fg: #041527;
+}
+
+/* 4. Indigo Cloud Studio */
+html[data-ui-design="indigo_cloud"] {
+  --ui-page-bg: #f8fafc;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #eef2ff;
+  --ui-card-border: rgba(226, 232, 240, 0.9);
+  --ui-card-shadow: 0 6px 20px -8px rgba(79, 70, 229, 0.14);
+  --ui-hero-grad: linear-gradient(135deg, #4338ca 0%, #4f46e5 55%, #6366f1 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: linear-gradient(135deg, #4f46e5, #6366f1);
+}
+html.dark[data-ui-design="indigo_cloud"] {
+  --ui-page-bg: #0a0f1e;
+  --ui-card-bg: #11182c;
+  --ui-card-muted: #1b2440;
+  --ui-card-border: rgba(99, 102, 241, 0.24);
+  --ui-nav-pill-bg: #11182c;
+}
+
+/* 5. Orange Widget Board */
+html[data-ui-design="widget_orange"] {
+  --ui-page-bg: #eff3f8;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #fff7ed;
+  --ui-card-border: rgba(226, 232, 240, 0.95);
+  --ui-card-shadow: 0 8px 22px -10px rgba(15, 23, 42, 0.12);
+  --ui-hero-grad: linear-gradient(145deg, #0ea5e9 0%, #2563eb 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: linear-gradient(135deg, #f97316, #ea580c);
+}
+html.dark[data-ui-design="widget_orange"] {
+  --ui-page-bg: #0c1017;
+  --ui-card-bg: #151b26;
+  --ui-card-muted: #211912;
+  --ui-card-border: rgba(51, 65, 85, 0.7);
+  --ui-nav-pill-bg: #151b26;
+}
+
+/* 6. Violet Smart Panel */
+html[data-ui-design="violet_storage"] {
+  --ui-page-bg: #f3effe;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #f5f3ff;
+  --ui-card-border: rgba(196, 181, 253, 0.45);
+  --ui-card-shadow: 0 10px 24px -10px rgba(124, 58, 237, 0.18);
+  --ui-hero-grad: linear-gradient(135deg, #6d28d9 0%, #8b5cf6 60%, #a855f7 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: linear-gradient(135deg, #7c3aed, #ec4899);
+}
+html.dark[data-ui-design="violet_storage"] {
+  --ui-page-bg: #100921;
+  --ui-card-bg: #1a1133;
+  --ui-card-muted: #251945;
+  --ui-card-border: rgba(167, 139, 250, 0.25);
+  --ui-nav-pill-bg: #1a1133;
+}
+
+/* 7. Azure System Telemetry */
+html[data-ui-design="azure_telemetry"] {
+  --ui-page-bg: #f2f6fb;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #eff6ff;
+  --ui-card-border: rgba(203, 213, 225, 0.85);
+  --ui-card-shadow: 0 4px 16px -4px rgba(2, 132, 199, 0.12);
+  --ui-hero-grad: linear-gradient(180deg, #0077ff 0%, #0ea5e9 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: #0284c7;
+}
+html.dark[data-ui-design="azure_telemetry"] {
+  --ui-page-bg: #07101c;
+  --ui-card-bg: #0f1b2e;
+  --ui-card-muted: #152540;
+  --ui-card-border: rgba(56, 189, 248, 0.22);
+  --ui-nav-pill-bg: #0f1b2e;
+}
+
+/* 8. Emerald Banking Suite */
+html[data-ui-design="emerald_islamic"] {
+  --ui-page-bg: #f2fbf7;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #ecfdf5;
+  --ui-card-border: rgba(167, 243, 208, 0.75);
+  --ui-card-shadow: 0 6px 20px -6px rgba(5, 150, 105, 0.14);
+  --ui-hero-grad: linear-gradient(135deg, #064e3b 0%, #047857 55%, #0d9488 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: linear-gradient(135deg, #059669, #065f46);
+}
+html.dark[data-ui-design="emerald_islamic"] {
+  --ui-page-bg: #041510;
+  --ui-card-bg: #09221a;
+  --ui-card-muted: #0e3126;
+  --ui-card-border: rgba(52, 211, 153, 0.24);
+  --ui-nav-pill-bg: #09221a;
+}
+
+/* 9. Obsidian Executive Luxe */
+html[data-ui-design="obsidian_luxe"] {
+  --ui-page-bg: #f4f2ec;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #faf5eb;
+  --ui-card-border: rgba(217, 119, 6, 0.28);
+  --ui-card-shadow: 0 10px 26px -10px rgba(17, 24, 39, 0.16);
+  --ui-hero-grad: linear-gradient(135deg, #09090b 0%, #1e293b 65%, #334155 100%);
+  --ui-nav-pill-bg: #111827;
+  --ui-nav-active-bg: linear-gradient(135deg, #f59e0b, #d97706);
+  --ui-nav-active-fg: #111827;
+}
+html.dark[data-ui-design="obsidian_luxe"] {
+  --ui-page-bg: #070709;
+  --ui-card-bg: #111116;
+  --ui-card-muted: #1b1915;
+  --ui-card-border: rgba(245, 158, 11, 0.28);
+  --ui-nav-pill-bg: #111116;
+}
+
+/* 10. Nordic Minimal Swiss */
+html[data-ui-design="minimal_nordic"] {
+  --ui-page-bg: #fafafa;
+  --ui-card-bg: #ffffff;
+  --ui-card-muted: #f4f4f5;
+  --ui-card-border: #e4e4e7;
+  --ui-card-shadow: none;
+  --ui-radius-card: 14px;
+  --ui-radius-tile: 10px;
+  --ui-hero-grad: linear-gradient(135deg, #18181b 0%, #27272a 100%);
+  --ui-nav-pill-bg: #ffffff;
+  --ui-nav-active-bg: #18181b;
+}
+html.dark[data-ui-design="minimal_nordic"] {
+  --ui-page-bg: #09090b;
+  --ui-card-bg: #121215;
+  --ui-card-muted: #1c1c21;
+  --ui-card-border: #27272a;
+  --ui-nav-pill-bg: #121215;
+  --ui-nav-active-bg: #f4f4f5;
+  --ui-nav-active-fg: #09090b;
+}
+
+/* Apply shell backdrop for non-classic designs (preserving OLED Pure Black when active) */
+html[data-ui-design]:not([data-ui-design="classic_protyasha"]):not(.theme-oled-black) .app-theme-shell {
+  background: var(--ui-page-bg) !important;
+}
+
+html[data-ui-design="sky_glass"]:not(.theme-oled-black) :where(.app-theme-card) {
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  box-shadow: var(--ui-card-shadow);
+}
+
+html[data-ui-design]:not([data-ui-design="classic_protyasha"]):not(.theme-oled-black) :where(.app-theme-card) {
+  box-shadow: var(--ui-card-shadow);
+}
+
+/* Corner Style Overrides from Admin UI Studio */
+html[data-ui-corner="sharp"] .app-theme-card,
+html[data-ui-corner="sharp"] .ui-dynamic-card {
+  border-radius: 12px !important;
+}
+html[data-ui-corner="rounded"] .app-theme-card,
+html[data-ui-corner="rounded"] .ui-dynamic-card {
+  border-radius: 24px !important;
+}
+html[data-ui-corner="pill"] .app-theme-card,
+html[data-ui-corner="pill"] .ui-dynamic-card {
+  border-radius: 30px !important;
+}
+
+/* ============================================================
+   ALTERNATIVE BOTTOM NAVIGATION GEOMETRIES PER UI DESIGN
+   ============================================================ */
+.pcn-bottom-nav.ui-nav-floating {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 12px;
+  width: calc(100% - 24px);
+  max-width: 560px;
+  height: 62px;
+  padding: 6px 8px;
+  border-radius: 9999px;
+  background: var(--ui-nav-pill-bg, #ffffff);
+  border: 1px solid var(--ui-card-border, rgba(226, 232, 240, 0.9));
+  box-shadow: 0 14px 34px -10px rgba(15, 23, 42, 0.24);
+  gap: 4px;
+  align-items: center;
+}
+.pcn-bottom-nav.ui-nav-floating.ui-nav-glass {
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+.pcn-bottom-nav.ui-nav-floating.hide-nav {
+  transform: translate(-50%, 145%);
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-shape {
+  display: none;
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item-wrap {
+  flex: 1;
+  width: auto;
+  height: 48px;
+  align-items: center;
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item {
+  position: static;
+  flex: 1;
+  width: 100%;
+  height: 48px;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  transition: all 0.25s cubic-bezier(0.25, 1, 0.5, 1);
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item svg {
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  transform: none !important;
+  width: 20px !important;
+  height: 20px !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  animation: none !important;
+  color: currentColor !important;
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item .pcn-nav-text {
+  opacity: 0;
+  width: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-size: 12px;
+  font-weight: 800;
+  color: currentColor !important;
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item.active {
+  flex: 1.55;
+  background: var(--ui-nav-active-bg) !important;
+  color: var(--ui-nav-active-fg, #ffffff) !important;
+  box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.35);
+}
+.pcn-bottom-nav.ui-nav-floating .pcn-nav-item.active .pcn-nav-text {
+  opacity: 1;
+  width: auto;
+  visibility: visible;
+  color: currentColor !important;
+}
+html[data-ui-design="obsidian_luxe"] .pcn-bottom-nav.ui-nav-floating .pcn-nav-item:not(.active) {
+  color: #cbd5e1;
+}
+html[data-ui-design="sky_glass"]:not(.dark) .pcn-bottom-nav.ui-nav-floating .pcn-nav-item:not(.active) {
+  color: #ffffff;
+}
+
+/* Docked Clean & Minimal Hairline Bar */
+.pcn-bottom-nav.ui-nav-docked,
+.pcn-bottom-nav.ui-nav-minimal {
+  height: 64px;
+  background: var(--ui-nav-pill-bg, #ffffff);
+  border-top: 1px solid var(--ui-card-border, #e2e8f0);
+  box-shadow: 0 -4px 20px -6px rgba(15, 23, 42, 0.08);
+  padding: 4px 12px;
+}
+.pcn-bottom-nav.ui-nav-docked .pcn-nav-shape,
+.pcn-bottom-nav.ui-nav-minimal .pcn-nav-shape {
+  display: none;
+}
+.pcn-bottom-nav.ui-nav-docked .pcn-nav-item,
+.pcn-bottom-nav.ui-nav-minimal .pcn-nav-item {
+  justify-content: center;
+  gap: 3px;
+  padding-bottom: 0;
+  border-radius: 14px;
+}
+.pcn-bottom-nav.ui-nav-docked .pcn-nav-item svg,
+.pcn-bottom-nav.ui-nav-minimal .pcn-nav-item svg {
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  transform: none !important;
+  width: 21px !important;
+  height: 21px !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  animation: none !important;
+}
+.pcn-bottom-nav.ui-nav-docked .pcn-nav-item .pcn-nav-text,
+.pcn-bottom-nav.ui-nav-minimal .pcn-nav-item .pcn-nav-text {
+  opacity: 1 !important;
+  visibility: visible !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: currentColor !important;
+}
+.pcn-bottom-nav.ui-nav-docked .pcn-nav-item.active {
+  color: #0284c7 !important;
+  background: rgba(2, 132, 199, 0.09);
+}
+html[data-ui-design="emerald_islamic"] .pcn-bottom-nav.ui-nav-docked .pcn-nav-item.active {
+  color: #059669 !important;
+  background: rgba(5, 150, 105, 0.1);
+}
+.pcn-bottom-nav.ui-nav-minimal .pcn-nav-item.active {
+  color: var(--ui-nav-active-bg, #18181b) !important;
+  border-top: 2.5px solid currentColor;
+  border-radius: 0;
+}
+html.dark .pcn-bottom-nav.ui-nav-minimal .pcn-nav-item.active {
+  color: #ffffff !important;
+}
+

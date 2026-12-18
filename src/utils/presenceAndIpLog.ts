@@ -1,10 +1,12 @@
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  where,
   writeBatch
 } from 'firebase/firestore';
 import {
@@ -29,9 +31,12 @@ import { toBengaliNumber } from './formatters';
 const CLIENT_IP_CACHE_KEY = 'protyasha_client_ip_info_v1';
 const LAUNCH_LOG_ID_KEY = 'protyasha_launch_ip_log_id_v1';
 const LOCAL_IP_LOGS_KEY = 'protyasha_local_ip_logs_v1';
+const LAST_IP_LOG_PRUNE_KEY = 'protyasha_last_iplog_prune_at_v1';
 const IP_CACHE_TTL_MS = 20 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 export const PRESENCE_ACTIVE_WINDOW_MS = 300 * 1000;
+export const SESSION_LOG_RETENTION_DAYS = 30;
+export const SESSION_LOG_RETENTION_MS = SESSION_LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const LIVE_TABS_KEY = 'protyasha_live_presence_tabs_v1';
 
 export interface ResolvedNetworkInfo {
@@ -249,12 +254,32 @@ function getOrCreateLaunchLogId(): string {
   return created;
 }
 
+export function isIpLogWithinRetention(
+  entry: Partial<IpAccessLog> | null | undefined,
+  nowMs = Date.now(),
+  retentionDays = SESSION_LOG_RETENTION_DAYS
+): boolean {
+  if (!entry) return false;
+  const cutoff = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+  const updatedMs = Date.parse(entry.updatedAt || '');
+  const ts = Number(entry.timestamp || 0);
+  const createdMs = Date.parse(entry.createdAt || '');
+  const latestMs = Math.max(
+    Number.isFinite(updatedMs) ? updatedMs : 0,
+    ts,
+    Number.isFinite(createdMs) ? createdMs : 0
+  );
+  return latestMs >= cutoff;
+}
+
 export function readLocalIpLogs(): IpAccessLog[] {
   try {
     const raw = safeStorage.getItem(LOCAL_IP_LOGS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const nowMs = Date.now();
+    return parsed.filter((item) => isIpLogWithinRetention(item, nowMs));
   } catch {
     return [];
   }
@@ -262,10 +287,13 @@ export function readLocalIpLogs(): IpAccessLog[] {
 
 function writeLocalIpLog(entry: IpAccessLog): void {
   try {
-    const existing = readLocalIpLogs().filter((item) => item.id !== entry.id);
+    const nowMs = Date.now();
+    const existing = readLocalIpLogs().filter(
+      (item) => item.id !== entry.id && isIpLogWithinRetention(item, nowMs)
+    );
     const updated = [entry, ...existing]
       .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-      .slice(0, 300);
+      .slice(0, 600);
     safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(updated));
   } catch {}
 }
@@ -336,15 +364,18 @@ export async function recordAppLaunchIpLog(params: {
 
 export function subscribeIpAccessLogs(
   onUpdate: (logs: IpAccessLog[]) => void,
-  maxItems = 250
+  maxItems = 600,
+  retentionDays = SESSION_LOG_RETENTION_DAYS
 ): () => void {
   const cached = readLocalIpLogs();
   if (cached.length > 0) {
     onUpdate(cached);
   }
 
+  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const q = query(
     collection(db, 'ip_access_logs'),
+    where('timestamp', '>=', cutoffMs),
     orderBy('timestamp', 'desc'),
     limit(maxItems)
   );
@@ -352,16 +383,20 @@ export function subscribeIpAccessLogs(
   return onSnapshot(
     q,
     (snap) => {
+      const nowMs = Date.now();
       const items: IpAccessLog[] = [];
       snap.forEach((docSnap) => {
         const data = docSnap.data() as IpAccessLog;
         if (data && (data.id || docSnap.id)) {
-          items.push({ ...data, id: data.id || docSnap.id });
+          const item = { ...data, id: data.id || docSnap.id };
+          if (isIpLogWithinRetention(item, nowMs, retentionDays)) {
+            items.push(item);
+          }
         }
       });
       items.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
       try {
-        safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(items.slice(0, 300)));
+        safeStorage.setItem(LOCAL_IP_LOGS_KEY, JSON.stringify(items.slice(0, 600)));
       } catch {}
       onUpdate(items);
     },
@@ -369,6 +404,48 @@ export function subscribeIpAccessLogs(
       handleFirestoreError(err, OperationType.LIST, 'ip_access_logs');
     }
   );
+}
+
+/**
+ * Throttled background cleanup (max once per 12h) to prune server session logs older than 30 days
+ * so Firestore storage stays compact.
+ */
+export async function pruneExpiredIpAccessLogs(
+  retentionDays = SESSION_LOG_RETENTION_DAYS
+): Promise<number> {
+  if (isFirestoreQuotaExceeded()) return 0;
+  try {
+    const lastPrune = Number(safeStorage.getItem(LAST_IP_LOG_PRUNE_KEY) || 0);
+    if (lastPrune > 0 && Date.now() - lastPrune < 12 * 60 * 60 * 1000) {
+      return 0;
+    }
+    safeStorage.setItem(LAST_IP_LOG_PRUNE_KEY, String(Date.now()));
+  } catch {}
+
+  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+  try {
+    const q = query(
+      collection(db, 'ip_access_logs'),
+      where('timestamp', '<', cutoffMs),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return 0;
+
+    let deleted = 0;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 400).forEach((d) => {
+        batch.delete(d.ref);
+        deleted += 1;
+      });
+      await batch.commit();
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 export async function deleteIpAccessLog(logId: string): Promise<void> {
@@ -733,13 +810,15 @@ export function matchPresenceForUser(
  */
 export function matchIpLogsForUser(
   target: { id?: string; phone?: string; deviceId?: string; isRegistered?: boolean },
-  ipLogs: IpAccessLog[]
+  ipLogs: IpAccessLog[],
+  nowMs = Date.now()
 ): IpAccessLog[] {
   const uid = String(target.id || '').trim();
   const targetDigits = normalizePhoneDigits(target.phone);
   const devId = String(target.deviceId || '').trim();
 
   const matched = ipLogs.filter((entry) => {
+    if (!isIpLogWithinRetention(entry, nowMs)) return false;
     if (target.isRegistered === false) {
       if (devId && entry.deviceId === devId && entry.userType !== 'registered') return true;
       return false;
@@ -774,13 +853,22 @@ export function getIpLogLastUsedMs(entry: Partial<IpAccessLog> | null | undefine
 export interface UserUsageMetrics {
   totalSessions: number;
   totalMinutes: number;
+  activeDaysCount: number;
+  avgMinutesPerDay: number;
   avgMinutesPerSession: number;
   monthlyMinutes: number;
   monthlySessionsCount: number;
+  monthlyActiveDaysCount: number;
+  monthlyAvgMinutesPerDay: number;
   monthlyAvgMinutes: number;
   latestSessionMinutes: number;
   latestSessionDurationMs: number;
   isLatestSessionLive: boolean;
+}
+
+function toLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export function getIpLogSessionDurationMs(
@@ -809,14 +897,18 @@ export function computeUserUsageMetrics(
   const monthStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
   const monthEndMs = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 1).getTime();
 
+  const recentLogs = logs.filter((entry) => isIpLogWithinRetention(entry, nowMs));
+
   let totalMs = 0;
   let monthlyMs = 0;
   let monthlySessionsCount = 0;
   let latestSessionDurationMs = 0;
   let isLatestSessionLive = false;
+  const activeDaysSet = new Set<string>();
+  const monthlyDaysSet = new Set<string>();
 
-  if (logs.length > 0) {
-    logs.forEach((entry, idx) => {
+  if (recentLogs.length > 0) {
+    recentLogs.forEach((entry, idx) => {
       const startMs = getIpLogLaunchMs(entry);
       const lastMs = getIpLogLastUsedMs(entry);
       const isLiveEntry =
@@ -827,9 +919,14 @@ export function computeUserUsageMetrics(
       const durMs = getIpLogSessionDurationMs(entry, nowMs, isLiveEntry);
 
       totalMs += durMs;
+      const refMs = startMs || lastMs;
+      if (refMs > 0) {
+        activeDaysSet.add(toLocalDateKey(refMs));
+      }
       if (startMs >= monthStartMs && startMs < monthEndMs) {
         monthlyMs += durMs;
         monthlySessionsCount += 1;
+        monthlyDaysSet.add(toLocalDateKey(startMs));
       }
       if (idx === 0) {
         latestSessionDurationMs = durMs;
@@ -837,18 +934,27 @@ export function computeUserUsageMetrics(
       }
     });
 
-    const totalSessions = logs.length;
+    const totalSessions = recentLogs.length;
     const totalMinutes = totalMs / 60_000;
+    const activeDaysCount = Math.max(1, activeDaysSet.size);
+    const avgMinutesPerDay = totalMinutes / activeDaysCount;
     const avgMinutesPerSession = totalSessions > 0 ? totalMinutes / totalSessions : 0;
     const monthlyMinutes = monthlyMs / 60_000;
+    const monthlyActiveDaysCount = monthlyDaysSet.size;
+    const monthlyAvgMinutesPerDay =
+      monthlyActiveDaysCount > 0 ? monthlyMinutes / monthlyActiveDaysCount : 0;
     const monthlyAvgMinutes = monthlySessionsCount > 0 ? monthlyMinutes / monthlySessionsCount : 0;
 
     return {
       totalSessions,
       totalMinutes,
+      activeDaysCount,
+      avgMinutesPerDay,
       avgMinutesPerSession,
       monthlyMinutes,
       monthlySessionsCount,
+      monthlyActiveDaysCount,
+      monthlyAvgMinutesPerDay,
       monthlyAvgMinutes,
       latestSessionMinutes: latestSessionDurationMs / 60_000,
       latestSessionDurationMs,
@@ -868,9 +974,13 @@ export function computeUserUsageMetrics(
     return {
       totalSessions: 1,
       totalMinutes: mins,
+      activeDaysCount: 1,
+      avgMinutesPerDay: mins,
       avgMinutesPerSession: mins,
       monthlyMinutes: inCurrentMonth ? mins : 0,
       monthlySessionsCount: inCurrentMonth ? 1 : 0,
+      monthlyActiveDaysCount: inCurrentMonth ? 1 : 0,
+      monthlyAvgMinutesPerDay: inCurrentMonth ? mins : 0,
       monthlyAvgMinutes: inCurrentMonth ? mins : 0,
       latestSessionMinutes: mins,
       latestSessionDurationMs: durMs,
@@ -881,9 +991,13 @@ export function computeUserUsageMetrics(
   return {
     totalSessions: 0,
     totalMinutes: 0,
+    activeDaysCount: 0,
+    avgMinutesPerDay: 0,
     avgMinutesPerSession: 0,
     monthlyMinutes: 0,
     monthlySessionsCount: 0,
+    monthlyActiveDaysCount: 0,
+    monthlyAvgMinutesPerDay: 0,
     monthlyAvgMinutes: 0,
     latestSessionMinutes: 0,
     latestSessionDurationMs: 0,

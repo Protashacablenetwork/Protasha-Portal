@@ -1,10 +1,12 @@
 import {
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  where,
   writeBatch
 } from 'firebase/firestore';
 import {
@@ -22,10 +24,15 @@ import {
   safeSetDoc
 } from './firebase';
 import { getDeviceId, getDeviceLabel } from './deviceSession';
-import { getCachedNetworkInfo, resolveClientNetworkInfo } from './presenceAndIpLog';
+import {
+  SESSION_LOG_RETENTION_DAYS,
+  getCachedNetworkInfo,
+  resolveClientNetworkInfo
+} from './presenceAndIpLog';
 import { safeStorage } from './safeStorage';
 
 const LOCAL_THREATS_KEY = 'protyasha_security_threats_v1';
+const LAST_THREAT_PRUNE_KEY = 'protyasha_last_threat_prune_at_v1';
 const LOCAL_BLOCKLIST_KEY = 'protyasha_security_blocklist_v1';
 const AUTH_LOCKOUT_KEY = 'protyasha_auth_guard_v1';
 const SESSION_REPORTED_TYPES_KEY = 'protyasha_reported_threats_v1';
@@ -273,12 +280,27 @@ export async function recordFailedAuthAttempt(
   return lockState;
 }
 
+export function isSecurityThreatWithinRetention(
+  entry: Partial<SecurityThreatLog> | null | undefined,
+  nowMs = Date.now(),
+  retentionDays = SESSION_LOG_RETENTION_DAYS
+): boolean {
+  if (!entry) return false;
+  const cutoff = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+  const ts = Number(entry.timestamp || 0);
+  const created = Date.parse(entry.createdAt || '');
+  const eff = Math.max(ts, Number.isFinite(created) ? created : 0);
+  return eff >= cutoff;
+}
+
 export function readLocalSecurityThreats(): SecurityThreatLog[] {
   try {
     const raw = safeStorage.getItem(LOCAL_THREATS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const nowMs = Date.now();
+    return parsed.filter((t) => isSecurityThreatWithinRetention(t, nowMs));
   } catch {
     return [];
   }
@@ -286,10 +308,13 @@ export function readLocalSecurityThreats(): SecurityThreatLog[] {
 
 function writeLocalSecurityThreat(entry: SecurityThreatLog): void {
   try {
-    const existing = readLocalSecurityThreats().filter((t) => t.id !== entry.id);
+    const nowMs = Date.now();
+    const existing = readLocalSecurityThreats().filter(
+      (t) => t.id !== entry.id && isSecurityThreatWithinRetention(t, nowMs)
+    );
     const updated = [entry, ...existing]
       .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-      .slice(0, 150);
+      .slice(0, 300);
     safeStorage.setItem(LOCAL_THREATS_KEY, JSON.stringify(updated));
   } catch {}
 }
@@ -431,7 +456,8 @@ export async function inspectBootUrlAndBotThreat(): Promise<void> {
 
 export function subscribeSecurityThreats(
   onChange: (threats: SecurityThreatLog[]) => void,
-  maxCount = 200
+  maxCount = 250,
+  retentionDays = SESSION_LOG_RETENTION_DAYS
 ): () => void {
   const localInitial = readLocalSecurityThreats();
   onChange(localInitial);
@@ -440,9 +466,10 @@ export function subscribeSecurityThreats(
   let latestServer: SecurityThreatLog[] = [];
 
   const emitMerged = () => {
+    const nowMs = Date.now();
     const map = new Map<string, SecurityThreatLog>();
     [...latestFirestore, ...latestServer, ...readLocalSecurityThreats()].forEach((item) => {
-      if (item && item.id) {
+      if (item && item.id && isSecurityThreatWithinRetention(item, nowMs, retentionDays)) {
         map.set(item.id, item);
       }
     });
@@ -457,14 +484,19 @@ export function subscribeSecurityThreats(
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && Array.isArray(data.threats)) {
-        latestServer = data.threats;
+        const nowMs = Date.now();
+        latestServer = data.threats.filter((t: SecurityThreatLog) =>
+          isSecurityThreatWithinRetention(t, nowMs, retentionDays)
+        );
         emitMerged();
       }
     })
     .catch(() => {});
 
+  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
   const q = query(
     collection(db, 'security_threats'),
+    where('timestamp', '>=', cutoffMs),
     orderBy('timestamp', 'desc'),
     limit(maxCount)
   );
@@ -472,16 +504,20 @@ export function subscribeSecurityThreats(
   const unsub = onSnapshot(
     q,
     (snapshot) => {
+      const nowMs = Date.now();
       const list: SecurityThreatLog[] = [];
       snapshot.forEach((snap) => {
         const data = snap.data() as SecurityThreatLog;
         if (data && (data.id || snap.id)) {
-          list.push({ ...data, id: data.id || snap.id });
+          const item = { ...data, id: data.id || snap.id };
+          if (isSecurityThreatWithinRetention(item, nowMs, retentionDays)) {
+            list.push(item);
+          }
         }
       });
       latestFirestore = list;
       try {
-        safeStorage.setItem(LOCAL_THREATS_KEY, JSON.stringify(list.slice(0, 150)));
+        safeStorage.setItem(LOCAL_THREATS_KEY, JSON.stringify(list.slice(0, 300)));
       } catch {}
       emitMerged();
     },
@@ -492,6 +528,44 @@ export function subscribeSecurityThreats(
   );
 
   return unsub;
+}
+
+export async function pruneExpiredSecurityThreats(
+  retentionDays = SESSION_LOG_RETENTION_DAYS
+): Promise<number> {
+  if (isFirestoreQuotaExceeded()) return 0;
+  try {
+    const lastPrune = Number(safeStorage.getItem(LAST_THREAT_PRUNE_KEY) || 0);
+    if (lastPrune > 0 && Date.now() - lastPrune < 12 * 60 * 60 * 1000) {
+      return 0;
+    }
+    safeStorage.setItem(LAST_THREAT_PRUNE_KEY, String(Date.now()));
+  } catch {}
+
+  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+  try {
+    const q = query(
+      collection(db, 'security_threats'),
+      where('timestamp', '<', cutoffMs),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return 0;
+
+    let deleted = 0;
+    const docs = snap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + 400).forEach((d) => {
+        batch.delete(d.ref);
+        deleted += 1;
+      });
+      await batch.commit();
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 export function subscribeSecurityBlocklist(

@@ -36,6 +36,7 @@ import {
   isPresenceLive,
   matchIpLogsForUser,
 } from './presenceAndIpLog';
+import { pruneNotificationsLast30Days } from './notificationRetention';
 import type { BillServiceSummary } from '../portals/ayByay/utils/billSyncHelper';
 import type { AiEntryPayload } from '../components/AiAssistantModal';
 
@@ -1413,6 +1414,8 @@ export function buildWholeAppAiSnapshot(input: Omit<SmartAccountingInput, 'messa
       isOnline: live,
       currentScreen: uPres?.currentScreen || '',
       latestSessionMinutes: Math.round(metrics.latestSessionMinutes * 10) / 10,
+      avgMinutesPerDay: Math.round(metrics.avgMinutesPerDay * 10) / 10,
+      activeDaysCount: metrics.activeDaysCount,
       avgMinutesPerSession: Math.round(metrics.avgMinutesPerSession * 10) / 10,
       monthlyMinutes: Math.round(metrics.monthlyMinutes * 10) / 10,
       totalSessions: metrics.totalSessions,
@@ -1555,7 +1558,7 @@ export function buildWholeAppAiSnapshot(input: Omit<SmartAccountingInput, 'messa
       activePopupNotices: popupNotices
         .filter((p) => p.isActive)
         .map((p) => ({ title: p.title, priority: p.priority, audience: p.audience, message: p.message })),
-      recentNotifications: notifications.slice(0, 10).map((n) => ({
+      recentNotifications: pruneNotificationsLast30Days(notifications, 20).slice(0, 10).map((n) => ({
         titleBn: n.titleBn,
         bodyBn: n.bodyBn,
         timeBn: n.timeBn,
@@ -1588,7 +1591,10 @@ export function buildWholeAppAiSnapshot(input: Omit<SmartAccountingInput, 'messa
     snapshot.adminOnlySecurityAndVisitors = {
       visitorPresenceTotal: visPresence.length,
       visitorOnlineNow: visPresence.filter((p) => isPresenceLive(p, nowMs)).length,
-      recentAuditLogs: (auditLogs || []).slice(0, 15).map((a) => ({
+      recentAuditLogs: (auditLogs || [])
+        .filter((a) => a && Number(a.time || 0) >= nowMs - 30 * 24 * 60 * 60 * 1000)
+        .slice(0, 15)
+        .map((a) => ({
         actionBn: a.actionBn || a.action,
         user: a.user,
         details: a.details,

@@ -56,6 +56,7 @@ import { signInWithGoogleDrive } from '../utils/googleDrive';
 import { isFastingReminderEnabled, setFastingReminderEnabled } from '../utils/prayerTimeService';
 import { getDeviceLabel } from '../utils/deviceSession';
 import { sendFcmNotification } from '../utils/fcmClient';
+import { MAX_CLOUD_NOTIFICATIONS, pruneNotificationsLast30Days } from '../utils/notificationRetention';
 import {
   CURRENT_APP_VERSION,
   checkForAppUpdates,
@@ -71,6 +72,7 @@ import { AppearanceModal } from './AppearanceModal';
 import { AboutAppModal } from './AboutAppModal';
 import { InAppUpdatePopup } from './InAppUpdatePopup';
 import { LOGIN_TEMPLATES_META } from '../data/loginTemplates';
+import { UI_DESIGN_PRESETS, useUiDesign } from '../utils/uiDesignPresets';
 
 interface ProfileViewProps {
   user: UserSession | null;
@@ -99,6 +101,7 @@ interface ProfileViewProps {
   onOpenLogin?: () => void;
   onOpenFooterSettings?: () => void;
   onOpenLoginThemeManager?: () => void;
+  onOpenUiDesignManager?: () => void;
   onOpenAppReport?: () => void;
   onUpdateChecked?: (result: UpdateCheckResult) => void;
   onSubViewChange?: (isSubView: boolean) => void;
@@ -141,6 +144,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenLogin,
   onOpenFooterSettings,
   onOpenLoginThemeManager,
+  onOpenUiDesignManager,
   onOpenAppReport,
   onUpdateChecked,
   onSubViewChange,
@@ -157,6 +161,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 }) => {
   const t = translations[lang];
   const isBn = lang === 'bn';
+  const { meta: activeUiMeta } = useUiDesign();
   const isAdmin = user?.role === 'admin';
   const isSubAdmin = user?.role === 'sub-admin';
   const isStaff = user?.role === 'staff';
@@ -1462,13 +1467,50 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <ChevronRight className="w-5 h-5 text-slate-400" />
               </button>
 
+              {/* Full-App UI Design & Card Layout Studio Row (Admin Only) */}
+              <button
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenUiDesignManager?.();
+                }}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800"
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    style={{ backgroundColor: `${activeUiMeta.primaryHex}18`, color: activeUiMeta.primaryHex }}
+                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                  >
+                    <Layers className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'পুরো অ্যাপের UI ডিজাইন ও কার্ড লেআউট' : 'Full-App UI Design & Card Studio'}</span>
+                      <span
+                        style={{ backgroundColor: `${activeUiMeta.primaryHex}1A`, color: activeUiMeta.primaryHex }}
+                        className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full"
+                      >
+                        {isBn
+                          ? `${toBengaliNumber(UI_DESIGN_PRESETS.length)}টি ডিজাইন`
+                          : `${UI_DESIGN_PRESETS.length} Designs`}
+                      </span>
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? `সক্রিয়: ${activeUiMeta.titleBn} · ড্যাশবোর্ড কার্ড ও নেভ পরিবর্তন`
+                        : `Active: ${activeUiMeta.titleEn} · Transform cards & layout`}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400" />
+              </button>
+
               {/* Login Page Templates, Logo & Bilingual Text Controller Row (Admin Only) */}
               <button
                 onClick={() => {
                   sounds.playTap();
                   onOpenLoginThemeManager?.();
                 }}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800"
               >
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-[#E52E2E] flex items-center justify-center">
@@ -2624,10 +2666,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             date: new Date().toISOString().split('T')[0],
                             timeBn: new Date().toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit', hour12: true }),
                             timeEn: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+                            timestamp: Date.now(),
                             type: 'info',
                             isGlobal: true
                           };
-                          await safeSetDoc(broadcastRef, { list: [newNotif, ...existingList].slice(0, 50), updatedAt: new Date().toISOString() }, { merge: true });
+                          const nextBroadcasts = pruneNotificationsLast30Days([newNotif, ...existingList], MAX_CLOUD_NOTIFICATIONS);
+                          await safeSetDoc(broadcastRef, { list: nextBroadcasts, updatedAt: new Date().toISOString() }, { merge: true });
 
                           void sendFcmNotification(
                             newNotif.titleBn,
