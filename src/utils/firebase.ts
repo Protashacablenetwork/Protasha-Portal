@@ -6,7 +6,9 @@ import {
   getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  memoryLocalCache,
   enableNetwork,
+  disableNetwork,
   setLogLevel,
   doc,
   getDocFromServer,
@@ -17,18 +19,102 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+const SESSION_MEMORY_FALLBACK_KEY = 'pcn_fs_memory_fallback';
+const FS_RESET_PENDING_KEY = 'protyasha_fs_reset_pending';
+const FS_SDK_EPOCH_KEY = 'pcn_fs_sdk_epoch';
+const CURRENT_FS_SDK_EPOCH = '13.5.1';
+
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  const errMsg = (error instanceof Error ? `${error.message} ${error.stack || ''}` : String(error || '')).toLowerCase();
+  return (
+    errMsg.includes('internal assertion failed') ||
+    errMsg.includes('unexpected state (id: b815)') ||
+    errMsg.includes('unexpected state (id: ca9)') ||
+    errMsg.includes('unexpected state (id: c050)') ||
+    errMsg.includes('unexpected state (id:')
+  );
+}
+
+async function wipeFirestoreIndexedDbCaches(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const idbWithDatabases = indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbWithDatabases.databases === 'function') {
+      const dbs = await idbWithDatabases.databases();
+      await Promise.all(
+        dbs
+          .map((d) => d?.name)
+          .filter((name): name is string => Boolean(name && name.toLowerCase().includes('firestore')))
+          .map(
+            (name) =>
+              new Promise<void>((resolve) => {
+                try {
+                  const req = indexedDB.deleteDatabase(name);
+                  req.onsuccess = () => resolve();
+                  req.onerror = () => resolve();
+                  req.onblocked = () => resolve();
+                } catch {
+                  resolve();
+                }
+              })
+          )
+      );
+    }
+  } catch {}
+}
+
+let assertionRecoveryTriggered = false;
+export function triggerFirestoreAssertionRecovery(reason?: string): void {
+  if (assertionRecoveryTriggered) return;
+  assertionRecoveryTriggered = true;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(SESSION_MEMORY_FALLBACK_KEY, '1');
+    }
+  } catch {}
+  try {
+    safeStorage.setItem(FS_RESET_PENDING_KEY, '1');
+  } catch {}
+  void wipeFirestoreIndexedDbCaches();
+  console.warn('[Firestore recovery] Cleared stale local cache state after internal assertion:', reason || 'unknown');
+}
+
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 const databaseId = (firebaseConfig as any).firestoreDatabaseId || 'staff-collection-db';
 
+const shouldUseMemoryCacheBoot = (() => {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage?.getItem(SESSION_MEMORY_FALLBACK_KEY) === '1') {
+      return true;
+    }
+    if (safeStorage.getItem(FS_RESET_PENDING_KEY) === '1') {
+      safeStorage.removeItem(FS_RESET_PENDING_KEY);
+      void wipeFirestoreIndexedDbCaches();
+      return true;
+    }
+    if (safeStorage.getItem(FS_SDK_EPOCH_KEY) !== CURRENT_FS_SDK_EPOCH) {
+      safeStorage.setItem(FS_SDK_EPOCH_KEY, CURRENT_FS_SDK_EPOCH);
+      void wipeFirestoreIndexedDbCaches();
+      return true;
+    }
+  } catch {}
+  return false;
+})();
+
 // Initialize Firestore with IndexedDB persistent local cache (instant cached reads on boot)
-// + experimentalForceLongPolling to prevent WebChannel drops and 10s backend timeouts across proxies/browsers.
+// + experimentalAutoDetectLongPolling to use WebChannel where supported and automatically fall back to long-polling across proxies.
 export const db = (() => {
+  const localCache = shouldUseMemoryCacheBoot
+    ? memoryLocalCache()
+    : persistentLocalCache({ tabManager: persistentMultipleTabManager() });
   try {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+        experimentalAutoDetectLongPolling: true,
+        localCache
       },
       databaseId
     );
@@ -36,7 +122,7 @@ export const db = (() => {
     try {
       return initializeFirestore(
         app,
-        { experimentalForceLongPolling: true },
+        { experimentalAutoDetectLongPolling: true, localCache: memoryLocalCache() },
         databaseId
       );
     } catch {
@@ -168,6 +254,51 @@ export function isCloudQuotaError(error: unknown): boolean {
   );
 }
 
+export function isOfflineFirestoreError(error: unknown): boolean {
+  const errMsg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  const errCode = String((error as any)?.code || '').toLowerCase();
+  return (
+    errMsg.includes('the client is offline') ||
+    errMsg.includes('client is offline') ||
+    errMsg.includes('network error') ||
+    errCode === 'unavailable' ||
+    errCode === 'failed-precondition' && errMsg.includes('offline')
+  );
+}
+
+function isUserOfflineModeEnabled(): boolean {
+  try {
+    return safeStorage.getItem('protyasha_offline_mode') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+let firestoreNetworkPaused = isUserOfflineModeEnabled();
+
+export async function ensureFirestoreNetworkEnabled(force = false): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  if (!force && !firestoreNetworkPaused && !isUserOfflineModeEnabled()) {
+    return;
+  }
+  firestoreNetworkPaused = false;
+  try {
+    await enableNetwork(db);
+  } catch {}
+}
+
+export async function pauseFirestoreNetwork(force = false): Promise<void> {
+  if (!force && firestoreNetworkPaused) {
+    return;
+  }
+  firestoreNetworkPaused = true;
+  try {
+    await disableNetwork(db);
+  } catch {}
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -179,6 +310,20 @@ export function handleFirestoreError(
   if (isQuota) {
     setFirestoreQuotaExceeded();
     return true;
+  }
+
+  if (isFirestoreInternalAssertionError(error)) {
+    triggerFirestoreAssertionRecovery(`${operationType} ${path || ''}: ${errMsg}`);
+    return false;
+  }
+
+  if (
+    isOfflineFirestoreError(error) ||
+    isUserOfflineModeEnabled() ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  ) {
+    console.warn(`[Firestore offline] ${operationType} ${path || ''}: ${errMsg}`);
+    return false;
   }
 
   const errInfo: FirestoreErrorInfo = {
@@ -283,17 +428,74 @@ export async function safeDeleteDoc(
 
 // Validate connection to the newly provisioned Firestore database on boot
 export async function testFirestoreConnection(): Promise<boolean> {
-  if (isFirestoreQuotaExceeded()) {
+  if (
+    isFirestoreQuotaExceeded() ||
+    isUserOfflineModeEnabled() ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  ) {
     return false;
   }
-  try {
+
+  const probe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
     clearFirestoreQuotaExceeded();
     return true;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, 'test/connection');
+  };
+
+  try {
+    return await probe();
+  } catch (firstError) {
+    if (isOfflineFirestoreError(firstError)) {
+      // Retry once after brief startup delay in case browser transport was still warming up
+      await new Promise((r) => setTimeout(r, 1500));
+      if (isUserOfflineModeEnabled() || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return false;
+      }
+      try {
+        return await probe();
+      } catch (retryError) {
+        if (isOfflineFirestoreError(retryError)) {
+          console.warn('[Firestore] Client is offline during startup check; running with local cache.');
+          return false;
+        }
+        handleFirestoreError(retryError, OperationType.GET, 'test/connection');
+        return false;
+      }
+    }
+    handleFirestoreError(firstError, OperationType.GET, 'test/connection');
     return false;
   }
+}
+
+// Respect persisted offline mode, restore network only if paused, and capture rare async IndexedDB assertion errors
+if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER__) {
+  (globalThis as any).__PCN_FB_NET_LISTENER__ = true;
+  if (firestoreNetworkPaused) {
+    void disableNetwork(db).catch(() => {});
+  }
+  window.addEventListener('online', () => {
+    if (!isUserOfflineModeEnabled()) {
+      void ensureFirestoreNetworkEnabled();
+    }
+  });
+}
+
+if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_ASSERT_LISTENER__) {
+  (globalThis as any).__PCN_FB_ASSERT_LISTENER__ = true;
+  window.addEventListener('error', (event) => {
+    const candidate = event.error || event.message;
+    if (isFirestoreInternalAssertionError(candidate)) {
+      triggerFirestoreAssertionRecovery(String(event.message || 'window.error'));
+    }
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    if (isFirestoreInternalAssertionError(event.reason)) {
+      triggerFirestoreAssertionRecovery(
+        event.reason instanceof Error ? event.reason.message : String(event.reason || 'unhandledrejection')
+      );
+      event.preventDefault();
+    }
+  });
 }
 
 // Validate connection to the provisioned Firestore database once after boot without blocking startup

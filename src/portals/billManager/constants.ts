@@ -1,4 +1,13 @@
+import { safeStorage } from '../../utils/safeStorage';
+import { cloudSet } from '../../utils/cloudBridge';
 import { AreaFilter, BillLang, BillServiceType } from './types';
+
+export const BILL_SERVICE_TYPES: BillServiceType[] = [
+  'নেট বিল',
+  'ডিস বিল',
+  'নেট সংযোগ',
+  'বকেয়া বিল'
+];
 
 export const ALL_MONTHS: string[] = [
   'জানুয়ারি',
@@ -64,13 +73,175 @@ export const DUE_BILL_LINKS: Record<string, string> = {
   নভেম্বর: 'https://docs.google.com/spreadsheets/d/17XAwy0OonyMWYICq5Um1hwf21Igu9rM7pdGF1Wy7aQg/export?format=xlsx'
 };
 
-export function getActiveSheetLink(netType: BillServiceType | string, month: string): string {
+export const DEFAULT_SHEET_LINKS: Record<BillServiceType, Record<string, string>> = {
+  'নেট বিল': NET_BILL_LINKS,
+  'ডিস বিল': DIS_BILL_LINKS,
+  'নেট সংযোগ': NET_CONN_LINKS,
+  'বকেয়া বিল': DUE_BILL_LINKS
+};
+
+export type BillSheetOverrides = Partial<Record<BillServiceType, Record<string, string>>>;
+
+export const BILL_SHEET_OVERRIDES_KEY = 'bill_manager_sheet_overrides_v1';
+export const BILL_SHEET_LINKS_UPDATED_EVENT = 'protyasha-bill-sheets-updated';
+
+export function getDefaultSheetLink(netType: BillServiceType | string, month: string): string {
   if (netType === 'নেট বিল') return NET_BILL_LINKS[month] || '';
   if (netType === 'ডিস বিল') return DIS_BILL_LINKS[month] || '';
   if (netType === 'নেট সংযোগ') return NET_CONN_LINKS[month] || '';
   if (netType === 'বকেয়া বিল') return DUE_BILL_LINKS[month] || '';
   return '';
 }
+
+export function sanitizeSheetOverrides(raw: unknown): BillSheetOverrides {
+  if (!raw || typeof raw !== 'object') return {};
+  const src = raw as Record<string, unknown>;
+  const cleaned: BillSheetOverrides = {};
+  for (const service of BILL_SERVICE_TYPES) {
+    const mapRaw = src[service];
+    if (!mapRaw || typeof mapRaw !== 'object') continue;
+    const monthEntries: Record<string, string> = {};
+    for (const month of ALL_MONTHS) {
+      if (Object.prototype.hasOwnProperty.call(mapRaw, month)) {
+        const val = (mapRaw as Record<string, unknown>)[month];
+        if (typeof val === 'string') {
+          monthEntries[month] = val.trim();
+        }
+      }
+    }
+    if (Object.keys(monthEntries).length > 0) {
+      cleaned[service] = monthEntries;
+    }
+  }
+  return cleaned;
+}
+
+export function getSheetOverrides(): BillSheetOverrides {
+  try {
+    const raw = safeStorage.getItem(BILL_SHEET_OVERRIDES_KEY);
+    if (!raw) return {};
+    return sanitizeSheetOverrides(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function getActiveSheetLink(netType: BillServiceType | string, month: string): string {
+  const overrides = getSheetOverrides();
+  const serviceOverrides = overrides[netType as BillServiceType];
+  if (serviceOverrides && Object.prototype.hasOwnProperty.call(serviceOverrides, month)) {
+    return serviceOverrides[month] || '';
+  }
+  return getDefaultSheetLink(netType, month);
+}
+
+export function normalizeGoogleSheetLink(
+  rawUrl: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'অনুগ্রহ করে একটি Google Sheet লিংক লিখুন বা পেস্ট করুন।' };
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return { ok: false, error: 'সঠিক ওয়েব লিংক ফরম্যাট নয়।' };
+  }
+
+  if (parsed.hostname !== 'docs.google.com' || !parsed.pathname.includes('/spreadsheets/')) {
+    return {
+      ok: false,
+      error: 'সঠিক Google Sheet লিংক দিন (https://docs.google.com/spreadsheets/...)'
+    };
+  }
+
+  const gidMatch = `${parsed.search}${parsed.hash}`.match(/[?&#]gid=(\d+)/);
+  const gidParam = gidMatch ? `&gid=${gidMatch[1]}` : '';
+
+  const pubMatch = parsed.pathname.match(/\/spreadsheets\/d\/e\/([a-zA-Z0-9_-]+)/);
+  if (pubMatch) {
+    return {
+      ok: true,
+      url: `https://docs.google.com/spreadsheets/d/e/${pubMatch[1]}/pub?output=csv${gidParam}`
+    };
+  }
+
+  const idMatch = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  if (!idMatch || idMatch[1].length < 10) {
+    return { ok: false, error: 'Google Sheet এর ID পাওয়া যায়নি। শেয়ার লিংকটি আবার চেক করুন।' };
+  }
+
+  return {
+    ok: true,
+    url: `https://docs.google.com/spreadsheets/d/${idMatch[1]}/export?format=xlsx${gidParam}`
+  };
+}
+
+export function clearBillSheetCaches(netType?: BillServiceType, month?: string): void {
+  if (netType && month) {
+    safeStorage.removeItem(`bill_v4_${netType}_${month}`);
+  } else {
+    for (const s of BILL_SERVICE_TYPES) {
+      for (const m of ALL_MONTHS) {
+        safeStorage.removeItem(`bill_v4_${s}_${m}`);
+      }
+    }
+  }
+  safeStorage.removeItem('bill_monthly_aggregates');
+}
+
+export function applyCloudSheetOverrides(data: unknown): BillSheetOverrides {
+  const rawOverrides =
+    data && typeof data === 'object' && 'overrides' in (data as Record<string, unknown>)
+      ? (data as Record<string, unknown>).overrides
+      : data;
+  const sanitized = sanitizeSheetOverrides(rawOverrides);
+  const nextJson = JSON.stringify(sanitized);
+  const prevJson = safeStorage.getItem(BILL_SHEET_OVERRIDES_KEY) || '{}';
+  if (nextJson !== prevJson) {
+    safeStorage.setItem(BILL_SHEET_OVERRIDES_KEY, nextJson);
+    clearBillSheetCaches();
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent(BILL_SHEET_LINKS_UPDATED_EVENT, { detail: { overrides: sanitized } })
+        );
+      } catch {}
+    }
+  }
+  return sanitized;
+}
+
+export async function saveSheetOverridesToCloud(
+  overrides: BillSheetOverrides,
+  updatedBy?: string
+): Promise<BillSheetOverrides> {
+  const sanitized = sanitizeSheetOverrides(overrides);
+  safeStorage.setItem(BILL_SHEET_OVERRIDES_KEY, JSON.stringify(sanitized));
+  clearBillSheetCaches();
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent(BILL_SHEET_LINKS_UPDATED_EVENT, { detail: { overrides: sanitized } })
+      );
+    } catch {}
+  }
+  await cloudSet(
+    ['settings', 'bill_manager_sheets'],
+    {
+      overrides: sanitized,
+      updatedAt: new Date().toISOString(),
+      updatedBy: updatedBy || 'admin'
+    },
+    undefined,
+    false,
+    true
+  );
+  return sanitized;
+}
+
 
 export const AREAS: Record<Exclude<AreaFilter, 'all'>, string[]> = {
   area1: [

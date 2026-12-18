@@ -50,8 +50,8 @@ import { toBengaliNumber, translations } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { safeStorage } from '../utils/safeStorage';
 import { compressImage } from '../utils/imageCompressor';
-import { db, safeSetDoc } from '../utils/firebase';
-import { enableNetwork, disableNetwork, doc, getDoc } from 'firebase/firestore';
+import { db, safeSetDoc, ensureFirestoreNetworkEnabled, pauseFirestoreNetwork } from '../utils/firebase';
+import { doc, getDoc } from 'firebase/firestore';
 import { signInWithGoogleDrive } from '../utils/googleDrive';
 import { isFastingReminderEnabled, setFastingReminderEnabled } from '../utils/prayerTimeService';
 import { getDeviceLabel } from '../utils/deviceSession';
@@ -66,6 +66,11 @@ import {
   ParsedUpdatePackageInfo,
   UpdateCheckResult
 } from '../utils/appVersion';
+import {
+  downloadApkFile,
+  formatApkSize,
+  saveApkFileLocally
+} from '../utils/apkStorage';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { useAppearanceSettings } from '../utils/appTheme';
 import { AppearanceModal } from './AppearanceModal';
@@ -245,6 +250,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [selectedUpdatePackage, setSelectedUpdatePackage] = useState<ParsedUpdatePackageInfo | null>(null);
   const [updatePackageError, setUpdatePackageError] = useState('');
   const [isReadingUpdatePackage, setIsReadingUpdatePackage] = useState(false);
+  const [adminApkUrl, setAdminApkUrl] = useState('');
+  const [adminApkFileName, setAdminApkFileName] = useState('');
+  const [adminApkSizeBytes, setAdminApkSizeBytes] = useState<number>(0);
+  const [isDownloadingApk, setIsDownloadingApk] = useState(false);
 
   const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
   const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
@@ -338,6 +347,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       const res = await checkForAppUpdates();
       setUpdateResult(res);
 
+      if (res.releaseInfo.apkUrl) {
+        setAdminApkUrl(res.releaseInfo.apkUrl);
+      }
+      if (res.releaseInfo.apkFileName) {
+        setAdminApkFileName(res.releaseInfo.apkFileName);
+      }
+      if (res.releaseInfo.apkSizeBytes) {
+        setAdminApkSizeBytes(res.releaseInfo.apkSizeBytes);
+      }
+
       if (res.status === 'update_available' && !isAdmin && onUpdateChecked) {
         onUpdateChecked(res);
       } else {
@@ -366,10 +385,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     safeStorage.setItem('protyasha_offline_mode', String(val));
     try {
       if (val) {
-        await disableNetwork(db);
+        await pauseFirestoreNetwork(true);
         setSuccessToastMessage(isBn ? 'অফলাইন মোড চালু হয়েছে। অ্যাপ এখন লোকাল ক্যাশ থেকে চলবে।' : 'Offline mode enabled. App running from local cache.');
       } else {
-        await enableNetwork(db);
+        await ensureFirestoreNetworkEnabled(true);
         setSuccessToastMessage(isBn ? 'অনলাইন মোড চালু হয়েছে। রিয়েলটাইম সিংক সক্রিয়।' : 'Online mode enabled. Real-time sync active.');
       }
       setShowSuccessToast(true);
@@ -383,9 +402,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     sounds.playTap();
     setIsSyncing(true);
     try {
-      await enableNetwork(db);
       setOfflineMode(false);
       safeStorage.setItem('protyasha_offline_mode', 'false');
+      await ensureFirestoreNetworkEnabled();
       sounds.playSuccess();
       setSuccessToastMessage(isBn ? 'রিয়েলটাইম ক্লাউড ডেটা সফলভাবে সিংক হয়েছে!' : 'Cloud data successfully synchronized!');
       setShowSuccessToast(true);
@@ -2539,11 +2558,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      {isBn ? 'আপডেট জিপ ফাইল বা কোড প্যাকেজ (ঐচ্ছিক .zip / .json)' : 'Update ZIP File or version.json (optional)'}
+                      {isBn ? 'সরাসরি APK ফাইল বা কোড প্যাকেজ (.apk / .zip / .json)' : 'Direct APK File or Code Package (.apk / .zip / .json)'}
                     </label>
                     <input
                       type="file"
-                      accept=".zip,.json"
+                      accept=".apk,.zip,.json"
                       onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
@@ -2552,23 +2571,43 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         try {
                           const parsed = await parseUpdatePackageFile(file);
                           setSelectedUpdatePackage(parsed);
-                          if (parsed.manifest) {
+                          if (parsed.isApk) {
+                            setAdminApkFileName(file.name);
+                            setAdminApkSizeBytes(file.size);
+                            const vMatch = file.name.match(/v?(\d+\.\d+\.\d+)/i);
+                            if (vMatch && vMatch[1]) {
+                              setAdminNewVersion(vMatch[1]);
+                            }
+                            await saveApkFileLocally(file, file.name, adminNewVersion, adminApkUrl);
+                            setSuccessToastMessage(
+                              isBn
+                                ? `APK প্যাকেজ লোড হয়েছে: ${file.name} (${formatApkSize(file.size)})`
+                                : `APK package loaded: ${file.name} (${formatApkSize(file.size)})`
+                            );
+                          } else if (parsed.manifest) {
                             setAdminNewVersion(parsed.manifest.version);
                             const feats = isBn ? parsed.manifest.featuresBn : parsed.manifest.featuresEn;
                             if (feats.length > 0) {
                               setAdminNewFeatures(feats.join('\n'));
                             }
+                            if (parsed.manifest.apkUrl) {
+                              setAdminApkUrl(parsed.manifest.apkUrl);
+                            }
+                            setSuccessToastMessage(
+                              isBn
+                                ? `${parsed.isZip ? 'জিপ প্যাকেজ' : 'JSON'} লোড হয়েছে: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
+                                : `Package loaded: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
+                            );
+                          } else {
+                            setSuccessToastMessage(
+                              isBn ? `প্যাকেজ ফাইল লোড হয়েছে: ${file.name}` : `Package loaded: ${file.name}`
+                            );
                           }
-                          setSuccessToastMessage(
-                            isBn
-                              ? `${parsed.isZip ? 'জিপ প্যাকেজ' : 'JSON'} লোড হয়েছে: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
-                              : `Package loaded: ${file.name}${parsed.manifest ? ` (v${parsed.manifest.version})` : ''}`
-                          );
                           setShowSuccessToast(true);
                           sounds.playSuccess();
                         } catch (err: any) {
                           setSelectedUpdatePackage(null);
-                          const errMsg = err?.message || (isBn ? 'জিপ ফাইল পড়া যায়নি' : 'Could not read ZIP file');
+                          const errMsg = err?.message || (isBn ? 'ফাইল পড়া যায়নি' : 'Could not read file');
                           setUpdatePackageError(errMsg);
                           setSuccessToastMessage(errMsg);
                           setShowSuccessToast(true);
@@ -2581,7 +2620,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     {isReadingUpdatePackage && (
                       <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>{isBn ? 'জিপ ফাইল যাচাই করা হচ্ছে...' : 'Inspecting ZIP package...'}</span>
+                        <span>{isBn ? 'ফাইল যাচাই করা হচ্ছে...' : 'Inspecting package...'}</span>
                       </p>
                     )}
                     {updatePackageError && (
@@ -2589,19 +2628,71 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {updatePackageError}
                       </p>
                     )}
-                    {selectedUpdatePackage && (
-                      <div className="mt-2 p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-[11px] text-slate-700 dark:text-slate-200 space-y-0.5">
+
+                    {/* Direct APK Download URL Input (Optional hosting) */}
+                    <div className="mt-2.5">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        {isBn ? 'APK সরাসরি ডাউনলোড লিঙ্ক (ঐচ্ছিক হোস্টিং URL)' : 'Direct APK Download URL (Optional)'}
+                      </label>
+                      <input
+                        type="url"
+                        value={adminApkUrl}
+                        onChange={(e) => setAdminApkUrl(e.target.value)}
+                        placeholder={isBn ? 'যেমন: https://.../app.apk বা ./protyasha.apk' : 'e.g. https://.../app.apk or ./protyasha.apk'}
+                        className="w-full h-8 px-3 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono placeholder:text-slate-400"
+                      />
+                    </div>
+
+                    {/* Active Selected Package / APK status */}
+                    {(selectedUpdatePackage || adminApkFileName || adminApkUrl) && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-amber-300 dark:border-amber-700 text-[11px] text-slate-700 dark:text-slate-200 space-y-1 shadow-xs">
                         <div className="flex items-center justify-between gap-2 font-bold">
-                          <span className="truncate">{selectedUpdatePackage.fileName}</span>
+                          <span className="truncate flex items-center gap-1.5">
+                            {selectedUpdatePackage?.isApk || adminApkFileName ? (
+                              <Smartphone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            ) : null}
+                            <span>{adminApkFileName || selectedUpdatePackage?.fileName || 'Update package'}</span>
+                          </span>
                           <span className="text-[10px] font-mono text-slate-500 shrink-0">
-                            {(selectedUpdatePackage.fileSizeBytes / 1024).toFixed(1)} KB
+                            {formatApkSize(adminApkSizeBytes || selectedUpdatePackage?.fileSizeBytes)}
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          {isBn
-                            ? `${selectedUpdatePackage.totalFiles}টি ফাইল${selectedUpdatePackage.hasWebBundle ? ' • ওয়েব বিল্ড যাচাইকৃত' : ''}${selectedUpdatePackage.manifest ? ` • ভার্সন v${selectedUpdatePackage.manifest.version}` : ''}`
-                            : `${selectedUpdatePackage.totalFiles} files${selectedUpdatePackage.hasWebBundle ? ' • Web bundle verified' : ''}${selectedUpdatePackage.manifest ? ` • v${selectedUpdatePackage.manifest.version}` : ''}`}
-                        </p>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {adminApkUrl ? `URL: ${adminApkUrl.slice(0, 28)}...` : (isBn ? 'ডিভাইস লোকাল স্টোরেজ ও সরাসরি ডাউনলোডে প্রস্তুত' : 'Ready for direct device download')}
+                          </p>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {(adminApkUrl || adminApkFileName || selectedUpdatePackage?.isApk) && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  sounds.playTap();
+                                  await downloadApkFile({
+                                    url: adminApkUrl,
+                                    fileName: adminApkFileName || selectedUpdatePackage?.fileName || `Protyasha_v${adminNewVersion.trim()}.apk`
+                                  });
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer flex items-center gap-1 shadow-xs"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>{isBn ? 'টেস্ট' : 'Test'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedUpdatePackage(null);
+                                setAdminApkFileName('');
+                                setAdminApkSizeBytes(0);
+                                setAdminApkUrl('');
+                              }}
+                              className="p-1 rounded-md text-slate-400 hover:text-rose-500 cursor-pointer"
+                              title={isBn ? 'বাতিল' : 'Clear'}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2632,6 +2723,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             (updateResult?.latestBuildNumber || 265) + 1,
                             selectedUpdatePackage?.manifest?.buildNumber || 0
                           );
+                          const hasApkPackage = Boolean(adminApkUrl.trim() || adminApkFileName || selectedUpdatePackage?.isApk);
                           const releaseData = {
                             version: adminNewVersion.trim(),
                             buildNumber: newBuild,
@@ -2642,7 +2734,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             featuresEn: selectedUpdatePackage?.manifest?.featuresEn?.length
                               ? selectedUpdatePackage.manifest.featuresEn
                               : ['New update & security patch for all users and admin panels.'],
-                            ...(selectedUpdatePackage
+                            ...(hasApkPackage
+                              ? {
+                                  apkUrl: adminApkUrl.trim() || undefined,
+                                  apkFileName: adminApkFileName || selectedUpdatePackage?.fileName || `Protyasha_v${adminNewVersion.trim()}.apk`,
+                                  apkSizeBytes: adminApkSizeBytes || (selectedUpdatePackage?.isApk ? selectedUpdatePackage.fileSizeBytes : undefined)
+                                }
+                              : {}),
+                            ...(selectedUpdatePackage && !selectedUpdatePackage.isApk
                               ? {
                                   packageFileName: selectedUpdatePackage.fileName,
                                   packageSizeBytes: selectedUpdatePackage.fileSizeBytes,
@@ -2652,6 +2751,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             updatedAt: new Date().toISOString()
                           };
 
+                          if (selectedUpdatePackage?.apkBlob) {
+                            await saveApkFileLocally(
+                              selectedUpdatePackage.apkBlob,
+                              adminApkFileName || selectedUpdatePackage.fileName,
+                              adminNewVersion.trim(),
+                              adminApkUrl.trim()
+                            );
+                          }
+
                           await safeSetDoc(doc(db, 'settings', 'app_version'), releaseData);
 
                           const broadcastRef = doc(db, 'settings', 'broadcast_notifications');
@@ -2659,8 +2767,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           const existingList = bSnap.exists() && Array.isArray(bSnap.data()?.list) ? bSnap.data().list : [];
                           const newNotif = {
                             id: `notif_update_${Date.now()}`,
-                            titleBn: `নতুন অ্যাপ আপডেট প্রকাশিত হয়েছে (v${adminNewVersion.trim()})`,
-                            titleEn: `New App Update Published (v${adminNewVersion.trim()})`,
+                            titleBn: `নতুন অ্যাপ আপডেট প্রকাশিত হয়েছে (v${adminNewVersion.trim()})${hasApkPackage ? ' [APK সহ]' : ''}`,
+                            titleEn: `New App Update Published (v${adminNewVersion.trim()})${hasApkPackage ? ' [with APK]' : ''}`,
                             bodyBn: adminNewFeatures.trim() || 'নতুন সংস্করণ এবং উন্নত ফিচারসমূহ ইনস্টল করতে আপডেট করুন।',
                             bodyEn: releaseData.titleEn,
                             date: new Date().toISOString().split('T')[0],
@@ -2686,7 +2794,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
                           setSelectedUpdatePackage(null);
                           setUpdatePackageError('');
-                          setSuccessToastMessage(isBn ? 'নতুন আপডেট সফলভাবে প্রকাশিত হয়েছে! সকল ইউজার ও এডমিন প্যানেল আপডেট নোটিফিকেশন পাবে।' : 'New update successfully published! All users and admin panel will receive the update notification.');
+                          setSuccessToastMessage(
+                            isBn
+                              ? `নতুন আপডেট সফলভাবে প্রকাশিত হয়েছে!${hasApkPackage ? ' (সরাসরি APK ডাউনলোড সচল)' : ''}`
+                              : `New update successfully published!${hasApkPackage ? ' (Direct APK download active)' : ''}`
+                          );
                           setShowSuccessToast(true);
                           setIsUpdateModalOpen(false);
                           sounds.playSuccess();
@@ -2743,6 +2855,76 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       ? 'সব নতুন ফিচার ও নিরাপত্তা আপডেট সঠিকভাবে চালু আছে।'
                       : 'All new features and security updates are active.'}
                   </p>
+                </div>
+              )}
+
+              {/* Dedicated Android APK Download Card (when APK is available) */}
+              {(updateResult.releaseInfo.apkUrl || updateResult.releaseInfo.apkFileName) && (
+                <div className="p-3.5 rounded-2xl bg-gradient-to-br from-emerald-50 via-teal-50 to-emerald-100/70 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-emerald-900/30 border border-emerald-300 dark:border-emerald-800 shadow-xs space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
+                        <Smartphone className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h5 className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100 flex items-center gap-1.5 flex-wrap">
+                          <span>{isBn ? 'অ্যান্ড্রয়েড APK সরাসরি আপডেট' : 'Android APK Direct Update'}</span>
+                          <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-200 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100 font-extrabold uppercase">
+                            APK
+                          </span>
+                        </h5>
+                        <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-mono truncate">
+                          {updateResult.releaseInfo.apkFileName || `Protyasha_v${updateResult.latestVersion}.apk`}
+                          {updateResult.releaseInfo.apkSizeBytes ? ` • ${formatApkSize(updateResult.releaseInfo.apkSizeBytes)}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 leading-relaxed">
+                    {isBn
+                      ? 'অ্যান্ড্রয়েড অ্যাপ সরাসরি মোবাইলে আপডেট ও ইনস্টল করতে নিচের বাটনে ট্যাপ করে .apk ফাইল ডাউনলোড করুন।'
+                      : 'Download the .apk installation file directly to your Android device to install and update the app.'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isDownloadingApk}
+                    onClick={async () => {
+                      sounds.playTap();
+                      setIsDownloadingApk(true);
+                      try {
+                        const success = await downloadApkFile({
+                          url: updateResult.releaseInfo.apkUrl,
+                          fileName: updateResult.releaseInfo.apkFileName || `Protyasha_v${updateResult.latestVersion}.apk`
+                        });
+                        if (success) {
+                          sounds.playSuccess();
+                          setSuccessToastMessage(isBn ? 'APK ফাইল ডাউনলোড শুরু হয়েছে!' : 'APK download started!');
+                          setShowSuccessToast(true);
+                        } else {
+                          setSuccessToastMessage(isBn ? 'APK ফাইল ডাউনলোড লিংক পাওয়া যায়নি' : 'APK download unavailable');
+                          setShowSuccessToast(true);
+                        }
+                      } catch {
+                        setSuccessToastMessage(isBn ? 'APK ফাইল ডাউনলোডে সমস্যা হয়েছে' : 'Failed to download APK file');
+                        setShowSuccessToast(true);
+                      } finally {
+                        setIsDownloadingApk(false);
+                      }
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold shadow-md shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-75"
+                  >
+                    {isDownloadingApk ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{isBn ? 'APK ডাউনলোড হচ্ছে...' : 'Downloading APK...'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4" />
+                        <span>{isBn ? 'সরাসরি APK ডাউনলোড করুন (.apk)' : 'Direct APK Download (.apk)'}</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               )}
 

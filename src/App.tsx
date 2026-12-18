@@ -88,6 +88,7 @@ import {
   saveAndApplyUiDesign,
   UiDesignConfig
 } from './utils/uiDesignPresets';
+import { applyCloudSheetOverrides } from './portals/billManager/constants';
 
 const TransactionList = React.lazy(() =>
   import('./components/TransactionList').then((m) => ({ default: m.TransactionList }))
@@ -3207,18 +3208,24 @@ export default function App() {
     let unsubscribeVersion: (() => void) | null = null;
     const versionTimer = setTimeout(() => {
       Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db }, { doc, onSnapshot }]) => {
+        .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
           if (!active) return;
-          unsubscribeVersion = onSnapshot(doc(db, 'settings', 'app_version'), async (snap) => {
-            if (!snap.exists()) return;
-            try {
-              const { buildCloudUpdateResult } = await import('./utils/appVersion');
-              const res = buildCloudUpdateResult(snap.data());
-              if (res) {
-                void handleUpdateCheckResult(res, true);
-              }
-            } catch {}
-          });
+          unsubscribeVersion = onSnapshot(
+            doc(db, 'settings', 'app_version'),
+            async (snap) => {
+              if (!snap.exists()) return;
+              try {
+                const { buildCloudUpdateResult } = await import('./utils/appVersion');
+                const res = buildCloudUpdateResult(snap.data());
+                if (res) {
+                  void handleUpdateCheckResult(res, true);
+                }
+              } catch {}
+            },
+            (err) => {
+              handleFirestoreError(err, OperationType.GET, 'settings/app_version');
+            }
+          );
         })
         .catch(() => {});
     }, 1500);
@@ -3920,6 +3927,7 @@ export default function App() {
     let unsubHeroCover: (() => void) | null = null;
     let unsubLoginTheme: (() => void) | null = null;
     let unsubUiDesign: (() => void) | null = null;
+    let unsubBillSheets: (() => void) | null = null;
 
     // Hydrate cached IndexedDB hero cover if localStorage lacked space
     void getPersistentImage('hero_cover').then((cachedHero) => {
@@ -4124,6 +4132,22 @@ export default function App() {
               }
             );
           } catch {}
+          try {
+            unsubBillSheets = onSnapshot(
+              doc(db, 'settings', 'bill_manager_sheets'),
+              (snapshot) => {
+                if (!snapshot.exists()) return;
+                try {
+                  applyCloudSheetOverrides(snapshot.data());
+                } catch (parseErr) {
+                  console.warn('[BillManagerSheets] Snapshot merge skipped:', parseErr);
+                }
+              },
+              (err) => {
+                handleFirestoreError(err, OperationType.GET, 'settings/bill_manager_sheets');
+              }
+            );
+          } catch {}
         })
         .catch(() => {});
     }, 180);
@@ -4138,6 +4162,7 @@ export default function App() {
       if (unsubHeroCover) unsubHeroCover();
       if (unsubLoginTheme) unsubLoginTheme();
       if (unsubUiDesign) unsubUiDesign();
+      if (unsubBillSheets) unsubBillSheets();
     };
   }, []);
 
@@ -8226,7 +8251,10 @@ export default function App() {
                   onAdminLogout={handleAyByayAdminLogout}
                 />
               ) : (
-                <BillManagerPortal onExit={() => closeOverlayViaBack(() => setActivePortal(null))} />
+                <BillManagerPortal
+                  currentUser={user}
+                  onExit={() => closeOverlayViaBack(() => setActivePortal(null))}
+                />
               )}
             </React.Suspense>
           </div>

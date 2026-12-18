@@ -9,9 +9,9 @@ import {
   where,
   serverTimestamp
 } from 'firebase/firestore';
-import { enableNetwork } from 'firebase/firestore';
 import {
   db,
+  ensureFirestoreNetworkEnabled,
   isFirestoreQuotaExceeded,
   setFirestoreQuotaExceeded,
   clearFirestoreQuotaExceeded,
@@ -357,11 +357,7 @@ export async function claimDeviceSession(params: {
   }
 
   // If browser is online, make sure Firestore network isn't paused from a prior offline toggle
-  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-    try {
-      await enableNetwork(db);
-    } catch {}
-  }
+  await ensureFirestoreNetworkEnabled();
 
   try {
     let writtenLoginAt = claimNowMs;

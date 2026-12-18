@@ -6,7 +6,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ALL_MONTHS,
+  applyCloudSheetOverrides,
   AREAS,
+  BILL_SHEET_LINKS_UPDATED_EVENT,
+  clearBillSheetCaches,
   getActiveSheetLink,
   I18N
 } from './constants';
@@ -33,7 +36,10 @@ import {
 } from './utils';
 import { PromoCarousel } from './PromoCarousel';
 import { BillCharts } from './BillCharts';
+import { BillSheetManagerModal } from './BillSheetManagerModal';
 import { safeStorage } from '../../utils/safeStorage';
+import { loadFirebase, loadFirestore } from '../../utils/cloudBridge';
+import { UserSession } from '../../types';
 import {
   APPEARANCE_CHANGED_EVENT,
   loadAppearanceSettings,
@@ -44,6 +50,7 @@ import { AppearanceModal } from '../../components/AppearanceModal';
 import { AboutAppModal } from '../../components/AboutAppModal';
 
 interface BillManagerPortalProps {
+  currentUser?: UserSession | null;
   onExit: () => void;
 }
 
@@ -52,7 +59,11 @@ const DEFAULT_AGGREGATES: MonthlyAggregates = {
   dis: ALL_MONTHS.reduce<Record<string, number>>((acc, m) => ({ ...acc, [m]: 0 }), {})
 };
 
-export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) => {
+export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({
+  currentUser,
+  onExit
+}) => {
+  const isAdmin = currentUser?.role === 'admin';
   const realMonthIndex = new Date().getMonth();
   const initialMonth =
     safeStorage.getItem('selected_month') || ALL_MONTHS[realMonthIndex] || 'অক্টোবর';
@@ -77,6 +88,8 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isAppearanceModalOpen, setIsAppearanceModalOpen] = useState(false);
   const [isAboutAppModalOpen, setIsAboutAppModalOpen] = useState(false);
+  const [isSheetManagerOpen, setIsSheetManagerOpen] = useState(false);
+  const [sheetVersion, setSheetVersion] = useState(0);
   const [isDark, setIsDark] = useState<boolean>(() =>
     resolveEffectiveDark(loadAppearanceSettings().style)
   );
@@ -141,6 +154,7 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
     isSidebarOpen,
     isAppearanceModalOpen,
     isAboutAppModalOpen,
+    isSheetManagerOpen,
     currentView
   });
   backStateRef.current = {
@@ -149,8 +163,15 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
     isSidebarOpen,
     isAppearanceModalOpen,
     isAboutAppModalOpen,
+    isSheetManagerOpen,
     currentView
   };
+
+  useEffect(() => {
+    if (!isAdmin && isSheetManagerOpen) {
+      setIsSheetManagerOpen(false);
+    }
+  }, [isAdmin, isSheetManagerOpen]);
 
   // Initialize Bill Manager root history entry & wire LIFO device Back button
   useEffect(() => {
@@ -167,7 +188,11 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
       const s = backStateRef.current;
       const hState = e.state || window.history.state || {};
 
-      // Layer 1: Appearance / About Modals
+      // Layer 1: Sheet Manager / Appearance / About Modals
+      if (s.isSheetManagerOpen) {
+        setIsSheetManagerOpen(false);
+        return;
+      }
       if (s.isAboutAppModalOpen) {
         setIsAboutAppModalOpen(false);
         return;
@@ -303,6 +328,46 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
       } catch {}
     }
     setIsDuplicateModalOpen(false);
+  }, []);
+
+  const openSheetManager = useCallback(() => {
+    if (!isAdmin) return;
+    const wasSidebarOpen = isSidebarOpen;
+    setIsSidebarOpen(false);
+    setIsSheetManagerOpen(true);
+    try {
+      if (wasSidebarOpen && window.history.state?.appStep === 'bm-overlay') {
+        window.history.replaceState(
+          {
+            appStep: 'bm-overlay',
+            overlayType: 'sheet-manager',
+            billManagerPortal: true,
+            view: backStateRef.current.currentView
+          },
+          ''
+        );
+      } else if (window.history.state?.appStep !== 'bm-overlay') {
+        window.history.pushState(
+          {
+            appStep: 'bm-overlay',
+            overlayType: 'sheet-manager',
+            billManagerPortal: true,
+            view: backStateRef.current.currentView
+          },
+          ''
+        );
+      }
+    } catch {}
+  }, [isAdmin, isSidebarOpen]);
+
+  const closeSheetManager = useCallback(() => {
+    if (window.history.state?.appStep === 'bm-overlay' && window.history.state?.overlayType === 'sheet-manager') {
+      try {
+        window.history.back();
+        return;
+      } catch {}
+    }
+    setIsSheetManagerOpen(false);
   }, []);
 
   // Load current sheet data with instant cache hydration (Stale-While-Revalidate) + fast CSV fetch
@@ -448,10 +513,43 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
     [showToast]
   );
 
-  // Fetch current view whenever service or month changes
+  // Fetch latest Google Sheet overrides from Firestore on portal open + listen for live updates
   useEffect(() => {
-    void loadData(currentNet, currentMonth, true, false);
-  }, [currentNet, currentMonth, loadData]);
+    if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+    let active = true;
+    void Promise.all([loadFirebase(), loadFirestore()])
+      .then(async ([{ db }, { doc, getDoc }]) => {
+        if (!active) return;
+        try {
+          const snap = await getDoc(doc(db, 'settings', 'bill_manager_sheets'));
+          if (active && snap.exists()) {
+            applyCloudSheetOverrides(snap.data());
+          }
+        } catch {}
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleSheetLinksUpdated = () => {
+      setMonthlyAggregates({
+        net: { ...DEFAULT_AGGREGATES.net },
+        dis: { ...DEFAULT_AGGREGATES.dis }
+      });
+      setSheetVersion((v) => v + 1);
+    };
+    window.addEventListener(BILL_SHEET_LINKS_UPDATED_EVENT, handleSheetLinksUpdated);
+    return () => window.removeEventListener(BILL_SHEET_LINKS_UPDATED_EVENT, handleSheetLinksUpdated);
+  }, []);
+
+  // Fetch current view whenever service, month, or sheet links change
+  useEffect(() => {
+    void loadData(currentNet, currentMonth, sheetVersion === 0, sheetVersion > 0);
+  }, [currentNet, currentMonth, sheetVersion, loadData]);
 
   // Deferred & batched background preloader for annual monthly revenue bar chart (never competes with initial load)
   useEffect(() => {
@@ -551,7 +649,7 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
       window.clearTimeout(preloadTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasInitialSheetLoaded]);
+  }, [hasInitialSheetLoaded, sheetVersion]);
 
   // Online / Offline listeners
   useEffect(() => {
@@ -917,6 +1015,23 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
             </svg>
             <span className="bm-side-label">{dict.dueBills}</span>
           </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="bm-sidebar-item"
+              onClick={openSheetManager}
+              title={lang === 'bn' ? 'গুগল শিট লিংক যোগ বা বাদ দিন' : 'Manage Google Sheet Links'}
+            >
+              <svg className="bm-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+              <span className="bm-side-label">
+                {lang === 'bn' ? 'শিট লিংক ম্যানেজার' : 'Sheet Links'}
+              </span>
+            </button>
+          )}
         </nav>
 
         <div className="bm-sidebar-bottom">
@@ -1127,6 +1242,34 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
               <span style={{ fontWeight: 700 }}>ডুপ্লিকেট চেক</span>
             </button>
 
+            {isAdmin && (
+              <button
+                type="button"
+                className="bm-header-btn"
+                onClick={openSheetManager}
+                title={lang === 'bn' ? 'এডমিন শিট লিংক ম্যানেজার' : 'Admin Sheet Link Manager'}
+                style={{
+                  background: 'var(--bm-primary-soft)',
+                  color: 'var(--bm-primary)',
+                  borderColor: 'var(--bm-primary)'
+                }}
+              >
+                <svg
+                  style={{ width: 14, height: 14, flexShrink: 0 }}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                >
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+                <span style={{ fontWeight: 800 }}>
+                  {lang === 'bn' ? 'শিট লিংক' : 'Sheet Links'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               className="bm-header-btn bm-header-btn-refresh bm-mobile-only-btn"
@@ -1182,10 +1325,34 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
               fontSize: 12,
               fontWeight: 600,
               background: statusNotice.tone === 'error' ? '#fee2e2' : '#fef3c7',
-              color: statusNotice.tone === 'error' ? '#991b1b' : '#92400e'
+              color: statusNotice.tone === 'error' ? '#991b1b' : '#92400e',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8
             }}
           >
-            {statusNotice.message}
+            <span>{statusNotice.message}</span>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={openSheetManager}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 8,
+                  border: '1px solid currentColor',
+                  background: 'rgba(255,255,255,0.65)',
+                  color: 'inherit',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit'
+                }}
+              >
+                🔗 শিট লিংক যোগ / পরিবর্তন করুন
+              </button>
+            )}
           </div>
         )}
 
@@ -2007,6 +2174,23 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({ onExit }) 
           </div>
         )}
       </div>
+
+      {isAdmin && (
+        <BillSheetManagerModal
+          isOpen={isSheetManagerOpen}
+          initialService={currentNet}
+          initialMonth={currentMonth}
+          adminName={currentUser?.name}
+          onClose={closeSheetManager}
+          onLinksChanged={(affectedService, affectedMonth) => {
+            clearBillSheetCaches(affectedService, affectedMonth);
+            if (affectedService === currentNet && affectedMonth === currentMonth) {
+              void loadData(currentNet, currentMonth, false, true);
+            }
+          }}
+          showToast={showToast}
+        />
+      )}
 
       <AppearanceModal
         isOpen={isAppearanceModalOpen}

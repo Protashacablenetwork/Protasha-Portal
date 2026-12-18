@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.9.3';
-export const CURRENT_BUILD_NUMBER = 293;
+export const CURRENT_APP_VERSION = '2.9.5';
+export const CURRENT_BUILD_NUMBER = 295;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -16,23 +16,26 @@ export interface AppVersionInfo {
   titleEn: string;
   featuresBn: string[];
   featuresEn: string[];
+  apkUrl?: string;
+  apkFileName?: string;
+  apkSizeBytes?: number;
 }
 
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-17',
-  titleBn: '১০টি ফুল-অ্যাপ UI ডিজাইন স্টুডিও ও ৩০ দিনের স্মার্ট লগ আপডেট',
-  titleEn: '10-Preset Full-App UI Design Studio & 30-Day Smart Logs Update',
+  releaseDate: '2026-12-18',
+  titleBn: 'বিল ম্যানেজার শিট কন্ট্রোল ও অ্যানিমেটেড আপডেট অভিজ্ঞতা',
+  titleEn: 'Bill Manager Sheet Control & Animated Update Experience',
   featuresBn: [
-    'এডমিন প্যানেল থেকে পুরো অ্যাপের ড্যাশবোর্ড কার্ড, হেডার, ব্যালেন্স ও নেভবারসহ ১০টি UI ডিজাইন পরিবর্তনের সুবিধা যুক্ত হয়েছে',
-    'ব্যবহারকারী সেশন লগ, অডিট লগ, সিস্টেম রেকর্ড ও নোটিফিকেশনে স্বয়ংক্রিয় ৩০ দিনের রোলিং ডেটা ফিল্টার যুক্ত হয়েছে',
-    'মোবাইল চ্যাট কিবোর্ড হ্যান্ডলিং ও দৈনিক গড় ব্যবহার সময় বিশ্লেষণ আরও উন্নত করা হয়েছে'
+    'বিল ম্যানেজার প্রো-এর ভেতরেই শুধুমাত্র এডমিনের জন্য গুগল শিট লিংক যোগ, টেস্ট, পরিবর্তন ও বাদ দেওয়ার ফিচার যুক্ত হয়েছে',
+    'অ্যাপ আপডেট পপ-আপে লাইভ অ্যানিমেটেড রকেট ও সরাসরি APK ডাউনলোড অভিজ্ঞতা আরও উন্নত করা হয়েছে',
+    'ক্লাউড সিংক স্থিতিশীলতা, অফলাইন রিকভারি এবং ১০টি UI ডিজাইন প্রিসেট আরও দ্রুত করা হয়েছে'
   ],
   featuresEn: [
-    'Added Admin UI Design Studio with 10 distinct full-app dashboard & card layout presets synced across devices',
-    'Enforced rolling 30-day data retention across session logs, audit logs, system records, and notifications',
-    'Improved mobile chat input keyboard lock behavior and daily average app usage duration calculations'
+    'Added Admin-only Google Sheet link manager (add, test, edit, remove, and cloud-sync) inside Bill Manager Pro',
+    'Upgraded the in-app update popup with live animated rocket effects and seamless direct APK download',
+    'Enhanced cloud sync resilience, offline recovery, and 10 full-app UI Design Studio performance'
   ]
 };
 
@@ -76,7 +79,10 @@ export function normalizeVersionInfo(raw: any): AppVersionInfo | null {
     titleBn: typeof raw.titleBn === 'string' && raw.titleBn ? raw.titleBn : CURRENT_RELEASE_INFO.titleBn,
     titleEn: typeof raw.titleEn === 'string' && raw.titleEn ? raw.titleEn : CURRENT_RELEASE_INFO.titleEn,
     featuresBn: Array.isArray(raw.featuresBn) ? raw.featuresBn.filter((x: any) => typeof x === 'string') : [],
-    featuresEn: Array.isArray(raw.featuresEn) ? raw.featuresEn.filter((x: any) => typeof x === 'string') : []
+    featuresEn: Array.isArray(raw.featuresEn) ? raw.featuresEn.filter((x: any) => typeof x === 'string') : [],
+    apkUrl: typeof raw.apkUrl === 'string' && raw.apkUrl.trim() ? raw.apkUrl.trim() : undefined,
+    apkFileName: typeof raw.apkFileName === 'string' && raw.apkFileName.trim() ? raw.apkFileName.trim() : undefined,
+    apkSizeBytes: typeof raw.apkSizeBytes === 'number' && raw.apkSizeBytes > 0 ? raw.apkSizeBytes : undefined
   };
 }
 
@@ -218,13 +224,19 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
         ...bestInfo,
         ...candidate,
         featuresBn: candidate.featuresBn.length > 0 ? candidate.featuresBn : bestInfo.featuresBn,
-        featuresEn: candidate.featuresEn.length > 0 ? candidate.featuresEn : bestInfo.featuresEn
+        featuresEn: candidate.featuresEn.length > 0 ? candidate.featuresEn : bestInfo.featuresEn,
+        apkUrl: candidate.apkUrl || bestInfo.apkUrl,
+        apkFileName: candidate.apkFileName || bestInfo.apkFileName,
+        apkSizeBytes: candidate.apkSizeBytes || bestInfo.apkSizeBytes
       };
-    } else if (cmp === 0 && candidate.buildNumber === bestInfo.buildNumber && candidate.featuresBn.length > bestInfo.featuresBn.length) {
+    } else if (cmp === 0 && candidate.buildNumber === bestInfo.buildNumber) {
       bestInfo = {
         ...bestInfo,
-        featuresBn: candidate.featuresBn,
-        featuresEn: candidate.featuresEn.length > 0 ? candidate.featuresEn : bestInfo.featuresEn
+        featuresBn: candidate.featuresBn.length > bestInfo.featuresBn.length ? candidate.featuresBn : bestInfo.featuresBn,
+        featuresEn: candidate.featuresEn.length > 0 ? candidate.featuresEn : bestInfo.featuresEn,
+        apkUrl: candidate.apkUrl || bestInfo.apkUrl,
+        apkFileName: candidate.apkFileName || bestInfo.apkFileName,
+        apkSizeBytes: candidate.apkSizeBytes || bestInfo.apkSizeBytes
       };
     }
   }
@@ -329,9 +341,11 @@ export interface ParsedUpdatePackageInfo {
   fileName: string;
   fileSizeBytes: number;
   isZip: boolean;
+  isApk?: boolean;
   totalFiles: number;
   hasWebBundle: boolean;
   manifest: AppVersionInfo | null;
+  apkBlob?: Blob;
 }
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array | null> {
@@ -350,6 +364,20 @@ async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array | nul
 
 export async function parseUpdatePackageFile(file: File): Promise<ParsedUpdatePackageInfo> {
   const lowerName = (file.name || '').toLowerCase();
+
+  // 1. Direct APK file (.apk)
+  if (lowerName.endsWith('.apk')) {
+    return {
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      isZip: true,
+      isApk: true,
+      totalFiles: 1,
+      hasWebBundle: false,
+      manifest: null,
+      apkBlob: file
+    };
+  }
 
   if (lowerName.endsWith('.json')) {
     const text = await file.text();

@@ -1,17 +1,17 @@
 {
-  "version": "2.9.3",
-  "buildNumber": 293,
-  "releaseDate": "2026-12-17",
-  "titleBn": "১০টি ফুল-অ্যাপ UI ডিজাইন স্টুডিও ও ৩০ দিনের স্মার্ট লগ আপডেট",
-  "titleEn": "10-Preset Full-App UI Design Studio & 30-Day Smart Logs Update",
+  "version": "2.9.5",
+  "buildNumber": 295,
+  "releaseDate": "2026-12-18",
+  "titleBn": "বিল ম্যানেজার শিট কন্ট্রোল ও অ্যানিমেটেড আপডেট অভিজ্ঞতা",
+  "titleEn": "Bill Manager Sheet Control & Animated Update Experience",
   "featuresBn": [
-    "এডমিন প্যানেল থেকে পুরো অ্যাপের ড্যাশবোর্ড কার্ড, হেডার, ব্যালেন্স ও নেভবারসহ ১০টি UI ডিজাইন পরিবর্তনের সুবিধা যুক্ত হয়েছে",
-    "ব্যবহারকারী সেশন লগ, অডিট লগ, সিস্টেম রেকর্ড ও নোটিফিকেশনে স্বয়ংক্রিয় ৩০ দিনের রোলিং ডেটা ফিল্টার যুক্ত হয়েছে",
-    "মোবাইল চ্যাট কিবোর্ড হ্যান্ডলিং ও দৈনিক গড় ব্যবহার সময় বিশ্লেষণ আরও উন্নত করা হয়েছে"
+    "বিল ম্যানেজার প্রো-এর ভেতরেই শুধুমাত্র এডমিনের জন্য গুগল শিট লিংক যোগ, টেস্ট, পরিবর্তন ও বাদ দেওয়ার ফিচার যুক্ত হয়েছে",
+    "অ্যাপ আপডেট পপ-আপে লাইভ অ্যানিমেটেড রকেট ও সরাসরি APK ডাউনলোড অভিজ্ঞতা আরও উন্নত করা হয়েছে",
+    "ক্লাউড সিংক স্থিতিশীলতা, অফলাইন রিকভারি এবং ১০টি UI ডিজাইন প্রিসেট আরও দ্রুত করা হয়েছে"
   ],
   "featuresEn": [
-    "Added Admin UI Design Studio with 10 distinct full-app dashboard & card layout presets synced across devices",
-    "Enforced rolling 30-day data retention across session logs, audit logs, system records, and notifications",
-    "Improved mobile chat input keyboard lock behavior and daily average app usage duration calculations"
+    "Added Admin-only Google Sheet link manager (add, test, edit, remove, and cloud-sync) inside Bill Manager Pro",
+    "Upgraded the in-app update popup with live animated rocket effects and seamless direct APK download",
+    "Enhanced cloud sync resilience, offline recovery, and 10 full-app UI Design Studio performance"
   ]
 }
