@@ -82,9 +82,25 @@ export const WEATHER_DAILY_SLOTS: WeatherSlotConfig[] = [
   }
 ];
 
+export function formatLocalWeatherYMD(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function getCurrentSlot(hour: number): WeatherSlotConfig {
   const slot = WEATHER_DAILY_SLOTS.find(s => hour >= s.startHour && hour < s.endHour);
   return slot || WEATHER_DAILY_SLOTS[0];
+}
+
+/**
+ * Checks whether a weather slot ID (e.g. 'night', 'late_night', 'morning_dawn')
+ * is still relevant for the current local hour, preventing stale night weather
+ * alerts from appearing in the notification bar in the morning.
+ */
+export function isWeatherSlotCurrentlyValid(slotId: string, now: Date = new Date()): boolean {
+  const slot = WEATHER_DAILY_SLOTS.find((s) => s.id === slotId);
+  if (!slot) return true;
+  const h = now.getHours();
+  return h >= slot.startHour && h < slot.endHour;
 }
 
 /**
@@ -150,8 +166,8 @@ Safety Guidelines:
     };
   }
 
-  // Regular scheduled daily broadcast
-  const isNightSlot = slot.id === 'late_night' || slot.id === 'night' || slot.id === 'evening' || !weather.isDay;
+  // Regular scheduled daily broadcast — follow actual slot time strictly
+  const isNightSlot = slot.id === 'late_night' || slot.id === 'night' || slot.id === 'evening';
   const slotIcon = isNightSlot ? '🌙' : '🌤️';
 
   let adviceBn = '';
@@ -204,7 +220,7 @@ Safety Guidelines:
   const broadcastBodyEn = `【${weather.cityEn} Weather Bulletin】\nCondition: ${weather.conditionEn} | Temp: ${weather.currentTemp}°C (H: ${weather.daily[0]?.tempMax}°C / L: ${weather.daily[0]?.tempMin}°C) | Wind: ${weather.windSpeed} km/h | Humidity: ${weather.humidity}%.`;
 
   return {
-    id: `weather-slot-${slot.id}-${now.toISOString().split('T')[0]}`,
+    id: `weather-slot-${slot.id}-${formatLocalWeatherYMD(now)}`,
     titleBn: `${slotIcon} ${slot.nameBn}: ${weather.cityBn} (${tempBn})`,
     titleEn: `${slotIcon} ${slot.nameEn}: ${weather.cityEn} (${weather.currentTemp}°C)`,
     bodyBn: broadcastBodyBn,
@@ -233,7 +249,7 @@ export function checkAndGenerateWeatherNotifications(
 ): { updatedNotifications: NotificationItem[]; newlyAdded: NotificationItem | null } {
   const now = new Date();
   const currentHour = now.getHours();
-  const todayStr = now.toISOString().split('T')[0];
+  const todayStr = formatLocalWeatherYMD(now);
   const slot = getCurrentSlot(currentHour);
   const citySlug = (weather.cityEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
 

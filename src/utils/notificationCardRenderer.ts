@@ -173,12 +173,14 @@ export function buildCardPayloadFromNotificationItem(item: NotificationItem): No
   if (isFasting && sData) {
     const slotLabel =
       sData.slotType === 'sehri_reminder'
-        ? 'সেহরি রিমাইন্ডার'
-        : sData.slotType === 'iftar_reminder'
-          ? 'ইফতার রিমাইন্ডার'
-          : sData.slotType === 'iftar_time'
-            ? 'ইফতারের সময়'
-            : 'সেহরি ও ইফতার সময়সূচী';
+        ? 'সেহরি কাউন্টডাউন'
+        : sData.slotType === 'sehri_time'
+          ? 'সেহরি শেষ'
+          : sData.slotType === 'iftar_reminder'
+            ? 'ইফতার কাউন্টডাউন'
+            : sData.slotType === 'iftar_time'
+              ? 'ইফতারের সময়'
+              : 'সেহরি ও ইফতার সময়সূচী';
 
     return {
       categoryLabel: slotLabel,

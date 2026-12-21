@@ -1,12 +1,13 @@
-import React, { useState } from 'react';
-import { Download, Loader2, RefreshCw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react';
 import { Language } from '../types';
 import { sounds } from '../utils/audio';
 import {
   UpdateCheckResult,
   applyAppUpdateAndReload,
   markUpdateNotified,
-  markVersionFeaturesAcknowledged
+  skipUpdateVersion,
+  snoozeUpdateVersion
 } from '../utils/appVersion';
 import { downloadApkFile, formatApkSize } from '../utils/apkStorage';
 import { showToast } from '../utils/uiFeedback';
@@ -29,9 +30,51 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
   const [isApplying, setIsApplying] = useState(false);
   const [isDownloadingApk, setIsDownloadingApk] = useState(false);
 
+  const handleLater = () => {
+    if (isApplying || isDownloadingApk) return;
+    sounds.playTap();
+    if (!isPreview && updateResult && updateResult.status === 'update_available') {
+      snoozeUpdateVersion(updateResult);
+      showToast(
+        lang === 'bn'
+          ? 'আপডেট রিমাইন্ডার পরে দেখানো হবে'
+          : 'Update reminder saved for later',
+        'info'
+      );
+    }
+    onLater();
+  };
+
+  const handleSkip = () => {
+    if (isApplying || isDownloadingApk) return;
+    sounds.playTap();
+    if (!isPreview && updateResult && updateResult.status === 'update_available') {
+      skipUpdateVersion(updateResult);
+      showToast(
+        lang === 'bn'
+          ? `v${updateResult.latestVersion} আপডেট নোটিশ বাদ দেওয়া হয়েছে`
+          : `Skipped update notice for v${updateResult.latestVersion}`,
+        'info'
+      );
+    }
+    onSkip();
+  };
+
+  useEffect(() => {
+    if (!updateResult) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isApplying && !isDownloadingApk) {
+        handleLater();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   if (!updateResult) return null;
 
   const isBn = lang === 'bn';
+  const isUpToDate = !isPreview && updateResult.status === 'up_to_date';
   const hasApk = Boolean(
     updateResult.releaseInfo.apkUrl || updateResult.releaseInfo.apkFileName
   );
@@ -63,7 +106,7 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
       return;
     }
     setIsDownloadingApk(true);
-    markVersionFeaturesAcknowledged(updateResult.releaseInfo);
+    skipUpdateVersion(updateResult);
     markUpdateNotified(updateResult);
 
     try {
@@ -101,39 +144,74 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
       return;
     }
     setIsApplying(true);
-    markVersionFeaturesAcknowledged(updateResult.releaseInfo);
+    skipUpdateVersion(updateResult);
     markUpdateNotified(updateResult);
 
-    // If an APK is provided and user clicked the main download, trigger APK download too
-    if (hasApk) {
-      void downloadApkFile({
-        url: updateResult.releaseInfo.apkUrl,
-        fileName: updateResult.releaseInfo.apkFileName || `Protyasha_v${updateResult.latestVersion}.apk`
-      });
+    try {
+      // If an APK is provided and user clicked the main download, trigger APK download too
+      if (hasApk) {
+        void downloadApkFile({
+          url: updateResult.releaseInfo.apkUrl,
+          fileName: updateResult.releaseInfo.apkFileName || `Protyasha_v${updateResult.latestVersion}.apk`
+        });
+      }
+
+      await applyAppUpdateAndReload();
+    } catch {
+      setIsApplying(false);
+      showToast(
+        isBn ? 'আপডেট করতে সমস্যা হয়েছে, আবার চেষ্টা করুন' : 'Update failed, please try again',
+        'error'
+      );
     }
-
-    await applyAppUpdateAndReload();
   };
 
-  const handleLater = () => {
-    sounds.playTap();
-    onLater();
-  };
-
-  const handleSkip = () => {
-    sounds.playTap();
-    if (!isPreview) {
-      markVersionFeaturesAcknowledged(updateResult.releaseInfo);
-      markUpdateNotified(updateResult);
-    }
-    onSkip();
-  };
+  if (isUpToDate) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isBn ? 'অ্যাপ আপডেট অবস্থা' : 'App Update Status'}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) handleLater();
+        }}
+        className="fixed inset-0 z-[240] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-5 animate-in fade-in duration-200 select-none"
+      >
+        <div className="relative w-full max-w-[340px] rounded-[28px] bg-white dark:bg-slate-900 px-6 pt-14 pb-6 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.45)] border border-emerald-100 dark:border-emerald-900/60 text-center overflow-visible animate-in zoom-in-95 duration-200 mt-8">
+          <div className="absolute -top-11 left-1/2 -translate-x-1/2 w-[88px] h-[88px] rounded-full bg-emerald-100 dark:bg-emerald-950 flex items-center justify-center shadow-[0_8px_24px_rgba(16,185,129,0.28)] border-4 border-white dark:border-slate-900">
+            <CheckCircle2 className="w-11 h-11 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <h2 className="text-[20px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug">
+            {isBn ? 'সর্বশেষ ভার্সনে আপডেট করা আছে!' : "You're Up to Date!"}
+          </h2>
+          <div className="inline-flex items-center justify-center px-4 py-1.5 mt-3 rounded-full bg-emerald-50 dark:bg-emerald-950/75 text-emerald-700 dark:text-emerald-300 text-sm font-bold tracking-wide border border-emerald-200/80 dark:border-emerald-800/60">
+            Ver.{updateResult.currentVersion}
+          </div>
+          <p className="mt-3 text-[13px] leading-relaxed font-medium text-slate-600 dark:text-slate-300">
+            {isBn
+              ? 'আপনার অ্যাপটি ইতোমধ্যেই সর্বশেষ সংস্করণে রয়েছে এবং সকল নতুন ফিচার সক্রিয় আছে।'
+              : 'Your app is already running the latest version with all new features active.'}
+          </p>
+          <button
+            type="button"
+            onClick={handleLater}
+            className="mt-6 w-full h-11 rounded-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white font-bold text-sm shadow-md shadow-emerald-600/30 transition-all cursor-pointer"
+          >
+            {isBn ? 'ঠিক আছে' : 'Awesome, Got it'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={isBn ? 'নতুন অ্যাপ আপডেট' : 'New App Update'}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleLater();
+      }}
       className="fixed inset-0 z-[240] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-5 animate-in fade-in duration-200 select-none"
     >
       <div className="relative w-full max-w-[340px] rounded-[28px] bg-white dark:bg-slate-900 px-6 pt-14 pb-6 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.45)] border border-slate-100/80 dark:border-slate-800 text-center overflow-visible animate-in zoom-in-95 duration-200 mt-8">
@@ -301,20 +379,20 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
         )}
 
         {/* Bottom Text Actions: Later & Skip */}
-        <div className="mt-5 flex items-center justify-around px-2">
+        <div className="mt-4 flex items-center justify-around px-2">
           <button
             type="button"
-            disabled={isApplying}
+            disabled={isApplying || isDownloadingApk}
             onClick={handleLater}
-            className="text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 py-1 px-4 cursor-pointer transition-colors disabled:opacity-50"
+            className="text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 py-2 px-5 rounded-xl cursor-pointer transition-colors disabled:opacity-50"
           >
             {isBn ? 'পরে' : 'Later'}
           </button>
           <button
             type="button"
-            disabled={isApplying}
+            disabled={isApplying || isDownloadingApk}
             onClick={handleSkip}
-            className="text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 py-1 px-4 cursor-pointer transition-colors disabled:opacity-50"
+            className="text-sm font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 py-2 px-5 rounded-xl cursor-pointer transition-colors disabled:opacity-50"
           >
             {isBn ? 'বাদ দিন' : 'Skip'}
           </button>

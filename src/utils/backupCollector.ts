@@ -1,6 +1,11 @@
 import { db, staffDb, safeSetDoc, safeDeleteDoc } from './firebase';
 import { collection, doc, getDocs, getDoc } from 'firebase/firestore';
 import { safeStorage } from './safeStorage';
+import {
+  isE2eeSupported,
+  openCloudBackupPayload,
+  sealCloudBackupPayload
+} from './e2eeCrypto';
 
 export interface CloudBackupMeta {
   lastBackupAt: string;
@@ -13,11 +18,16 @@ export interface CloudBackupMeta {
   accountEmail?: string;
   source: 'cloud' | 'drive' | 'local';
   exportedBy?: string;
+  isEncrypted?: boolean;
+  encryptionAlgo?: string;
+  encryptionMode?: 'master' | 'device';
+  encryptionKeyId?: string;
+  integritySha256?: string;
 }
 
 export const LAST_BACKUP_META_KEY = 'protyasha_last_backup_meta';
 export const AUTO_BACKUP_ENABLED_KEY = 'protyasha_auto_backup_enabled';
-const CLOUD_CHUNK_SIZE = 650000;
+const CLOUD_CHUNK_SIZE = 450000;
 
 export function getAutoBackupEnabled(): boolean {
   try {
@@ -99,6 +109,10 @@ export async function collectMasterBackupData(currentUser?: any) {
     cloudTickets,
     cloudAttendance,
     cloudPopupNotices,
+    cloudRecycleBin,
+    cloudIpLogs,
+    cloudPresence,
+    cloudSecurityThreats,
     ayConfigSnap,
     serviceControl,
     broadcastNotifications,
@@ -108,6 +122,12 @@ export async function collectMasterBackupData(currentUser?: any) {
     quickHisabSummary,
     systemLockDoc,
     securityBlocklistDoc,
+    billManagerSheetsDoc,
+    heroCoverDoc,
+    loginThemeDoc,
+    uiDesignDoc,
+    staffAttendanceLinksDoc,
+    appVersionDoc,
   ] = await Promise.all([
     readCollection('staff'),
     readCollection('ay_byay_salaries'),
@@ -123,6 +143,10 @@ export async function collectMasterBackupData(currentUser?: any) {
     readCollection('support_tickets'),
     readCollection('staff_attendance'),
     readCollection('popup_notices'),
+    readCollection('recycle_bin'),
+    isSubAdmin ? Promise.resolve([]) : readCollection('ip_access_logs'),
+    isSubAdmin ? Promise.resolve([]) : readCollection('app_presence'),
+    isSubAdmin ? Promise.resolve([]) : readCollection('security_threats'),
     getDoc(doc(staffDb, 'ay_byay_config', 'main'))
       .then((s) => (s.exists() ? s.data() : null))
       .catch(() => null),
@@ -134,6 +158,12 @@ export async function collectMasterBackupData(currentUser?: any) {
     readSettingsDoc('quick_hisab_summary'),
     readSettingsDoc('system_lock'),
     readSettingsDoc('security_blocklist'),
+    readSettingsDoc('bill_manager_sheets'),
+    readSettingsDoc('hero_cover'),
+    readSettingsDoc('login_theme_config'),
+    readSettingsDoc('ui_design_config'),
+    readSettingsDoc('staff_attendance_links'),
+    readSettingsDoc('app_version'),
   ]);
 
   const filteredStaff = isSubAdmin
@@ -172,11 +202,13 @@ export async function collectMasterBackupData(currentUser?: any) {
     cloudOwners.length +
     filteredInventory.length +
     cloudTickets.length +
-    cloudAttendance.length;
+    cloudAttendance.length +
+    cloudPopupNotices.length +
+    cloudRecycleBin.length;
 
   const masterPackage = {
     appName: 'প্রত্যাশা ক্যাবল নেটওয়ার্ক - ক্লাউড মাস্টার ব্যাকআপ',
-    backupVersion: '3.1',
+    backupVersion: '3.2',
     exportedAt: new Date().toISOString(),
     exportedBy: currentUser?.email || currentUser?.gmail || currentUser?.phone || 'admin',
     isPartial: isSubAdmin,
@@ -186,6 +218,7 @@ export async function collectMasterBackupData(currentUser?: any) {
       transactionsCount: filteredMainTxns.length + filteredAyTxns.length,
       notesAndRecordsCount,
       usersCount: isSubAdmin ? 0 : cloudUsers.length,
+      recycleBinCount: cloudRecycleBin.length,
     },
     firestore: {
       staff: filteredStaff,
@@ -202,6 +235,10 @@ export async function collectMasterBackupData(currentUser?: any) {
       support_tickets: cloudTickets,
       staff_attendance: cloudAttendance,
       popup_notices: cloudPopupNotices,
+      recycle_bin: cloudRecycleBin,
+      ip_access_logs: cloudIpLogs,
+      app_presence: cloudPresence,
+      security_threats: cloudSecurityThreats,
       ay_byay_config: ayConfigSnap,
     },
     settings: {
@@ -213,6 +250,12 @@ export async function collectMasterBackupData(currentUser?: any) {
       quick_hisab_summary: quickHisabSummary,
       system_lock: systemLockDoc,
       security_blocklist: securityBlocklistDoc,
+      bill_manager_sheets: billManagerSheetsDoc,
+      hero_cover: heroCoverDoc,
+      login_theme_config: loginThemeDoc,
+      ui_design_config: uiDesignDoc,
+      staff_attendance_links: staffAttendanceLinksDoc,
+      app_version: appVersionDoc,
     },
     ayByayData: {
       transactions: filteredAyTxns,
@@ -239,8 +282,11 @@ export function computeBackupStats(masterData: any, source: 'cloud' | 'drive' | 
   const invCount = Array.isArray(fs.ay_byay_inventory) ? fs.ay_byay_inventory.length : 0;
   const ticketCount = Array.isArray(fs.support_tickets) ? fs.support_tickets.length : 0;
   const attCount = Array.isArray(fs.staff_attendance) ? fs.staff_attendance.length : 0;
+  const popupCount = Array.isArray(fs.popup_notices) ? fs.popup_notices.length : 0;
+  const binCount = Array.isArray(fs.recycle_bin) ? fs.recycle_bin.length : 0;
   const transactionsCount = mainCount + ayCount;
-  const notesAndRecordsCount = staffCount + salariesCount + ownersCount + invCount + ticketCount + attCount;
+  const notesAndRecordsCount =
+    staffCount + salariesCount + ownersCount + invCount + ticketCount + attCount + popupCount + binCount;
 
   return {
     lastBackupAt: masterData?.exportedAt || new Date().toISOString(),
@@ -264,15 +310,38 @@ export async function saveCloudBackupSnapshot(
   masterData: any,
   options?: { accountEmail?: string; source?: 'cloud' | 'drive' | 'local' }
 ): Promise<CloudBackupMeta> {
-  const serialized = JSON.stringify(masterData);
+  let serialized = JSON.stringify(masterData);
+  let encryptionMeta: {
+    isEncrypted: boolean;
+    encryptionAlgo?: string;
+    encryptionMode?: 'master' | 'device';
+    encryptionKeyId?: string;
+    integritySha256?: string;
+  } = { isEncrypted: false };
+
+  if (isE2eeSupported()) {
+    const sealed = await sealCloudBackupPayload(masterData);
+    serialized = sealed.serializedEnvelope;
+    encryptionMeta = {
+      isEncrypted: true,
+      encryptionAlgo: sealed.algo,
+      encryptionMode: sealed.mode,
+      encryptionKeyId: sealed.keyId,
+      integritySha256: sealed.integritySha256,
+    };
+  }
+
   const chunks: string[] = [];
   for (let i = 0; i < serialized.length; i += CLOUD_CHUNK_SIZE) {
     chunks.push(serialized.slice(i, i + CLOUD_CHUNK_SIZE));
   }
   if (chunks.length === 0) chunks.push('{}');
 
-  const meta = computeBackupStats(masterData, options?.source || 'cloud', options?.accountEmail);
-  meta.chunkCount = chunks.length;
+  const meta: CloudBackupMeta = {
+    ...computeBackupStats(masterData, options?.source || 'cloud', options?.accountEmail),
+    chunkCount: chunks.length,
+    ...encryptionMeta,
+  };
 
   // Read old chunk count to clean up stale tail chunks if backup shrank
   let prevChunkCount = 0;
@@ -289,6 +358,7 @@ export async function saveCloudBackupSnapshot(
       chunkIndex: idx,
       totalChunks: chunks.length,
       payload: chunks[idx],
+      isEncrypted: encryptionMeta.isEncrypted,
       updatedAt: meta.lastBackupAt,
     });
   }
@@ -309,6 +379,11 @@ export async function saveCloudBackupSnapshot(
     accountEmail: meta.accountEmail || '',
     source: meta.source,
     exportedBy: meta.exportedBy || 'admin',
+    isEncrypted: Boolean(encryptionMeta.isEncrypted),
+    encryptionAlgo: encryptionMeta.encryptionAlgo || '',
+    encryptionMode: encryptionMeta.encryptionMode || '',
+    encryptionKeyId: encryptionMeta.encryptionKeyId || '',
+    integritySha256: encryptionMeta.integritySha256 || '',
     updatedAt: meta.lastBackupAt,
   });
 
@@ -332,6 +407,11 @@ export async function fetchCloudBackupMeta(): Promise<CloudBackupMeta | null> {
       accountEmail: d.accountEmail || undefined,
       source: d.source || 'cloud',
       exportedBy: d.exportedBy || undefined,
+      isEncrypted: Boolean(d.isEncrypted),
+      encryptionAlgo: d.encryptionAlgo || undefined,
+      encryptionMode: d.encryptionMode || undefined,
+      encryptionKeyId: d.encryptionKeyId || undefined,
+      integritySha256: d.integritySha256 || undefined,
     };
     saveStoredBackupMeta(meta);
     return meta;
@@ -340,7 +420,7 @@ export async function fetchCloudBackupMeta(): Promise<CloudBackupMeta | null> {
   }
 }
 
-export async function downloadCloudBackupSnapshot(): Promise<any | null> {
+export async function downloadCloudBackupSnapshot(overridePassphrase?: string): Promise<any | null> {
   const metaSnap = await getDoc(doc(db, 'cloud_backups', 'latest_meta'));
   if (!metaSnap.exists()) return null;
   const meta = metaSnap.data() as any;
@@ -354,5 +434,5 @@ export async function downloadCloudBackupSnapshot(): Promise<any | null> {
     parts.push(String(chunkSnap.data()?.payload || ''));
   }
   const fullJson = parts.join('');
-  return JSON.parse(fullJson);
+  return openCloudBackupPayload(fullJson, overridePassphrase);
 }

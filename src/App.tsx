@@ -56,14 +56,26 @@ import { sounds } from './utils/audio';
 import { formatCurrency } from './utils/formatters';
 import { savePersistentImage, getPersistentImage, getSyncPersistentImage, deletePersistentImage } from './utils/imageStorage';
 import {
+  cancelLiveFastingBarNotification,
   registerFcmDevice,
   sendFcmNotification,
   showDeviceBarNotification,
   showNotificationItemInDeviceBar,
   syncBackgroundWorkerSchedule,
+  syncLiveFastingBarNotification,
+  updateRegisteredFcmDistrictMeta,
 } from './utils/fcmClient';
 import { buildCardPayloadFromNotificationItem } from './utils/notificationCardRenderer';
-import { ArrowLeft, ExternalLink, Lock, ShieldAlert, Trash2, Zap } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Lock, RefreshCw, ShieldAlert, Trash2, Wifi, WifiOff, Zap } from 'lucide-react';
+import {
+  getOfflineQueueCount,
+  isDeviceEffectivelyOffline,
+  mergePendingCollectionDocs,
+  OFFLINE_ENTRY_QUEUED_EVENT,
+  OFFLINE_SYNC_COMPLETE_EVENT,
+  subscribeOfflineQueue
+} from './utils/offlineSyncQueue';
+import { probeRealInternetConnectivity, warmOfflineAppShell } from './utils/offlineShellWarmup';
 
 // Core initial-screen components
 import { Header, HeaderTopBar, ScenicLandscapeBanner } from './components/Header';
@@ -623,16 +635,19 @@ export default function App() {
 
   // Transactions State (Loaded strictly from Database, never fall back to mock demo data)
   const [transactions, setTransactions] = useState<Transaction[]>(() => {
+    let base: Transaction[] = [];
     try {
       const saved = safeStorage.getItem('protyasha_transactions') || safeStorage.getItem('isp_cache_txns');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed.filter(t => t && t.id && !String(t.id).startsWith('txn-init-') && t.source !== 'ay-byay');
+          base = parsed.filter(t => t && t.id && !String(t.id).startsWith('txn-init-') && t.source !== 'ay-byay');
         }
       }
     } catch {}
-    return [];
+    return mergePendingCollectionDocs<Transaction>('transactions', base).filter(
+      (t) => t && t.id && !String(t.id).startsWith('txn-init-') && t.source !== 'ay-byay'
+    );
   });
 
   // Unified Recycle Bin Items (all modules + synced via Firestore 'recycle_bin')
@@ -676,21 +691,33 @@ export default function App() {
 
   // Staff Attendance & Leave Records (Real-time synced with Firestore 'staff_attendance')
   const [attendanceRecords, setAttendanceRecords] = useState<StaffAttendanceRecord[]>(() => {
+    let base: StaffAttendanceRecord[] = [];
     try {
       const saved = safeStorage.getItem('protyasha_staff_attendance');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed
+          base = parsed
             .map((r: any) => normalizeAttendanceRecord(r, r?.id))
             .filter((r): r is StaffAttendanceRecord => Boolean(r));
         }
       }
     } catch {}
-    return [];
+    return mergePendingCollectionDocs<StaffAttendanceRecord>(
+      'staff_attendance',
+      base,
+      (raw, id) => normalizeAttendanceRecord(raw, id)
+    );
   });
   const attendanceRecordsRef = useRef<StaffAttendanceRecord[]>(attendanceRecords);
   attendanceRecordsRef.current = attendanceRecords;
+
+  // Offline-first connectivity & queued writes status
+  const [isDeviceOnline, setIsDeviceOnline] = useState<boolean>(() => !isDeviceEffectivelyOffline());
+  const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => getOfflineQueueCount());
+  const [isManualSyncingQueue, setIsManualSyncingQueue] = useState<boolean>(false);
+  const [isProbingReconnect, setIsProbingReconnect] = useState<boolean>(false);
+  const [justReconnectedStrip, setJustReconnectedStrip] = useState<boolean>(false);
 
   // In-App Admin Popup Notices & User Consent Acknowledgements
   const [popupNotices, setPopupNotices] = useState<PopupNotice[]>(() => {
@@ -803,11 +830,10 @@ export default function App() {
       const uid = user.id;
       let active = true;
       let unsub: (() => void) | null = null;
-      const timer = setTimeout(() => {
-        Promise.all([loadFirebase(), loadFirestore()])
-          .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
-            if (!active) return;
-            unsub = onSnapshot(doc(db, 'users', uid), (docSnap) => {
+      Promise.all([loadFirebase(), loadFirestore()])
+        .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
+          if (!active) return;
+          unsub = onSnapshot(doc(db, 'users', uid), (docSnap) => {
               if (docSnap.exists()) {
                 const data = docSnap.data();
                 if (data?.status === 'suspended' && uid !== 'admin-master') {
@@ -887,15 +913,13 @@ export default function App() {
                   return nextSession;
                 });
               }
-            }, (err) => {
-              handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-            });
-          })
-          .catch(() => {});
-      }, 60);
+          }, (err) => {
+            handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+          });
+        })
+        .catch(() => {});
       return () => {
         active = false;
-        clearTimeout(timer);
         if (unsub) unsub();
       };
     }
@@ -1026,10 +1050,9 @@ export default function App() {
     window.addEventListener('staff-links-updated', handleStaffLinksEvent);
     window.addEventListener('staff-profile-synced', handleStaffProfileSyncedEvent);
 
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, staffDb, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc, getDocs }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, staffDb, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc, getDocs }]) => {
+        if (!active) return;
 
           unsubscribeStaffMeta = onSnapshot(
             doc(db, 'settings', 'staff_meta'),
@@ -1181,14 +1204,12 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'staff');
           });
-        })
-        .catch((e) => {
-          console.warn('Staff Firestore listener setup notice:', e);
-        });
-    }, 700);
+      })
+      .catch((e) => {
+        console.warn('Staff Firestore listener setup notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       window.removeEventListener('non-staff-users-updated', handleNonStaffUpdated);
       window.removeEventListener('staff-links-updated', handleStaffLinksEvent);
       window.removeEventListener('staff-profile-synced', handleStaffProfileSyncedEvent);
@@ -1203,10 +1224,9 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let unsubColl: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
+        if (!active) return;
           unsubColl = onSnapshot(collection(db, 'banners'), async (snapshot) => {
             if (snapshot.empty) {
               try {
@@ -1237,14 +1257,12 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'banners');
           });
-        })
-        .catch((e) => {
-          console.warn('Banners Firestore listener setup notice:', e);
-        });
-    }, 350);
+      })
+      .catch((e) => {
+        console.warn('Banners Firestore listener setup notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubColl) unsubColl();
     };
   }, []);
@@ -1254,10 +1272,9 @@ export default function App() {
     if (!user) return;
     let active = true;
     let unsubColl: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
+        if (!active) return;
           unsubColl = onSnapshot(collection(db, 'channels'), async (snapshot) => {
             if (snapshot.empty) {
               try {
@@ -1285,14 +1302,12 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'channels');
           });
-        })
-        .catch((e) => {
-          console.warn('Channels Firestore listener setup notice:', e);
-        });
-    }, 220);
+      })
+      .catch((e) => {
+        console.warn('Channels Firestore listener setup notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubColl) unsubColl();
     };
   }, [Boolean(user)]);
@@ -1302,10 +1317,9 @@ export default function App() {
     if (!user) return;
     let active = true;
     let unsubColl: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, doc, onSnapshot, getDoc }]) => {
+        if (!active) return;
           unsubColl = onSnapshot(collection(db, 'quick_hisab_owners'), async (snapshot) => {
             if (snapshot.empty) {
               try {
@@ -1331,14 +1345,12 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'quick_hisab_owners');
           });
-        })
-        .catch((e) => {
-          console.warn('Quick Hisab Owners listener setup notice:', e);
-        });
-    }, 900);
+      })
+      .catch((e) => {
+        console.warn('Quick Hisab Owners listener setup notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubColl) unsubColl();
     };
   }, [Boolean(user)]);
@@ -1348,10 +1360,9 @@ export default function App() {
     if (!user) return;
     let active = true;
     let unsubTickets: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+        if (!active) return;
           unsubTickets = onSnapshot(collection(db, 'support_tickets'), (snapshot) => {
             const list: SupportTicket[] = [];
             snapshot.forEach((dSnap) => {
@@ -1367,50 +1378,50 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'support_tickets');
           });
-        })
-        .catch((e) => {
-          console.warn('Support tickets Firestore listener notice:', e);
-        });
-    }, 1050);
+      })
+      .catch((e) => {
+        console.warn('Support tickets Firestore listener notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubTickets) unsubTickets();
     };
   }, [Boolean(user)]);
 
-  // Real-time synchronization for Staff Attendance & Leave (deferred after login)
+  // Real-time synchronization for Staff Attendance & Leave (immediate live stream)
   useEffect(() => {
     if (!user) return;
     let active = true;
     let unsubAttendance: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-          if (!active) return;
-          unsubAttendance = onSnapshot(collection(db, 'staff_attendance'), (snapshot) => {
-            const list: StaffAttendanceRecord[] = [];
-            snapshot.forEach((dSnap) => {
-              const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
-              if (normalized) {
-                list.push(normalized);
-              }
-            });
-            setAttendanceRecords(list);
-            try {
-              safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(list));
-            } catch {}
-          }, (err) => {
-            handleFirestoreError(err, OperationType.LIST, 'staff_attendance');
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+        if (!active) return;
+        unsubAttendance = onSnapshot(collection(db, 'staff_attendance'), (snapshot) => {
+          const list: StaffAttendanceRecord[] = [];
+          snapshot.forEach((dSnap) => {
+            const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
+            if (normalized) {
+              list.push(normalized);
+            }
           });
-        })
-        .catch((e) => {
-          console.warn('Staff attendance Firestore listener notice:', e);
+          const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
+            'staff_attendance',
+            list,
+            (raw, id) => normalizeAttendanceRecord(raw, id)
+          );
+          setAttendanceRecords(mergedList);
+          try {
+            safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
+          } catch {}
+        }, (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'staff_attendance');
         });
-    }, 1150);
+      })
+      .catch((e) => {
+        console.warn('Staff attendance Firestore listener notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubAttendance) unsubAttendance();
     };
   }, [Boolean(user)]);
@@ -1420,10 +1431,9 @@ export default function App() {
     if (!user) return;
     let active = true;
     let unsubPopupNotices: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+        if (!active) return;
           unsubPopupNotices = onSnapshot(
             collection(db, 'popup_notices'),
             (snapshot) => {
@@ -1464,14 +1474,12 @@ export default function App() {
               handleFirestoreError(err, OperationType.LIST, 'popup_notices');
             }
           );
-        })
-        .catch((e) => {
-          console.warn('Popup notices Firestore listener notice:', e);
-        });
-    }, 1250);
+      })
+      .catch((e) => {
+        console.warn('Popup notices Firestore listener notice:', e);
+      });
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubPopupNotices) unsubPopupNotices();
     };
   }, [Boolean(user)]);
@@ -1494,10 +1502,9 @@ export default function App() {
 
     let active = true;
     let unsubBin: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+        if (!active) return;
           unsubBin = onSnapshot(
             collection(db, 'recycle_bin'),
             (snapshot) => {
@@ -1519,13 +1526,11 @@ export default function App() {
               handleFirestoreError(err, OperationType.LIST, 'recycle_bin');
             }
           );
-        })
-        .catch(() => {});
-    }, 950);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
-      clearTimeout(timer);
       window.removeEventListener('recycle-bin-changed', handleLocalBinChange);
       if (unsubBin) unsubBin();
     };
@@ -1947,7 +1952,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  const refreshAllData = useCallback(async () => {
+  const refreshAllData = useCallback(async (): Promise<{
+    offline?: boolean;
+    error?: boolean;
+    syncedPendingCount?: number;
+  }> => {
+    if (isDeviceEffectivelyOffline()) {
+      setIsDeviceOnline(false);
+      return { offline: true };
+    }
     try {
       import('./utils/weatherService')
         .then(({ fetchLiveWeather }) => fetchLiveWeather(true))
@@ -1956,10 +1969,22 @@ export default function App() {
         })
         .catch(() => {});
 
-      const [{ db, staffDb }, { collection, doc, getDoc, getDocs }] = await Promise.all([
+      const [{ db, staffDb, flushOfflineSyncQueue, isOfflineFirestoreError }, { collection, doc, getDoc, getDocs }] = await Promise.all([
         loadFirebase(),
         loadFirestore()
       ]);
+
+      const flushRes = await flushOfflineSyncQueue().catch(() => ({
+        flushedCount: 0,
+        remainingCount: getOfflineQueueCount(),
+        hadQuotaError: false,
+        stoppedOffline: false
+      }));
+      if (flushRes.stoppedOffline || isDeviceEffectivelyOffline()) {
+        setIsDeviceOnline(false);
+        return { offline: true };
+      }
+      setIsDeviceOnline(true);
       const [
         txSnap,
         staffSnap,
@@ -2003,7 +2028,13 @@ export default function App() {
           mainTxs.push({ ...data, id: data.id || d.id });
         }
       });
-      setTransactions(mainTxs);
+      const mergedMainTxs = mergePendingCollectionDocs<Transaction>('transactions', mainTxs).filter(
+        (t) => t && t.id && !String(t.id).startsWith('txn-init-') && t.source !== 'ay-byay'
+      );
+      setTransactions(mergedMainTxs);
+      try {
+        safeStorage.setItem('protyasha_transactions', JSON.stringify(mergedMainTxs));
+      } catch {}
 
       const deletedStaffIds = getDeletedStaffIds();
       const rows: StaffAccount[] = [];
@@ -2058,9 +2089,14 @@ export default function App() {
         const normalized = normalizeAttendanceRecord(d.data(), d.id);
         if (normalized) attendanceRows.push(normalized);
       });
-      setAttendanceRecords(attendanceRows);
+      const mergedAttendanceRows = mergePendingCollectionDocs<StaffAttendanceRecord>(
+        'staff_attendance',
+        attendanceRows,
+        (raw, id) => normalizeAttendanceRecord(raw, id)
+      );
+      setAttendanceRecords(mergedAttendanceRows);
       try {
-        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(attendanceRows));
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedAttendanceRows));
       } catch {}
 
       if (notifSnap.exists() && Array.isArray(notifSnap.data()?.list)) {
@@ -2161,7 +2197,22 @@ export default function App() {
         setHasLoadedCloudBin(true);
         broadcastRecycleBin(binRows);
       }
-    } catch {}
+      return { offline: false, syncedPendingCount: flushRes.flushedCount };
+    } catch (err) {
+      const offlineNow = isDeviceEffectivelyOffline();
+      let isNetErr = offlineNow;
+      if (!isNetErr) {
+        try {
+          const { isOfflineFirestoreError } = await loadFirebase();
+          isNetErr = isOfflineFirestoreError(err);
+        } catch {}
+      }
+      if (isNetErr) {
+        setIsDeviceOnline(false);
+        return { offline: true };
+      }
+      return { offline: false, error: true };
+    }
   }, []);
 
   const handleUpdateAdminProfile = async (name: string, avatarUrl: string) => {
@@ -2449,6 +2500,58 @@ export default function App() {
   const [isQuickHisabOpen, setIsQuickHisabOpen] = useState(false);
   const [isSupportTicketsOpen, setIsSupportTicketsOpen] = useState(false);
   const [isStaffAttendanceOpen, setIsStaffAttendanceOpen] = useState(false);
+
+  // Instant throttled server sync for Staff Attendance when opening the modal or waking the app from background
+  const lastAttendanceServerFetchRef = useRef<number>(0);
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+
+    const refreshAttendanceNow = (force = false) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+      const now = Date.now();
+      if (!force && now - lastAttendanceServerFetchRef.current < 5000) return;
+      lastAttendanceServerFetchRef.current = now;
+
+      Promise.all([loadFirebase(), loadFirestore()])
+        .then(async ([{ db, isFirestoreQuotaExceeded }, { collection, getDocsFromServer }]) => {
+          if (!active || isFirestoreQuotaExceeded()) return;
+          try {
+            const snap = await getDocsFromServer(collection(db, 'staff_attendance'));
+            if (!active) return;
+            const list: StaffAttendanceRecord[] = [];
+            snap.forEach((dSnap) => {
+              const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
+              if (normalized) list.push(normalized);
+            });
+            const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
+              'staff_attendance',
+              list,
+              (raw, id) => normalizeAttendanceRecord(raw, id)
+            );
+            setAttendanceRecords(mergedList);
+            try {
+              safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
+            } catch {}
+          } catch {}
+        })
+        .catch(() => {});
+    };
+
+    if (isStaffAttendanceOpen) {
+      refreshAttendanceNow(false);
+    }
+
+    const handleResumeSync = () => refreshAttendanceNow(false);
+    window.addEventListener('protyasha-realtime-sync-resume', handleResumeSync);
+    window.addEventListener('online', handleResumeSync);
+    return () => {
+      active = false;
+      window.removeEventListener('protyasha-realtime-sync-resume', handleResumeSync);
+      window.removeEventListener('online', handleResumeSync);
+    };
+  }, [Boolean(user), isStaffAttendanceOpen]);
   const [isLaunchingAyByay, setIsLaunchingAyByay] = useState(false);
   const [isLaunchingBillManager, setIsLaunchingBillManager] = useState(false);
 
@@ -2762,6 +2865,256 @@ export default function App() {
     }, durationMs);
   }, []);
 
+  // Real-time offline queue monitoring, offline app-shell caching, auto-recovery probe (ONLY while offline), and online sync
+  const wasOnlineRef = useRef<boolean>(!isDeviceEffectivelyOffline());
+  const lastQueuedToastAtRef = useRef<number>(0);
+  const reconnectedBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const performFullOnlineRecovery = useCallback(
+    async (notifyUser = true) => {
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return false;
+      const cameBack = !wasOnlineRef.current;
+      wasOnlineRef.current = true;
+      setIsDeviceOnline(true);
+
+      if (cameBack) {
+        setJustReconnectedStrip(true);
+        if (reconnectedBannerTimerRef.current) clearTimeout(reconnectedBannerTimerRef.current);
+        reconnectedBannerTimerRef.current = setTimeout(() => setJustReconnectedStrip(false), 4500);
+        if (notifyUser) {
+          sounds.playSuccess();
+          showAppToast(
+            lang === 'bn' ? 'ইন্টারনেট সংযোগ ফিরে এসেছে!' : 'Back Online!',
+            lang === 'bn'
+              ? 'পুরো অ্যাপ এখন অনলাইন — সার্ভারের সাথে লাইভ সিঙ্ক চালু হয়েছে।'
+              : 'The whole app is online — live server sync has resumed.',
+            'emerald',
+            4500
+          );
+        }
+      }
+
+      try {
+        const fb = await loadFirebase();
+        await fb.reconnectAppOnline();
+      } catch {
+        try {
+          window.dispatchEvent(new CustomEvent('protyasha-realtime-sync-resume'));
+        } catch {}
+      }
+
+      // Catch up optional Google Sheets/Cloud backup mirror silently after reconnect
+      if (cameBack) {
+        void import('./utils/cloudArchiveSync')
+          .then((m) => m.triggerSilentCloudArchiveSync())
+          .catch(() => {});
+      }
+
+      // Ensure offline app-shell cache stays fresh once online
+      void warmOfflineAppShell(false);
+      return true;
+    },
+    [lang, showAppToast]
+  );
+
+  const handleRetryReconnectNow = useCallback(async () => {
+    if (isProbingReconnect) return;
+    setIsProbingReconnect(true);
+    try {
+      const reachable = await probeRealInternetConnectivity(4000);
+      if (reachable && safeStorage.getItem('protyasha_offline_mode') !== 'true') {
+        await performFullOnlineRecovery(true);
+      } else {
+        setIsDeviceOnline(false);
+        showAppToast(
+          lang === 'bn' ? 'এখনও নেটওয়ার্ক পাওয়া যায়নি' : 'Still Offline',
+          lang === 'bn'
+            ? 'ডাটা বা ওয়াইফাই সংযোগ চালু করুন। আপনার সব কাজ ডিভাইসে নিরাপদ আছে।'
+            : 'Please enable mobile data or Wi-Fi. All your work remains safe on this device.',
+          'amber',
+          4000
+        );
+      }
+    } finally {
+      setIsProbingReconnect(false);
+    }
+  }, [isProbingReconnect, lang, performFullOnlineRecovery, showAppToast]);
+
+  useEffect(() => {
+    const syncOnlineStatus = () => {
+      const onlineNow = !isDeviceEffectivelyOffline();
+      setIsDeviceOnline(onlineNow);
+      return onlineNow;
+    };
+
+    // Quietly register Service Worker & warm offline app-shell cache after boot (works for all users even before login)
+    const warmTimer = setTimeout(() => {
+      if (!isDeviceEffectivelyOffline()) {
+        void warmOfflineAppShell(false);
+      }
+    }, 2200);
+
+    const unsubQueue = subscribeOfflineQueue((count) => {
+      setPendingOfflineCount(count);
+    });
+
+    const handleOffline = () => {
+      wasOnlineRef.current = false;
+      setJustReconnectedStrip(false);
+      setIsDeviceOnline(false);
+      showAppToast(
+        lang === 'bn' ? 'অফলাইন মোডে চলছে' : 'Running Offline',
+        lang === 'bn'
+          ? 'নেটওয়ার্ক নেই — তবুও অ্যাপ কাজ করবে ও সব এন্ট্রি ডিভাইসে নিরাপদ থাকবে। নেটওয়ার্ক ফিরলেই অটো অনলাইন হবে।'
+          : 'No network — the app keeps working offline and saves entries locally. It will reconnect automatically.',
+        'amber',
+        6500
+      );
+    };
+
+    const handleOnline = () => {
+      void performFullOnlineRecovery(true);
+    };
+
+    const handleQueued = () => {
+      setPendingOfflineCount(getOfflineQueueCount());
+      const now = Date.now();
+      if (now - lastQueuedToastAtRef.current > 4000) {
+        lastQueuedToastAtRef.current = now;
+        showAppToast(
+          lang === 'bn' ? 'অফলাইনে নিরাপদে সেভ হয়েছে' : 'Saved Offline Safely',
+          lang === 'bn'
+            ? 'নেটওয়ার্ক চালু হলেই ডেটা স্বয়ংক্রিয়ভাবে সার্ভারে সেভ হবে।'
+            : 'Data will automatically upload to the server once online.',
+          'amber',
+          5000
+        );
+      }
+    };
+
+    const handleSyncComplete = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail || {};
+      const flushedCount = Number(detail.flushedCount || 0);
+      setPendingOfflineCount(getOfflineQueueCount());
+      if (flushedCount > 0) {
+        sounds.playSuccess();
+        showAppToast(
+          lang === 'bn' ? 'অফলাইন ডেটা সফলভাবে সেভ হয়েছে!' : 'Offline Data Synced!',
+          lang === 'bn'
+            ? `${flushedCount} টি অপেক্ষমাণ এন্ট্রি সার্ভারে সফলভাবে আপলোড হয়েছে।`
+            : `${flushedCount} pending entries uploaded to the server.`,
+          'emerald',
+          5500
+        );
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener(OFFLINE_ENTRY_QUEUED_EVENT, handleQueued);
+    window.addEventListener(OFFLINE_SYNC_COMPLETE_EVENT, handleSyncComplete);
+
+    // One-time network check message after page load / app refresh
+    const bootCheckKey = '__PCN_BOOT_NET_TOAST_SHOWN__';
+    let bootTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!(globalThis as any)[bootCheckKey]) {
+      (globalThis as any)[bootCheckKey] = true;
+      bootTimer = setTimeout(() => {
+        const onlineNow = syncOnlineStatus();
+        const pending = getOfflineQueueCount();
+        if (!onlineNow) {
+          wasOnlineRef.current = false;
+          showAppToast(
+            lang === 'bn' ? 'অফলাইন মোডে চালু হয়েছে' : 'Opened in Offline Mode',
+            lang === 'bn'
+              ? pending > 0
+                ? `নেটওয়ার্ক নেই। ${pending} টি ডেটা ডিভাইসে নিরাপদ আছে ও নেটওয়ার্ক ফিরলে অটো সেভ হবে।`
+                : 'নেটওয়ার্ক ছাড়াই অ্যাপ চলছে। দেওয়া ডেটা হারাবে না—নেটওয়ার্ক পেলেই অটো অনলাইন ও সিঙ্ক হবে।'
+              : pending > 0
+                ? `Offline mode active. ${pending} entries are safe locally and will sync automatically.`
+                : 'Running offline. Entries stay safe locally and sync automatically once network returns.',
+            'amber',
+            7000
+          );
+        } else {
+          void loadFirebase()
+            .then(async (m) => {
+              const ok = await m.testFirestoreConnection();
+              if (pending > 0) {
+                await m.flushOfflineSyncQueue();
+              }
+              if (ok) {
+                wasOnlineRef.current = true;
+                setIsDeviceOnline(true);
+                showAppToast(
+                  lang === 'bn' ? 'নেটওয়ার্ক সংযুক্ত আছে!' : 'Network Connected!',
+                  lang === 'bn'
+                    ? 'সার্ভারের সাথে সফলভাবে সংযুক্ত — সব ডেটা লাইভ সিঙ্ক হচ্ছে।'
+                    : 'Connected to server — all data is syncing live.',
+                  'emerald',
+                  4000
+                );
+              } else if (isDeviceEffectivelyOffline()) {
+                wasOnlineRef.current = false;
+                setIsDeviceOnline(false);
+                showAppToast(
+                  lang === 'bn' ? 'অফলাইন মোডে চলছে' : 'Running Offline',
+                  lang === 'bn'
+                    ? 'সার্ভারে পৌঁছানো যায়নি। নেটওয়ার্ক পেলেই অ্যাপ স্বয়ংক্রিয়ভাবে অনলাইন হবে।'
+                    : 'Could not reach server. The app will reconnect automatically once online.',
+                  'amber',
+                  6000
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      }, 650);
+    }
+
+    return () => {
+      clearTimeout(warmTimer);
+      if (bootTimer) clearTimeout(bootTimer);
+      if (reconnectedBannerTimerRef.current) clearTimeout(reconnectedBannerTimerRef.current);
+      unsubQueue();
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener(OFFLINE_ENTRY_QUEUED_EVENT, handleQueued);
+      window.removeEventListener(OFFLINE_SYNC_COMPLETE_EVENT, handleSyncComplete);
+    };
+  }, [lang, performFullOnlineRecovery, showAppToast]);
+
+  // Gentle static reachability probe STRICTLY while offline (stops immediately once online — zero polling when online!)
+  useEffect(() => {
+    if (isDeviceOnline) return;
+    if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+    let cancelled = false;
+    let checking = false;
+
+    const tryReconnect = async () => {
+      if (cancelled || checking) return;
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+      checking = true;
+      try {
+        const reachable = await probeRealInternetConnectivity(3500);
+        if (!cancelled && reachable && safeStorage.getItem('protyasha_offline_mode') !== 'true') {
+          await performFullOnlineRecovery(true);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+
+    const probeTimer = setInterval(() => {
+      void tryReconnect();
+    }, 8000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(probeTimer);
+    };
+  }, [isDeviceOnline, performFullOnlineRecovery]);
+
   // Push a device-local notification (e.g., Sehri & Iftar timetable for user's own district) without polluting global cloud broadcasts
   const handlePushLocalNotification = useCallback((notif: NotificationItem) => {
     const stamped: NotificationItem = {
@@ -2897,6 +3250,7 @@ export default function App() {
               body: string;
               imageUrl?: string;
               link: string;
+              urgent?: boolean;
             }> = [];
             const nowMs = Date.now();
             const sehriEndMs = baseTimings.raw.sehriEnd.getTime();
@@ -2967,67 +3321,94 @@ export default function App() {
               }
 
               const defs: Array<{
+                dayOffset: number;
+                target: 'sehri' | 'iftar';
                 offsetMs: number;
-                base?: number;
-                id: string;
-                slotType: 'sehri_reminder' | 'iftar_reminder' | 'iftar_time';
+                key: string;
+                slotType: 'sehri_reminder' | 'sehri_time' | 'iftar_reminder' | 'iftar_time';
                 minsLeft?: number;
-                body: string;
-              }> = [
-                {
-                  offsetMs: -10 * 60 * 1000,
-                  id: `bg_sehri_10m_${citySlug}_${localDateStr}`,
-                  slotType: 'sehri_reminder',
-                  minsLeft: 10,
-                  body: `সেহরি শেষ: ${baseTimings.sehriEnd} · ফজর: ${baseTimings.fajr}`,
-                },
-                {
-                  offsetMs: -10 * 60 * 1000,
-                  base: iftarMs,
-                  id: `bg_iftar_10m_${citySlug}_${localDateStr}`,
-                  slotType: 'iftar_reminder',
-                  minsLeft: 10,
-                  body: `আজকের ইফতার: ${baseTimings.maghrib} · সূর্যাস্ত: ${baseTimings.sunset}`,
-                },
-                {
-                  offsetMs: 0,
-                  base: iftarMs,
-                  id: `bg_iftar_now_${citySlug}_${localDateStr}`,
-                  slotType: 'iftar_time',
-                  body: `ইফতার ও মাগরিব: ${baseTimings.maghrib}`,
-                },
-              ];
+                urgent: boolean;
+              }> = [];
+
+              for (const dayOffset of [0, 1]) {
+                defs.push(
+                  { dayOffset, target: 'sehri', offsetMs: -10 * 60 * 1000, key: 'sehri_10m', slotType: 'sehri_reminder', minsLeft: 10, urgent: true },
+                  { dayOffset, target: 'sehri', offsetMs: -5 * 60 * 1000, key: 'sehri_5m', slotType: 'sehri_reminder', minsLeft: 5, urgent: true },
+                  { dayOffset, target: 'sehri', offsetMs: -60 * 1000, key: 'sehri_1m', slotType: 'sehri_reminder', minsLeft: 1, urgent: true },
+                  { dayOffset, target: 'sehri', offsetMs: 0, key: 'sehri_now', slotType: 'sehri_time', urgent: true },
+                  { dayOffset, target: 'iftar', offsetMs: -10 * 60 * 1000, key: 'iftar_10m', slotType: 'iftar_reminder', minsLeft: 10, urgent: true },
+                  { dayOffset, target: 'iftar', offsetMs: -5 * 60 * 1000, key: 'iftar_5m', slotType: 'iftar_reminder', minsLeft: 5, urgent: true },
+                  { dayOffset, target: 'iftar', offsetMs: -60 * 1000, key: 'iftar_1m', slotType: 'iftar_reminder', minsLeft: 1, urgent: true },
+                  { dayOffset, target: 'iftar', offsetMs: 0, key: 'iftar_now', slotType: 'iftar_time', urgent: true }
+                );
+              }
 
               for (const slot of defs) {
-                const targetMs = (slot.base ?? sehriEndMs) + slot.offsetMs;
-                if (targetMs > nowMs - 10 * 60 * 1000) {
+                const targetDay = new Date(nowLocal);
+                targetDay.setDate(targetDay.getDate() + slot.dayOffset);
+                const dayYmd = `${targetDay.getFullYear()}-${String(targetDay.getMonth() + 1).padStart(2, '0')}-${String(targetDay.getDate()).padStart(2, '0')}`;
+                const dayTimings = slot.dayOffset === 0 ? baseTimings : prayerMod.calculateLocalPrayerTimes(activeDistrict, targetDay);
+                const baseMs = slot.target === 'sehri' ? dayTimings.raw.sehriEnd.getTime() : dayTimings.raw.maghrib.getTime();
+                const targetMs = baseMs + slot.offsetMs;
+                if (targetMs > nowMs - 10 * 60 * 1000 && targetMs <= nowMs + 36 * 3600 * 1000) {
+                  const slotId = `bg_${slot.key}_${citySlug}_${dayYmd}`;
                   const notifModel = prayerMod.buildSehriIftarScheduleNotification(
                     activeDistrict,
-                    baseTimings,
+                    dayTimings,
                     slot.slotType,
-                    { idOverride: slot.id, minsLeft: slot.minsLeft, now: new Date(targetMs) }
+                    { idOverride: slotId, minsLeft: slot.minsLeft, now: new Date(targetMs) }
                   );
-                  const rawImg = await renderNotificationCardDataUrl(
-                    buildCardPayloadFromNotificationItem(notifModel)
-                  ).catch(() => undefined);
+                  const isMajorCard = slot.dayOffset === 0 && (slot.key === 'sehri_10m' || slot.key === 'iftar_10m' || slot.key === 'sehri_now' || slot.key === 'iftar_now');
+                  const rawImg = isMajorCard
+                    ? await renderNotificationCardDataUrl(buildCardPayloadFromNotificationItem(notifModel)).catch(() => undefined)
+                    : undefined;
                   const imageUrl = rawImg ? await resolveBarImageUrl(rawImg).catch(() => rawImg) : undefined;
+                  const bodyText =
+                    slot.target === 'sehri'
+                      ? `সেহরি শেষ: ${dayTimings.sehriEnd} · ফজর: ${dayTimings.fajr}`
+                      : `ইফতার ও মাগরিব: ${dayTimings.maghrib} · সূর্যাস্ত: ${dayTimings.sunset}`;
                   upcomingCards.push({
-                    id: slot.id,
+                    id: slotId,
                     triggerAtMs: targetMs,
                     title: notifModel.titleBn,
-                    body: slot.body,
+                    body: bodyText,
                     imageUrl,
                     link: '/#sehri-iftar',
+                    urgent: slot.urgent,
                   });
                 }
               }
             }
 
+            const tomorrowDate = new Date(nowLocal);
+            tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+            const tomorrowTimings = prayerMod.calculateLocalPrayerTimes(activeDistrict, tomorrowDate);
+            const liveBarEnabled = prayerMod.isFastingLiveBarEnabled();
+
             await syncBackgroundWorkerSchedule({
               districtBn: activeDistrict.nameBn,
               districtEn: activeDistrict.nameEn,
               fastingReminderEnabled: fastingEnabled,
+              fastingTargets: {
+                sehriEndMs,
+                iftarMs,
+                tomorrowSehriEndMs: tomorrowTimings.raw.sehriEnd.getTime(),
+                districtBn: activeDistrict.nameBn,
+                districtEn: activeDistrict.nameEn,
+                sehriEndBn: baseTimings.sehriEnd,
+                fajrBn: baseTimings.fajr,
+                iftarBn: baseTimings.maghrib,
+                liveBarEnabled,
+              },
               scheduledCards: upcomingCards,
+            });
+
+            void updateRegisteredFcmDistrictMeta({
+              districtBn: activeDistrict.nameBn,
+              districtEn: activeDistrict.nameEn,
+              lat: activeDistrict.lat,
+              lon: activeDistrict.lon,
+              fastingReminderEnabled: fastingEnabled,
             });
           } catch {}
         })();
@@ -3117,7 +3498,14 @@ export default function App() {
 
       if (newestItem) {
         const item = newestItem as NotificationItem;
-        sounds.playSuccess();
+        const slotType = item.sehriIftarData?.slotType;
+        if (slotType === 'sehri_time' || slotType === 'iftar_time') {
+          sounds.playFastingAlert('time_reached');
+        } else if (slotType === 'sehri_reminder' || slotType === 'iftar_reminder') {
+          sounds.playFastingAlert('countdown');
+        } else {
+          sounds.playSuccess();
+        }
         void showNotificationItemInDeviceBar(item);
         const summaryLine = item.sehriIftarData
           ? `সেহরি শেষ: ${item.sehriIftarData.sehriEndBn} · ইফতার: ${item.sehriIftarData.iftarBn}`
@@ -3126,20 +3514,145 @@ export default function App() {
       }
     };
 
-    const initialCheck = setTimeout(() => { void checkPrayerAndFastingSchedule(); }, 4200);
-    const interval = setInterval(() => { void checkPrayerAndFastingSchedule(); }, 30 * 1000);
+    const initialCheck = setTimeout(() => { void checkPrayerAndFastingSchedule(); }, 1800);
+    const interval = setInterval(() => { void checkPrayerAndFastingSchedule(); }, 15 * 1000);
     const handleSettingChange = (e: Event) => {
       const custom = e as CustomEvent<{ enabled: boolean }>;
       if (custom.detail?.enabled) {
         void checkPrayerAndFastingSchedule();
       }
     };
+    const handleDistrictChange = () => {
+      liveTimingsCacheRef.current = null;
+      void checkPrayerAndFastingSchedule();
+    };
     window.addEventListener('fasting-reminder-setting-changed', handleSettingChange);
+    window.addEventListener('fasting-district-changed', handleDistrictChange);
 
     return () => {
       clearTimeout(initialCheck);
       clearInterval(interval);
       window.removeEventListener('fasting-reminder-setting-changed', handleSettingChange);
+      window.removeEventListener('fasting-district-changed', handleDistrictChange);
+    };
+  }, [Boolean(user), currentDistrict, showAppToast]);
+
+  // Live Android Notification Bar Countdown (Sehri & Iftar remaining time, exact boundary wake-up for last 10 minutes)
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const TEN_MIN_MS = 10 * 60 * 1000;
+
+    const updateLiveBar = async () => {
+      if (cancelled) return;
+      let nextDelayMs = 30 * 1000;
+      try {
+        const [{ getUserPreferredDistrict }, prayerMod] = await Promise.all([
+          import('./utils/weatherService'),
+          import('./utils/prayerTimeService'),
+        ]);
+        if (cancelled) return;
+
+        const activeDistrict = getUserPreferredDistrict() || currentDistrict;
+        const nowLocal = new Date();
+        const localDateStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+        const todayKey = `${activeDistrict.nameEn}_${localDateStr}`;
+        const timings =
+          liveTimingsCacheRef.current?.key === todayKey
+            ? liveTimingsCacheRef.current.timings
+            : prayerMod.calculateLocalPrayerTimes(activeDistrict, nowLocal);
+
+        const bar = prayerMod.getLiveFastingBarPayload(activeDistrict, timings, nowLocal);
+        const tomorrowDate = new Date(nowLocal);
+        tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+        const tomorrowTimings = prayerMod.calculateLocalPrayerTimes(activeDistrict, tomorrowDate);
+
+        // Fire persistent in-app chime + toast on 10m / 5m / 1m / exact checkpoints even if device bar is disabled
+        let isUrgent = false;
+        if (bar.alertCheckpointKey) {
+          const gateKey = `pcn_bar_evt_${bar.alertCheckpointKey}`;
+          if (safeStorage.getItem(gateKey) !== '1') {
+            safeStorage.setItem(gateKey, '1');
+            isUrgent = true;
+            if (prayerMod.isFastingReminderEnabled()) {
+              sounds.playFastingAlert(bar.isExactMoment ? 'time_reached' : 'countdown');
+              showAppToast(
+                bar.title,
+                bar.body,
+                bar.isExactMoment ? 'emerald' : 'amber',
+                9000
+              );
+            }
+          }
+        }
+
+        if (prayerMod.isFastingLiveBarEnabled()) {
+          await syncLiveFastingBarNotification(
+            {
+              title: bar.title,
+              body: bar.body,
+              isUrgent,
+              isExactMoment: bar.isExactMoment,
+              remainingMs: bar.remainingMs,
+              targetMs: bar.targetMs,
+              targetType: bar.targetType,
+            },
+            {
+              sehriEndMs: timings.raw.sehriEnd.getTime(),
+              iftarMs: timings.raw.maghrib.getTime(),
+              tomorrowSehriEndMs: tomorrowTimings.raw.sehriEnd.getTime(),
+              districtBn: activeDistrict.nameBn,
+              districtEn: activeDistrict.nameEn,
+              sehriEndBn: timings.sehriEnd,
+              fajrBn: timings.fajr,
+              iftarBn: timings.maghrib,
+              liveBarEnabled: true,
+            }
+          );
+        } else {
+          await cancelLiveFastingBarNotification();
+        }
+
+        // Never sleep past the 10-minute mark! Wake every 5s during last 10m / exact moment,
+        // otherwise wake at most 30s or right when entering the last 10 minutes.
+        if (bar.isLastTenMinutes || bar.isExactMoment) {
+          nextDelayMs = 5 * 1000;
+        } else if (bar.remainingMs > TEN_MIN_MS) {
+          nextDelayMs = Math.min(30 * 1000, Math.max(1000, bar.remainingMs - TEN_MIN_MS + 250));
+        } else {
+          nextDelayMs = 5 * 1000;
+        }
+      } catch {}
+
+      if (!cancelled) {
+        timerId = setTimeout(() => { void updateLiveBar(); }, nextDelayMs);
+      }
+    };
+
+    const startTimer = setTimeout(() => { void updateLiveBar(); }, 1500);
+    const handleBarSettingChange = (e: Event) => {
+      const custom = e as CustomEvent<{ enabled: boolean }>;
+      if (timerId) clearTimeout(timerId);
+      if (custom.detail?.enabled) {
+        void updateLiveBar();
+      } else {
+        void cancelLiveFastingBarNotification();
+      }
+    };
+    const handleDistrictChange = () => {
+      if (timerId) clearTimeout(timerId);
+      void updateLiveBar();
+    };
+    window.addEventListener('fasting-live-bar-setting-changed', handleBarSettingChange);
+    window.addEventListener('fasting-district-changed', handleDistrictChange);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimer);
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('fasting-live-bar-setting-changed', handleBarSettingChange);
+      window.removeEventListener('fasting-district-changed', handleDistrictChange);
     };
   }, [Boolean(user), currentDistrict, showAppToast]);
 
@@ -3151,15 +3664,17 @@ export default function App() {
           buildUpdateNotificationItem,
           getUpdateSignature,
           hasUpdateBeenNotified,
-          LAST_ACK_VERSION_KEY,
+          isUpdateSkipped,
+          isUpdateSnoozed,
           markUpdateNotified
         } = await import('./utils/appVersion');
 
         const sig = getUpdateSignature(res);
-        const ackKey = `${res.releaseInfo.version}_${res.releaseInfo.buildNumber}`;
-        const isSkipped = safeStorage.getItem(LAST_ACK_VERSION_KEY) === ackKey;
+        const isSkipped = isUpdateSkipped(res);
+        const isSnoozed = isUpdateSnoozed(res);
+        const isDismissedThisSession = dismissedUpdateSigRef.current === sig;
 
-        if (!isBackgroundCheck || !hasUpdateBeenNotified(res)) {
+        if (!isSkipped && !isSnoozed && !hasUpdateBeenNotified(res)) {
           const updateNotif = buildUpdateNotificationItem(res);
           setNotifications(prev => {
             if (prev.some(n => n.id === updateNotif.id)) return prev;
@@ -3172,17 +3687,31 @@ export default function App() {
 
           markUpdateNotified(res);
 
-          void showNotificationItemInDeviceBar(updateNotif);
+          if (isBackgroundCheck) {
+            void showNotificationItemInDeviceBar(updateNotif);
+          }
         }
 
-        if (!isBackgroundCheck || (!isSkipped && dismissedUpdateSigRef.current !== sig)) {
+        if (isSkipped && !isBackgroundCheck) {
+          showAppToast(
+            lang === 'bn'
+              ? `আপনার অ্যাপটি সর্বশেষ ভার্সনে (v${res.currentVersion}) আপডেট করা আছে`
+              : `App is up to date on the latest version (v${res.currentVersion})`,
+            lang === 'bn' ? 'সকল নতুন ফিচার সক্রিয় রয়েছে।' : 'All latest features are active.',
+            'emerald',
+            4500
+          );
+          return;
+        }
+
+        if (!isBackgroundCheck || (!isSkipped && !isSnoozed && !isDismissedThisSession)) {
           setInAppUpdatePopup(res);
         }
       } else if (!isBackgroundCheck && res.status === 'up_to_date') {
         showAppToast(
           lang === 'bn'
-            ? `আপনার অ্যাপটি সর্বশেষ ভার্সনে (v${res.currentVersion}) রয়েছে`
-            : `App is on the latest version (v${res.currentVersion})`,
+            ? `অ্যাপটি সর্বশেষ ভার্সনে (v${res.currentVersion}) আপডেট করা আছে`
+            : `App is up to date on the latest version (v${res.currentVersion})`,
           lang === 'bn' ? 'সকল নতুন ফিচার সক্রিয় রয়েছে।' : 'All latest features are active.',
           'emerald',
           4500
@@ -3206,34 +3735,31 @@ export default function App() {
     }, 3500);
 
     let unsubscribeVersion: (() => void) | null = null;
-    const versionTimer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
-          if (!active) return;
-          unsubscribeVersion = onSnapshot(
-            doc(db, 'settings', 'app_version'),
-            async (snap) => {
-              if (!snap.exists()) return;
-              try {
-                const { buildCloudUpdateResult } = await import('./utils/appVersion');
-                const res = buildCloudUpdateResult(snap.data());
-                if (res) {
-                  void handleUpdateCheckResult(res, true);
-                }
-              } catch {}
-            },
-            (err) => {
-              handleFirestoreError(err, OperationType.GET, 'settings/app_version');
-            }
-          );
-        })
-        .catch(() => {});
-    }, 1500);
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
+        if (!active) return;
+        unsubscribeVersion = onSnapshot(
+          doc(db, 'settings', 'app_version'),
+          async (snap) => {
+            if (!snap.exists()) return;
+            try {
+              const { buildCloudUpdateResult } = await import('./utils/appVersion');
+              const res = buildCloudUpdateResult(snap.data());
+              if (res) {
+                void handleUpdateCheckResult(res, true);
+              }
+            } catch {}
+          },
+          (err) => {
+            handleFirestoreError(err, OperationType.GET, 'settings/app_version');
+          }
+        );
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
       clearTimeout(timer);
-      clearTimeout(versionTimer);
       if (unsubscribeVersion) unsubscribeVersion();
     };
   }, [handleUpdateCheckResult]);
@@ -3865,10 +4391,9 @@ export default function App() {
     if (!user) return;
     let active = true;
     let unsubscribeTransactions: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+        if (!active) return;
           const q = collection(db, 'transactions');
           unsubscribeTransactions = onSnapshot(q, (snapshot) => {
             const cloudTxs: Transaction[] = [];
@@ -3881,7 +4406,8 @@ export default function App() {
             });
 
             // Separate main dashboard transactions (preserve isDeleted: true for RecycleBin sync)
-            const mainTxs = cloudTxs.filter(t => t.source !== 'ay-byay');
+            const mergedCloudTxs = mergePendingCollectionDocs<Transaction>('transactions', cloudTxs);
+            const mainTxs = mergedCloudTxs.filter(t => t.source !== 'ay-byay');
             const activeMainTxs = mainTxs.filter(t => !t.isDeleted && (t as any).isDeleted !== 'true');
             setTransactions(mainTxs);
 
@@ -3904,15 +4430,13 @@ export default function App() {
           }, (err) => {
             handleFirestoreError(err, OperationType.LIST, 'transactions');
           });
-        })
-        .catch((e) => {
-          console.warn('Transaction collection listener error:', e);
-        });
-    }, 30);
+      })
+      .catch((e) => {
+        console.warn('Transaction collection listener error:', e);
+      });
 
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubscribeTransactions) unsubscribeTransactions();
     };
   }, [Boolean(user), userKey]);
@@ -3941,10 +4465,9 @@ export default function App() {
       setLoginThemeConfig((prev) => (prev.logoUrl ? prev : { ...prev, logoUrl: cachedLogo }));
     });
 
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
+        if (!active) return;
           try {
             unsubServices = onSnapshot(
               doc(db, 'settings', 'service_control'),
@@ -4148,13 +4671,11 @@ export default function App() {
               }
             );
           } catch {}
-        })
-        .catch(() => {});
-    }, 180);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubServices) unsubServices();
       if (unsubSystemLock) unsubSystemLock();
       if (unsubFooter) unsubFooter();
@@ -4172,10 +4693,9 @@ export default function App() {
     let active = true;
     let unsubNotifs: (() => void) | null = null;
     let unsubAudit: (() => void) | null = null;
-    const timer = setTimeout(() => {
-      Promise.all([loadFirebase(), loadFirestore()])
-        .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
-          if (!active) return;
+    Promise.all([loadFirebase(), loadFirestore()])
+      .then(([{ db, handleFirestoreError, OperationType }, { doc, onSnapshot }]) => {
+        if (!active) return;
           try {
             unsubNotifs = onSnapshot(
               doc(db, 'settings', 'broadcast_notifications'),
@@ -4236,13 +4756,11 @@ export default function App() {
               }
             );
           } catch {}
-        })
-        .catch(() => {});
-    }, 600);
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
-      clearTimeout(timer);
       if (unsubNotifs) unsubNotifs();
       if (unsubAudit) unsubAudit();
     };
@@ -4765,6 +5283,9 @@ export default function App() {
     }
 
     setTransactions(updatedTransactions);
+    try {
+      safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
+    } catch {}
 
     // Direct Cloud Firestore Sync (cloudSet strips undefined fields cleanly)
     cloudSet(['transactions', savedTrx.id], savedTrx).catch((e) => {
@@ -6452,6 +6973,67 @@ export default function App() {
           >
             {lang === 'bn' ? 'ম্যানেজ / খুলুন' : 'Manage / Unlock'}
           </button>
+        </div>
+      )}
+
+      {/* Offline / Pending Sync / Reconnected Status Strip */}
+      {(!isDeviceOnline || pendingOfflineCount > 0 || justReconnectedStrip) && (
+        <div
+          className={`sticky top-0 z-[84] w-full px-3 py-1.5 shadow-sm flex items-center justify-between gap-2 text-[11px] font-bold transition-colors ${
+            !isDeviceOnline
+              ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-white'
+              : pendingOfflineCount > 0
+                ? 'bg-gradient-to-r from-sky-600 via-teal-600 to-emerald-600 text-white'
+                : 'bg-gradient-to-r from-emerald-600 via-green-600 to-teal-600 text-white'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!isDeviceOnline ? (
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            ) : pendingOfflineCount > 0 ? (
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isManualSyncingQueue ? 'animate-spin' : ''}`} />
+            ) : (
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {!isDeviceOnline
+                ? lang === 'bn'
+                  ? `অফলাইন মোড • অ্যাপ কাজ করছে ও ডেটা নিরাপদ আছে${pendingOfflineCount > 0 ? ` (${pendingOfflineCount} টি অপেক্ষমাণ)` : ''}`
+                  : `Offline mode • App works & saves locally${pendingOfflineCount > 0 ? ` (${pendingOfflineCount} pending)` : ''}`
+                : pendingOfflineCount > 0
+                  ? lang === 'bn'
+                    ? `নেটওয়ার্ক ফিরেছে • ${pendingOfflineCount} টি ডেটা সার্ভারে সেভ হচ্ছে...`
+                    : `Online • Syncing ${pendingOfflineCount} pending entries...`
+                  : lang === 'bn'
+                    ? 'অনলাইন হয়েছে • পুরো অ্যাপ এখন সার্ভারের সাথে সিঙ্ক!'
+                    : 'Online • Whole app is synced with server!'}
+            </span>
+          </div>
+          {!isDeviceOnline ? (
+            <button
+              type="button"
+              disabled={isProbingReconnect}
+              onClick={() => { void handleRetryReconnectNow(); }}
+              className="shrink-0 px-2.5 py-0.5 rounded-lg bg-white text-amber-700 font-black text-[10px] hover:bg-amber-50 active:scale-95 transition-all disabled:opacity-60 flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${isProbingReconnect ? 'animate-spin' : ''}`} />
+              <span>{lang === 'bn' ? 'আবার চেষ্টা' : 'Retry'}</span>
+            </button>
+          ) : pendingOfflineCount > 0 ? (
+            <button
+              type="button"
+              disabled={isManualSyncingQueue}
+              onClick={() => {
+                setIsManualSyncingQueue(true);
+                void loadFirebase()
+                  .then((m) => m.flushOfflineSyncQueue())
+                  .finally(() => setIsManualSyncingQueue(false));
+              }}
+              className="shrink-0 px-2.5 py-0.5 rounded-lg bg-white text-teal-700 font-black text-[10px] hover:bg-teal-50 active:scale-95 transition-all disabled:opacity-60"
+            >
+              {lang === 'bn' ? 'এখনই সিঙ্ক' : 'Sync Now'}
+            </button>
+          ) : null}
         </div>
       )}
 
@@ -8341,11 +8923,23 @@ export default function App() {
               updateResult={inAppUpdatePopup}
               lang={lang}
               onLater={() => {
-                dismissedUpdateSigRef.current = `${inAppUpdatePopup.latestVersion}_${inAppUpdatePopup.latestBuildNumber}${inAppUpdatePopup.swUpdateReady ? '_sw' : ''}`;
+                const target = inAppUpdatePopup;
+                dismissedUpdateSigRef.current = `${target.latestVersion}_${target.latestBuildNumber}${target.swUpdateReady ? '_sw' : ''}`;
+                if (target.status === 'update_available') {
+                  void import('./utils/appVersion').then(({ snoozeUpdateVersion }) => {
+                    snoozeUpdateVersion(target);
+                  });
+                }
                 setInAppUpdatePopup(null);
               }}
               onSkip={() => {
-                dismissedUpdateSigRef.current = `${inAppUpdatePopup.latestVersion}_${inAppUpdatePopup.latestBuildNumber}${inAppUpdatePopup.swUpdateReady ? '_sw' : ''}`;
+                const target = inAppUpdatePopup;
+                dismissedUpdateSigRef.current = `${target.latestVersion}_${target.latestBuildNumber}${target.swUpdateReady ? '_sw' : ''}`;
+                if (target.status === 'update_available') {
+                  void import('./utils/appVersion').then(({ skipUpdateVersion }) => {
+                    skipUpdateVersion(target);
+                  });
+                }
                 setInAppUpdatePopup(null);
               }}
             />

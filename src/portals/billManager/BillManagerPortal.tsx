@@ -513,24 +513,33 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({
     [showToast]
   );
 
-  // Fetch latest Google Sheet overrides from Firestore on portal open + listen for live updates
+  // Fetch latest Google Sheet overrides from Firestore on portal open + listen for live reconnect
   useEffect(() => {
-    if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
     let active = true;
-    void Promise.all([loadFirebase(), loadFirestore()])
-      .then(async ([{ db }, { doc, getDoc }]) => {
-        if (!active) return;
-        try {
-          const snap = await getDoc(doc(db, 'settings', 'bill_manager_sheets'));
-          if (active && snap.exists()) {
-            applyCloudSheetOverrides(snap.data());
-          }
-        } catch {}
-      })
-      .catch(() => {});
+    const fetchCloudSheetOverrides = () => {
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void Promise.all([loadFirebase(), loadFirestore()])
+        .then(async ([{ db }, { doc, getDoc }]) => {
+          if (!active) return;
+          try {
+            const snap = await getDoc(doc(db, 'settings', 'bill_manager_sheets'));
+            if (active && snap.exists()) {
+              applyCloudSheetOverrides(snap.data());
+            }
+          } catch {}
+        })
+        .catch(() => {});
+    };
+
+    fetchCloudSheetOverrides();
+    window.addEventListener('online', fetchCloudSheetOverrides);
+    window.addEventListener('protyasha-realtime-sync-resume', fetchCloudSheetOverrides);
 
     return () => {
       active = false;
+      window.removeEventListener('online', fetchCloudSheetOverrides);
+      window.removeEventListener('protyasha-realtime-sync-resume', fetchCloudSheetOverrides);
     };
   }, []);
 
@@ -550,6 +559,21 @@ export const BillManagerPortal: React.FC<BillManagerPortalProps> = ({
   useEffect(() => {
     void loadData(currentNet, currentMonth, sheetVersion === 0, sheetVersion > 0);
   }, [currentNet, currentMonth, sheetVersion, loadData]);
+
+  // Automatically fetch live sheet data once network returns
+  useEffect(() => {
+    const handleReconnect = () => {
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void loadData(currentNet, currentMonth, false, true);
+    };
+    window.addEventListener('online', handleReconnect);
+    window.addEventListener('protyasha-realtime-sync-resume', handleReconnect);
+    return () => {
+      window.removeEventListener('online', handleReconnect);
+      window.removeEventListener('protyasha-realtime-sync-resume', handleReconnect);
+    };
+  }, [currentNet, currentMonth, loadData]);
 
   // Deferred & batched background preloader for annual monthly revenue bar chart (never competes with initial load)
   useEffect(() => {

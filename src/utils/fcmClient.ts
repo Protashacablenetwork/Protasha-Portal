@@ -19,6 +19,8 @@ export interface FcmDeviceMeta {
   platform?: 'web' | 'android' | 'ios';
   districtBn?: string;
   districtEn?: string;
+  lat?: number;
+  lon?: number;
   fastingReminderEnabled?: boolean;
 }
 
@@ -87,10 +89,23 @@ export async function getMessagingServiceWorker(): Promise<ServiceWorkerRegistra
   return ensureActiveServiceWorker(resolved);
 }
 
+export interface SwFastingTargets {
+  sehriEndMs: number;
+  iftarMs: number;
+  tomorrowSehriEndMs: number;
+  districtBn: string;
+  districtEn: string;
+  sehriEndBn: string;
+  fajrBn: string;
+  iftarBn: string;
+  liveBarEnabled: boolean;
+}
+
 export async function syncBackgroundWorkerSchedule(payload: {
   districtBn?: string;
   districtEn?: string;
   fastingReminderEnabled?: boolean;
+  fastingTargets?: SwFastingTargets;
   scheduledCards?: Array<{
     id: string;
     triggerAtMs: number;
@@ -98,6 +113,7 @@ export async function syncBackgroundWorkerSchedule(payload: {
     body: string;
     imageUrl?: string;
     link?: string;
+    urgent?: boolean;
   }>;
 }): Promise<void> {
   try {
@@ -109,6 +125,101 @@ export async function syncBackgroundWorkerSchedule(payload: {
         apiOrigin: typeof window !== 'undefined' ? window.location.origin : '',
         ...payload,
       });
+    }
+    // Optional native Android WebView / Capacitor bridge hook
+    const win = typeof window !== 'undefined' ? (window as any) : null;
+    if (win && typeof win.__PCN_SYNC_NATIVE_FASTING_SCHEDULE__ === 'function') {
+      try {
+        win.__PCN_SYNC_NATIVE_FASTING_SCHEDULE__(payload);
+      } catch {}
+    }
+  } catch {}
+}
+
+export async function syncLiveFastingBarNotification(
+  payload: {
+    title: string;
+    body: string;
+    isUrgent?: boolean;
+    isExactMoment?: boolean;
+    remainingMs?: number;
+    targetMs?: number;
+    targetType?: 'sehri' | 'iftar';
+  },
+  fastingTargets?: SwFastingTargets
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+
+  // Native Android bridge (if app runs inside an Android WebView/APK wrapper)
+  const win = window as any;
+  if (typeof win.__PCN_SYNC_NATIVE_FASTING_BAR__ === 'function') {
+    try {
+      win.__PCN_SYNC_NATIVE_FASTING_BAR__({ ...payload, fastingTargets });
+    } catch {}
+  } else if (win.AndroidNotificationBridge && typeof win.AndroidNotificationBridge.updateFastingBar === 'function') {
+    try {
+      win.AndroidNotificationBridge.updateFastingBar(JSON.stringify({ ...payload, fastingTargets }));
+    } catch {}
+  }
+
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+
+  try {
+    const reg = await getMessagingServiceWorker();
+    const sw = reg?.active || reg?.waiting || reg?.installing || navigator.serviceWorker?.controller;
+    if (sw) {
+      sw.postMessage({
+        type: 'PCN_SYNC_LIVE_FASTING_BAR',
+        payload,
+        fastingTargets,
+      });
+      return true;
+    }
+    if (reg && typeof reg.showNotification === 'function') {
+      const isUrgent = Boolean(payload.isUrgent || payload.isExactMoment);
+      await reg.showNotification(payload.title, {
+        body: payload.body,
+        icon: '/bill-manager-logo.jpg',
+        badge: '/bill-manager-logo.jpg',
+        tag: 'pcn-sehri-iftar-live-bar',
+        silent: !isUrgent,
+        renotify: isUrgent,
+        requireInteraction: isUrgent,
+        data: { url: '/#sehri-iftar', isFastingAlert: 'true' },
+      } as NotificationOptions);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function cancelLiveFastingBarNotification(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const win = window as any;
+  if (typeof win.__PCN_CANCEL_NATIVE_FASTING_BAR__ === 'function') {
+    try {
+      win.__PCN_CANCEL_NATIVE_FASTING_BAR__();
+    } catch {}
+  }
+  try {
+    const reg = await getMessagingServiceWorker();
+    const sw = reg?.active || reg?.waiting || reg?.installing || navigator.serviceWorker?.controller;
+    if (sw) {
+      sw.postMessage({ type: 'PCN_CANCEL_LIVE_FASTING_BAR' });
+    }
+    if (reg && typeof reg.getNotifications === 'function') {
+      const existing = await reg.getNotifications({ tag: 'pcn-sehri-iftar-live-bar' });
+      existing.forEach((n) => n.close());
+    }
+  } catch {}
+}
+
+export async function updateRegisteredFcmDistrictMeta(meta: FcmDeviceMeta): Promise<void> {
+  lastMetaRef = { ...lastMetaRef, ...meta };
+  try {
+    const storedToken = localStorage.getItem(FCM_TOKEN_STORAGE_KEY);
+    if (storedToken && storedToken.length > 10) {
+      await syncTokenWithServer(storedToken, lastMetaRef);
     }
   } catch {}
 }
@@ -236,7 +347,84 @@ export async function showDeviceBarNotification(
   }
 }
 
+const WEATHER_SLOT_HOUR_RANGES: Record<string, [number, number]> = {
+  late_night: [0, 5],
+  morning_dawn: [5, 8],
+  mid_morning: [8, 12],
+  noon: [12, 15],
+  afternoon: [15, 18],
+  evening: [18, 21],
+  night: [21, 24],
+};
+
+function parseLocalYMD(dateStr: string): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` === dateStr
+    ? dateStr
+    : '';
+}
+
+export function isNotificationFreshForDeviceBar(item: NotificationItem): boolean {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const id = String(item.id || '');
+  const isWeather = Boolean(item.isWeatherAlert || item.type === 'weather' || id.startsWith('weather-'));
+  const isFasting = Boolean(
+    item.sehriIftarData ||
+      item.isFastingAlert ||
+      id.startsWith('fasting_') ||
+      id.startsWith('bg_sehri_') ||
+      id.startsWith('bg_iftar_')
+  );
+  const isPrayer = Boolean(item.isPrayerAlert || id.startsWith('prayer_'));
+
+  // 1. Check embedded weather slot time window (e.g., never show 'night' / 'late_night' weather in the morning)
+  if (isWeather) {
+    const slotMatch = id.match(/^weather-slot-(late_night|morning_dawn|mid_morning|noon|afternoon|evening|night)-/);
+    if (slotMatch) {
+      const slotId = slotMatch[1];
+      const range = WEATHER_SLOT_HOUR_RANGES[slotId];
+      if (range) {
+        const h = now.getHours();
+        if (h < range[0] || h >= range[1]) {
+          return false;
+        }
+      }
+    }
+    // Also reject weather alerts from a previous calendar day
+    const dateMatch = id.match(/(\d{4}-\d{2}-\d{2})$/);
+    if (dateMatch && !parseLocalYMD(dateMatch[1])) {
+      return false;
+    }
+  }
+
+  // 2. Check timestamp age limits so missed night/old alerts never fire late in the morning
+  const ts =
+    typeof item.timestamp === 'number' && Number.isFinite(item.timestamp) && item.timestamp > 0
+      ? item.timestamp
+      : (() => {
+          const msMatch = id.match(/(\d{13})/);
+          return msMatch ? Number(msMatch[1]) : 0;
+        })();
+
+  if (ts > 0) {
+    const ageMs = nowMs - ts;
+    if (isFasting || isPrayer) {
+      if (ageMs > 45 * 60 * 1000) return false;
+    } else if (isWeather) {
+      if (ageMs > 2 * 60 * 60 * 1000) return false;
+    } else if (ageMs > 6 * 60 * 60 * 1000) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export async function showNotificationItemInDeviceBar(item: NotificationItem): Promise<boolean> {
+  if (!isNotificationFreshForDeviceBar(item)) {
+    return false;
+  }
   const title = item.titleBn || item.titleEn || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক';
   const isFasting = Boolean(
     item.sehriIftarData ||
@@ -277,6 +465,8 @@ export async function syncTokenWithServer(token: string, meta?: FcmDeviceMeta): 
         platform: lastMetaRef.platform || 'web',
         districtBn: lastMetaRef.districtBn || undefined,
         districtEn: lastMetaRef.districtEn || undefined,
+        lat: typeof lastMetaRef.lat === 'number' ? lastMetaRef.lat : undefined,
+        lon: typeof lastMetaRef.lon === 'number' ? lastMetaRef.lon : undefined,
         fastingReminderEnabled: lastMetaRef.fastingReminderEnabled,
       }),
     });

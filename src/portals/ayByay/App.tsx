@@ -1273,6 +1273,7 @@ export function AyByayPortal({
     const handleOnline = () => { void runSync(true); };
     window.addEventListener('bill-manager-data-updated', handleBillUpdate);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('protyasha-realtime-sync-resume', handleOnline);
     const intervalId = setInterval(() => {
       if (navigator.onLine) void runSync(true);
     }, 90000);
@@ -1281,6 +1282,7 @@ export function AyByayPortal({
       isCancelled = true;
       window.removeEventListener('bill-manager-data-updated', handleBillUpdate);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('protyasha-realtime-sync-resume', handleOnline);
       clearInterval(intervalId);
     };
   }, [selectedMonth, isAdmin]);

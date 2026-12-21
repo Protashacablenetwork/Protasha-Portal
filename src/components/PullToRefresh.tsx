@@ -2,10 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { sounds } from '../utils/audio';
 import { showToast } from '../utils/uiFeedback';
-import { CheckCircle2, Cloud, Database, Cpu, Sparkles } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Cpu, Sparkles, WifiOff, AlertTriangle } from 'lucide-react';
+import { isDeviceEffectivelyOffline } from '../utils/offlineSyncQueue';
+
+export interface PullRefreshResult {
+  offline?: boolean;
+  error?: boolean;
+  syncedPendingCount?: number;
+}
 
 interface PullToRefreshProps {
-  onRefresh: () => Promise<void> | void;
+  onRefresh: () => Promise<PullRefreshResult | void> | void;
   lang: 'bn' | 'en';
   children: React.ReactNode;
 }
@@ -63,6 +70,8 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
   const [syncStage, setSyncStage] = useState<number>(1);
   const [syncProgress, setSyncProgress] = useState<number>(15);
   const [isComplete, setIsComplete] = useState<boolean>(false);
+  const [syncOutcome, setSyncOutcome] = useState<'success' | 'offline' | 'error'>('success');
+  const [syncedPendingCount, setSyncedPendingCount] = useState<number>(0);
 
   const startXRef = useRef(0);
   const startYRef = useRef(0);
@@ -103,6 +112,8 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
 
       setIsFullAppSyncing(true);
       setIsComplete(false);
+      setSyncOutcome('success');
+      setSyncedPendingCount(0);
       setSyncStage(1);
       setSyncProgress(25);
 
@@ -116,33 +127,77 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
         setSyncProgress(92);
       }, 950);
 
+      let outcome: 'success' | 'offline' | 'error' = 'success';
+      let flushedCount = 0;
+
       try {
-        await Promise.all([
-          onRefreshRef.current(),
-          new Promise((resolve) => setTimeout(resolve, 1200))
-        ]);
+        if (isDeviceEffectivelyOffline()) {
+          outcome = 'offline';
+          await new Promise((resolve) => setTimeout(resolve, 650));
+        } else {
+          const [res] = await Promise.all([
+            Promise.resolve(onRefreshRef.current()),
+            new Promise((resolve) => setTimeout(resolve, 1000))
+          ]);
+          if (res && typeof res === 'object') {
+            if (res.offline || isDeviceEffectivelyOffline()) {
+              outcome = 'offline';
+            } else if (res.error) {
+              outcome = 'error';
+            } else if (typeof res.syncedPendingCount === 'number' && res.syncedPendingCount > 0) {
+              flushedCount = res.syncedPendingCount;
+            }
+          } else if (isDeviceEffectivelyOffline()) {
+            outcome = 'offline';
+          }
+        }
       } catch (err) {
         console.warn('Sync refresh error:', err);
+        outcome = isDeviceEffectivelyOffline() ? 'offline' : 'error';
       } finally {
         clearTimeout(t1);
         clearTimeout(t2);
         setSyncProgress(100);
+        setSyncOutcome(outcome);
+        setSyncedPendingCount(flushedCount);
         setIsComplete(true);
-        sounds.playSuccess();
 
-        showToast(
-          isBn
-            ? 'সিস্টেম সফলভাবে রিফ্রেশ হয়েছে! সর্বাধুনিক তথ্য প্রদর্শিত হচ্ছে।'
-            : 'System refreshed successfully with latest data!',
-          'success'
-        );
+        if (outcome === 'offline') {
+          sounds.playTap();
+          showToast(
+            isBn
+              ? 'নেটওয়ার্ক চেক করুন — আপনি এখন অফলাইনে আছেন। নতুন এন্ট্রি ডিভাইসে নিরাপদ থাকবে ও নেটওয়ার্ক চালু হলেই সেভ হবে।'
+              : 'Please check your network — you are currently offline. New entries are saved locally and will sync when online.',
+            'warning'
+          );
+        } else if (outcome === 'error') {
+          sounds.playTap();
+          showToast(
+            isBn
+              ? 'নেটওয়ার্ক চেক করুন — সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। আপনার ডেটা ডিভাইসে নিরাপদ আছে।'
+              : 'Please check your network — could not reach the server. Your data is safe locally.',
+            'warning'
+          );
+        } else {
+          sounds.playSuccess();
+          showToast(
+            flushedCount > 0
+              ? isBn
+                ? `নেটওয়ার্ক সংযুক্ত! অফলাইনের ${flushedCount} টি ডেটা ও সকল তথ্য সফলভাবে সিঙ্ক হয়েছে।`
+                : `Connected! ${flushedCount} offline entries and all data synced successfully.`
+              : isBn
+                ? 'নেটওয়ার্ক সংযুক্ত! সিস্টেম সফলভাবে রিফ্রেশ হয়েছে ও সর্বাধুনিক তথ্য প্রদর্শিত হচ্ছে।'
+                : 'Connected! System refreshed successfully with latest data.',
+            'success'
+          );
+        }
 
         setTimeout(() => {
           setIsFullAppSyncing(false);
           setIsComplete(false);
           setSyncProgress(15);
           refreshingRef.current = false;
-        }, 550);
+        }, outcome === 'success' ? 750 : 1200);
       }
     };
 
@@ -348,19 +403,47 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
         createPortal(
           <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-200 select-none">
             {/* Ambient Backlight Glow */}
-            <div className="absolute w-72 h-72 rounded-full bg-gradient-to-tr from-sky-500/20 via-emerald-500/20 to-indigo-500/20 blur-3xl pointer-events-none" />
+            <div
+              className={`absolute w-72 h-72 rounded-full blur-3xl pointer-events-none ${
+                isComplete && syncOutcome !== 'success'
+                  ? 'bg-gradient-to-tr from-amber-500/25 via-orange-500/20 to-rose-500/20'
+                  : 'bg-gradient-to-tr from-sky-500/20 via-emerald-500/20 to-indigo-500/20'
+              }`}
+            />
 
             {/* Central High-Tech Software System Sync Card */}
-            <div className="relative w-full max-w-[340px] rounded-3xl bg-slate-900/95 dark:bg-black/95 border border-white/15 p-6 shadow-2xl shadow-black/80 flex flex-col items-center text-center overflow-hidden">
+            <div
+              className={`relative w-full max-w-[340px] rounded-3xl bg-slate-900/95 dark:bg-black/95 border p-6 shadow-2xl shadow-black/80 flex flex-col items-center text-center overflow-hidden ${
+                isComplete && syncOutcome !== 'success' ? 'border-amber-400/35' : 'border-white/15'
+              }`}
+            >
               {/* Top ambient highlight line */}
-              <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-sky-400 to-transparent" />
+              <div
+                className={`absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent to-transparent ${
+                  isComplete && syncOutcome !== 'success'
+                    ? 'via-amber-400'
+                    : isComplete
+                      ? 'via-emerald-400'
+                      : 'via-sky-400'
+                }`}
+              />
 
               {/* Multi-ring Orbital Spinner */}
               <div className="relative w-20 h-20 mb-4 grid place-items-center">
                 {isComplete ? (
-                  <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center animate-in zoom-in-75 duration-200">
-                    <CheckCircle2 className="w-9 h-9" />
-                  </div>
+                  syncOutcome === 'offline' ? (
+                    <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-400/45 text-amber-300 flex items-center justify-center animate-in zoom-in-75 duration-200">
+                      <WifiOff className="w-9 h-9" />
+                    </div>
+                  ) : syncOutcome === 'error' ? (
+                    <div className="w-16 h-16 rounded-2xl bg-orange-500/20 border border-orange-400/45 text-orange-300 flex items-center justify-center animate-in zoom-in-75 duration-200">
+                      <AlertTriangle className="w-9 h-9" />
+                    </div>
+                  ) : (
+                    <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center animate-in zoom-in-75 duration-200">
+                      <CheckCircle2 className="w-9 h-9" />
+                    </div>
+                  )
                 ) : (
                   <>
                     {/* Outer clockwise ring */}
@@ -380,15 +463,23 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
 
               {/* Brand Header */}
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-white/90 text-[10px] font-bold tracking-wider uppercase mb-1.5 border border-white/10">
-                <Sparkles className="w-3 h-3 text-sky-400" />
+                <Sparkles className={`w-3 h-3 ${isComplete && syncOutcome !== 'success' ? 'text-amber-300' : 'text-sky-400'}`} />
                 <span>{isBn ? 'প্রত্যাশা ডিজিটাল সিস্টেম' : 'Protyasha Digital System'}</span>
               </div>
 
-              <h3 className="text-base font-extrabold text-white tracking-tight">
+              <h3 className={`text-base font-extrabold tracking-tight ${isComplete && syncOutcome !== 'success' ? 'text-amber-200' : 'text-white'}`}>
                 {isComplete
-                  ? isBn
-                    ? 'তথ্য সফলভাবে আপডেট হয়েছে!'
-                    : 'Data Updated Successfully!'
+                  ? syncOutcome === 'offline'
+                    ? isBn
+                      ? 'নেটওয়ার্ক চেক করুন!'
+                      : 'Check Your Network!'
+                    : syncOutcome === 'error'
+                      ? isBn
+                        ? 'সংযোগ পাওয়া যায়নি!'
+                        : 'Connection Unavailable!'
+                      : isBn
+                        ? 'সফলভাবে সিঙ্ক হয়েছে!'
+                        : 'Synced Successfully!'
                   : isBn
                     ? 'লাইভ ডাটা সিংক হচ্ছে...'
                     : 'Syncing Live Data...'}
@@ -397,9 +488,21 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
               {/* Dynamic Software Step Status */}
               <p className="text-xs text-slate-300 mt-1 min-h-[18px] transition-all duration-200">
                 {isComplete
-                  ? isBn
-                    ? 'সব খাতা ও ব্যালেন্স আপ-টু-ডেট'
-                    : 'All ledgers and balances updated'
+                  ? syncOutcome === 'offline'
+                    ? isBn
+                      ? 'আপনি অফলাইনে আছেন। নতুন এন্ট্রি ডিভাইসে নিরাপদ থাকবে ও নেটওয়ার্ক ফিরলে সেভ হবে।'
+                      : 'You are offline. Entries stay saved locally and sync automatically when online.'
+                    : syncOutcome === 'error'
+                      ? isBn
+                        ? 'সার্ভারে পৌঁছানো যায়নি। আপনার ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+                        : 'Could not reach the server. Please verify your internet connection.'
+                      : syncedPendingCount > 0
+                        ? isBn
+                          ? `অফলাইনের ${syncedPendingCount} টি ডেটা ও সব খাতা আপ-টু-ডেট`
+                          : `${syncedPendingCount} offline entries and all ledgers updated`
+                        : isBn
+                          ? 'নেটওয়ার্ক সংযুক্ত আছে • সব খাতা ও ব্যালেন্স আপ-টু-ডেট'
+                          : 'Connected • All ledgers and balances updated'
                   : syncStage === 1
                     ? isBn
                       ? 'সার্ভার ও ক্লাউড ডাটাবেসের সাথে সংযুক্ত হচ্ছে...'
@@ -417,19 +520,41 @@ export const PullToRefresh: React.FC<PullToRefreshProps> = ({ onRefresh, lang, c
               <div className="w-full mt-4 bg-white/10 rounded-full h-2 overflow-hidden p-0.5 border border-white/10">
                 <div
                   style={{ width: `${syncProgress}%` }}
-                  className="h-full rounded-full bg-gradient-to-r from-sky-400 via-teal-400 to-emerald-400 transition-all duration-300 ease-out shadow-[0_0_12px_rgba(56,189,248,0.6)]"
+                  className={`h-full rounded-full transition-all duration-300 ease-out ${
+                    isComplete && syncOutcome !== 'success'
+                      ? 'bg-gradient-to-r from-amber-400 via-orange-400 to-rose-400 shadow-[0_0_12px_rgba(251,191,36,0.5)]'
+                      : 'bg-gradient-to-r from-sky-400 via-teal-400 to-emerald-400 shadow-[0_0_12px_rgba(56,189,248,0.6)]'
+                  }`}
                 />
               </div>
 
               {/* Telemetry Tags */}
               <div className="w-full mt-4 pt-3 border-t border-white/10 flex items-center justify-between text-[10px] text-slate-400">
                 <div className="flex items-center gap-1">
-                  <Cloud className="w-3 h-3 text-sky-400" />
+                  <Cloud className={`w-3 h-3 ${isComplete && syncOutcome !== 'success' ? 'text-amber-300' : 'text-sky-400'}`} />
                   <span>{isBn ? 'ফায়ারবেস ক্লাউড' : 'Firebase Cloud'}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-emerald-300 font-semibold">{isBn ? 'লাইভ সিংক' : 'Live Sync'}</span>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      isComplete && syncOutcome !== 'success'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400 animate-pulse'
+                    }`}
+                  />
+                  <span
+                    className={`font-semibold ${
+                      isComplete && syncOutcome !== 'success' ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {isComplete && syncOutcome !== 'success'
+                      ? isBn
+                        ? 'অফলাইন মোড'
+                        : 'Offline'
+                      : isBn
+                        ? 'লাইভ সিংক'
+                        : 'Live Sync'}
+                  </span>
                 </div>
               </div>
             </div>

@@ -2,11 +2,14 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.9.6';
-export const CURRENT_BUILD_NUMBER = 296;
+export const CURRENT_APP_VERSION = '2.9.7';
+export const CURRENT_BUILD_NUMBER = 297;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
+export const SKIPPED_UPDATES_KEY = 'protyasha_skipped_updates_list';
+export const SNOOZED_UPDATES_KEY = 'protyasha_snoozed_updates_map';
+export const UPDATE_SNOOZE_DURATION_MS = 24 * 60 * 60 * 1000;
 
 export interface AppVersionInfo {
   version: string;
@@ -24,18 +27,22 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-18',
-  titleBn: 'ক্লাউড সিংক স্থিতিশীলতা ও ফায়ারবেস আপগ্রেড',
-  titleEn: 'Cloud Sync Stability & Firebase Upgrade',
+  releaseDate: '2026-12-19',
+  titleBn: 'গুগল শিট ব্যাকআপ, লাইভ সেহরি-ইফতার বার ও নোটিফিকেশন উন্নতি',
+  titleEn: 'Google Sheets Backup, Live Sehri-Iftar Bar & Notification Fixes',
   featuresBn: [
-    'ফায়ারবেস SDK সর্বশেষ সংস্করণে আপগ্রেড করা হয়েছে এবং রিয়েলটাইম সিংক আরও স্থিতিশীল করা হয়েছে',
-    'স্টার্টআপ, লগইন ও সিংক করার সময় পুরোনো ক্যাশ অটো-রিকভারি ও এরর সুরক্ষা যুক্ত হয়েছে',
-    'অফলাইন মোড টগল ও আপডেট চেক লিসেনার আরও নির্ভরযোগ্য করা হয়েছে'
+    'ফায়ারবেসের সব ডেটা ১৭টি বাংলা ট্যাবসহ গুগল শিটে অটো-ব্যাকআপ এবং শুধু অ্যাডমিনের জন্য শিট লিংক নিয়ন্ত্রণ',
+    'সেহরি ও ইফতারের শেষ ১০ মিনিটে কাউন্টডাউন, ঠিক সময়ে অ্যালার্ট এবং অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ বাকি সময়',
+    'অ্যাপ বন্ধ থাকলেও সার্ভার-সাইড ও সার্ভিস ওয়ার্কার পুশের মাধ্যমে জেলা অনুযায়ী সেহরি-ইফতার অ্যালার্ট',
+    'রাতের পুরোনো আবহাওয়া বার্তা সকালে নোটিফিকেশন বারে আসা বন্ধ করা হয়েছে',
+    'চেক ফর আপডেট চাপলে অপ্রয়োজনীয় নোটিফিকেশন বারে বার্তা যাওয়া বন্ধ করা হয়েছে'
   ],
   featuresEn: [
-    'Upgraded Firebase SDK to the latest release for more stable real-time synchronization',
-    'Added automatic local cache recovery and safer error handling during startup, login, and sync',
-    'Hardened offline mode toggling and app update version listeners'
+    'Full 1:1 Firestore backup mirror to Google Sheets across 17 formatted Bengali tabs with admin-only sheet link controls',
+    'Last-10-minute Sehri & Iftar countdown notifications, exact time alerts, and live Android Notification Bar remaining time',
+    'Closed-app background and server-side district-scoped Sehri & Iftar push alerts',
+    'Prevented stale night weather alerts from showing in the notification bar in the morning',
+    'Fixed manual Check for Update so it only shows in-app status instead of pushing to the device notification bar'
   ]
 };
 
@@ -49,6 +56,9 @@ export interface UpdateCheckResult {
   releaseInfo: AppVersionInfo;
   checkedAt: number;
   swUpdateReady?: boolean;
+  isSkippedOrApplied?: boolean;
+  cloudAheadVersion?: string;
+  cloudAheadBuildNumber?: number;
 }
 
 /**
@@ -94,17 +104,125 @@ export function isVersionNewer(candidate: AppVersionInfo | null | undefined): bo
   return false;
 }
 
-export function getUpdateSignature(result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>): string {
-  const base = `${result.latestVersion}_${result.latestBuildNumber}`;
+export function getSuggestedNextVersion(version: string = CURRENT_APP_VERSION): string {
+  const parts = String(version || CURRENT_APP_VERSION)
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  while (parts.length < 3) parts.push(0);
+  parts[parts.length - 1] += 1;
+  return parts.join('.');
+}
+
+export function getUpdateAckKey(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber'>
+): string {
+  return `${result.latestVersion}_${result.latestBuildNumber}`;
+}
+
+export function getUpdateSignature(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>
+): string {
+  const base = getUpdateAckKey(result);
   return result.swUpdateReady ? `${base}_sw` : base;
 }
 
-export function hasUpdateBeenNotified(result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>): boolean {
+function readSkippedUpdatesList(): string[] {
+  try {
+    const raw = safeStorage.getItem(SKIPPED_UPDATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSkippedUpdatesList(list: string[]) {
+  try {
+    const unique = Array.from(new Set(list)).slice(-30);
+    safeStorage.setItem(SKIPPED_UPDATES_KEY, JSON.stringify(unique));
+  } catch {}
+}
+
+function readSnoozedUpdatesMap(): Record<string, number> {
+  try {
+    const raw = safeStorage.getItem(SNOOZED_UPDATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSnoozedUpdatesMap(map: Record<string, number>) {
+  try {
+    const now = Date.now();
+    const cleaned: Record<string, number> = {};
+    for (const [k, exp] of Object.entries(map)) {
+      if (typeof exp === 'number' && exp > now) {
+        cleaned[k] = exp;
+      }
+    }
+    safeStorage.setItem(SNOOZED_UPDATES_KEY, JSON.stringify(cleaned));
+  } catch {}
+}
+
+export function isUpdateSkipped(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber'>
+): boolean {
+  const ackKey = getUpdateAckKey(result);
+  if (safeStorage.getItem(LAST_ACK_VERSION_KEY) === ackKey) return true;
+  return readSkippedUpdatesList().includes(ackKey);
+}
+
+export function skipUpdateVersion(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>
+) {
+  const ackKey = getUpdateAckKey(result);
+  safeStorage.setItem(LAST_ACK_VERSION_KEY, ackKey);
+  safeStorage.setItem(LAST_NOTIFIED_UPDATE_KEY, getUpdateSignature(result));
+  const list = readSkippedUpdatesList();
+  if (!list.includes(ackKey)) {
+    writeSkippedUpdatesList([...list, ackKey]);
+  }
+  const snoozed = readSnoozedUpdatesMap();
+  if (snoozed[ackKey]) {
+    delete snoozed[ackKey];
+    writeSnoozedUpdatesMap(snoozed);
+  }
+}
+
+export function snoozeUpdateVersion(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>,
+  durationMs: number = UPDATE_SNOOZE_DURATION_MS
+) {
+  const ackKey = getUpdateAckKey(result);
+  const snoozed = readSnoozedUpdatesMap();
+  snoozed[ackKey] = Date.now() + Math.max(60_000, durationMs);
+  writeSnoozedUpdatesMap(snoozed);
+  safeStorage.setItem(LAST_NOTIFIED_UPDATE_KEY, getUpdateSignature(result));
+}
+
+export function isUpdateSnoozed(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber'>
+): boolean {
+  const ackKey = getUpdateAckKey(result);
+  const exp = readSnoozedUpdatesMap()[ackKey];
+  return typeof exp === 'number' && exp > Date.now();
+}
+
+export function hasUpdateBeenNotified(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>
+): boolean {
   const sig = getUpdateSignature(result);
   return safeStorage.getItem(LAST_NOTIFIED_UPDATE_KEY) === sig;
 }
 
-export function markUpdateNotified(result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>) {
+export function markUpdateNotified(
+  result: Pick<UpdateCheckResult, 'latestVersion' | 'latestBuildNumber' | 'swUpdateReady'>
+) {
   safeStorage.setItem(LAST_NOTIFIED_UPDATE_KEY, getUpdateSignature(result));
 }
 
@@ -176,6 +294,12 @@ async function checkServiceWorkerUpdate(): Promise<boolean> {
   try {
     const regs = await navigator.serviceWorker.getRegistrations();
     for (const reg of regs) {
+      const sw = reg.active || reg.waiting || reg.installing;
+      const scriptUrl = sw?.scriptURL || '';
+      // Ignore FCM push messaging worker so background push updates never trigger false app-version popups
+      if (scriptUrl.includes('firebase-messaging-sw.js')) {
+        continue;
+      }
       await reg.update().catch(() => {});
       if (reg.waiting) {
         return true;
@@ -242,26 +366,41 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   }
 
   const isNewerRelease = isVersionNewer(bestInfo);
-  const isUpdateAvailable = isNewerRelease || swUpdateReady;
+  const isCloudAhead = Boolean(cloudInfo && isVersionNewer(cloudInfo));
+  const isSkippedOrApplied =
+    isNewerRelease &&
+    isUpdateSkipped({
+      latestVersion: bestInfo.version,
+      latestBuildNumber: bestInfo.buildNumber
+    });
+  // Only report an app update when the server/cloud manifest actually has a newer version or build
+  // that this device has not already installed/skipped.
+  const isUpdateAvailable = isNewerRelease && !isSkippedOrApplied;
 
   safeStorage.setItem(LAST_CHECKED_AT_KEY, String(checkedAt));
 
   return {
     status: isUpdateAvailable ? 'update_available' : 'up_to_date',
     currentVersion: CURRENT_APP_VERSION,
-    latestVersion: bestInfo.version,
+    latestVersion: isUpdateAvailable ? bestInfo.version : CURRENT_APP_VERSION,
     currentBuildNumber: CURRENT_BUILD_NUMBER,
-    latestBuildNumber: bestInfo.buildNumber,
-    hasNewFeatures: isNewerRelease,
-    releaseInfo: bestInfo,
+    latestBuildNumber: isUpdateAvailable ? bestInfo.buildNumber : CURRENT_BUILD_NUMBER,
+    hasNewFeatures: isUpdateAvailable,
+    releaseInfo: isUpdateAvailable ? bestInfo : CURRENT_RELEASE_INFO,
     checkedAt,
-    swUpdateReady
+    swUpdateReady: isUpdateAvailable && swUpdateReady,
+    isSkippedOrApplied,
+    cloudAheadVersion: isCloudAhead ? cloudInfo!.version : undefined,
+    cloudAheadBuildNumber: isCloudAhead ? cloudInfo!.buildNumber : undefined
   };
 }
 
 export function markVersionFeaturesAcknowledged(info: AppVersionInfo) {
-  safeStorage.setItem(LAST_ACK_VERSION_KEY, `${info.version}_${info.buildNumber}`);
-  safeStorage.setItem(LAST_NOTIFIED_UPDATE_KEY, `${info.version}_${info.buildNumber}`);
+  skipUpdateVersion({
+    latestVersion: info.version,
+    latestBuildNumber: info.buildNumber,
+    swUpdateReady: false
+  });
 }
 
 export function buildUpdateNotificationItem(result: UpdateCheckResult): NotificationItem {

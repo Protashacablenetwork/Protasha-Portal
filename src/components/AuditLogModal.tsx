@@ -44,6 +44,7 @@ import {
 import { isSecurityThreatWithinRetention } from '../utils/securityShield';
 import { DeviceSessionRecord, getSessionLastActiveMs, isDeviceSessionLive } from '../utils/deviceSession';
 import { showConfirm } from '../utils/uiFeedback';
+import { E2eeVaultPanel } from './E2eeVaultPanel';
 
 interface AuditLogModalProps {
   isOpen: boolean;
@@ -1051,6 +1052,9 @@ export const AuditLogModal: React.FC<AuditLogModalProps> = ({
                 {isBn ? 'সুরক্ষিত' : 'ACTIVE'}
               </span>
             </div>
+
+            {/* End-to-End Encryption (AES-256-GCM) Vault & Secret Tool */}
+            <E2eeVaultPanel lang={lang} isAdmin={Boolean(isAdmin)} />
 
             {/* Active Blocklist Summary (One-tap Unblock) */}
             {(securityBlocklist.blockedIps.length > 0 || securityBlocklist.blockedDeviceIds.length > 0) && (

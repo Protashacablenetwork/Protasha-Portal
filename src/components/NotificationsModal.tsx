@@ -737,12 +737,14 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
               const sData = item.sehriIftarData;
               const slotLabel =
                 sData?.slotType === 'sehri_reminder'
-                  ? (isBn ? 'সেহরি রিমাইন্ডার' : 'Sehri Alert')
-                  : sData?.slotType === 'iftar_reminder'
-                    ? (isBn ? 'ইফতার রিমাইন্ডার' : 'Iftar Alert')
-                    : sData?.slotType === 'iftar_time'
-                      ? (isBn ? 'ইফতারের সময়' : 'Iftar Time')
-                      : (isBn ? 'সেহরি ও ইফতার সময়সূচী' : 'Sehri & Iftar');
+                  ? (isBn ? 'সেহরি কাউন্টডাউন' : 'Sehri Countdown')
+                  : sData?.slotType === 'sehri_time'
+                    ? (isBn ? 'সেহরি শেষ' : 'Sehri Ended')
+                    : sData?.slotType === 'iftar_reminder'
+                      ? (isBn ? 'ইফতার কাউন্টডাউন' : 'Iftar Countdown')
+                      : sData?.slotType === 'iftar_time'
+                        ? (isBn ? 'ইফতারের সময়' : 'Iftar Time')
+                        : (isBn ? 'সেহরি ও ইফতার সময়সূচী' : 'Sehri & Iftar');
 
               return (
                 <div

@@ -93,7 +93,7 @@ export interface NotificationItem {
     sunriseBn: string;
     iftarBn: string;
     fastDurationBn: string;
-    slotType: 'daily_schedule' | 'sehri_reminder' | 'iftar_reminder' | 'iftar_time';
+    slotType: 'daily_schedule' | 'sehri_reminder' | 'sehri_time' | 'iftar_reminder' | 'iftar_time';
     locationSource?: 'gps' | 'manual' | 'ip' | 'default';
   };
 }

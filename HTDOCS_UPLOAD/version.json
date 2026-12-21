@@ -1,17 +1,21 @@
 {
-  "version": "2.9.6",
-  "buildNumber": 296,
-  "releaseDate": "2026-12-18",
-  "titleBn": "ক্লাউড সিংক স্থিতিশীলতা ও ফায়ারবেস আপগ্রেড",
-  "titleEn": "Cloud Sync Stability & Firebase Upgrade",
+  "version": "2.9.7",
+  "buildNumber": 297,
+  "releaseDate": "2026-12-19",
+  "titleBn": "গুগল শিট ব্যাকআপ, লাইভ সেহরি-ইফতার বার ও নোটিফিকেশন উন্নতি",
+  "titleEn": "Google Sheets Backup, Live Sehri-Iftar Bar & Notification Fixes",
   "featuresBn": [
-    "ফায়ারবেস SDK সর্বশেষ সংস্করণে আপগ্রেড করা হয়েছে এবং রিয়েলটাইম সিংক আরও স্থিতিশীল করা হয়েছে",
-    "স্টার্টআপ, লগইন ও সিংক করার সময় পুরোনো ক্যাশ অটো-রিকভারি ও এরর সুরক্ষা যুক্ত হয়েছে",
-    "অফলাইন মোড টগল ও আপডেট চেক লিসেনার আরও নির্ভরযোগ্য করা হয়েছে"
+    "ফায়ারবেসের সব ডেটা ১৭টি বাংলা ট্যাবসহ গুগল শিটে অটো-ব্যাকআপ এবং শুধু অ্যাডমিনের জন্য শিট লিংক নিয়ন্ত্রণ",
+    "সেহরি ও ইফতারের শেষ ১০ মিনিটে কাউন্টডাউন, ঠিক সময়ে অ্যালার্ট এবং অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ বাকি সময়",
+    "অ্যাপ বন্ধ থাকলেও সার্ভার-সাইড ও সার্ভিস ওয়ার্কার পুশের মাধ্যমে জেলা অনুযায়ী সেহরি-ইফতার অ্যালার্ট",
+    "রাতের পুরোনো আবহাওয়া বার্তা সকালে নোটিফিকেশন বারে আসা বন্ধ করা হয়েছে",
+    "চেক ফর আপডেট চাপলে অপ্রয়োজনীয় নোটিফিকেশন বারে বার্তা যাওয়া বন্ধ করা হয়েছে"
   ],
   "featuresEn": [
-    "Upgraded Firebase SDK to the latest release for more stable real-time synchronization",
-    "Added automatic local cache recovery and safer error handling during startup, login, and sync",
-    "Hardened offline mode toggling and app update version listeners"
+    "Full 1:1 Firestore backup mirror to Google Sheets across 17 formatted Bengali tabs with admin-only sheet link controls",
+    "Last-10-minute Sehri & Iftar countdown notifications, exact time alerts, and live Android Notification Bar remaining time",
+    "Closed-app background and server-side district-scoped Sehri & Iftar push alerts",
+    "Prevented stale night weather alerts from showing in the notification bar in the morning",
+    "Fixed manual Check for Update so it only shows in-app status instead of pushing to the device notification bar"
   ]
 }

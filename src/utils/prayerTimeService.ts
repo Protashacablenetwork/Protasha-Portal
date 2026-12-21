@@ -425,6 +425,7 @@ export function checkAndGeneratePrayerNotifications(
 }
 
 export const FASTING_REMINDER_STORAGE_KEY = 'protyasha_fasting_reminder_enabled';
+export const FASTING_LIVE_BAR_STORAGE_KEY = 'protyasha_fasting_live_bar_enabled';
 
 export function isFastingReminderEnabled(): boolean {
   const val = safeStorage.getItem(FASTING_REMINDER_STORAGE_KEY);
@@ -438,6 +439,183 @@ export function setFastingReminderEnabled(enabled: boolean): void {
   }
 }
 
+export function isFastingLiveBarEnabled(): boolean {
+  const val = safeStorage.getItem(FASTING_LIVE_BAR_STORAGE_KEY);
+  return val !== 'false';
+}
+
+export function setFastingLiveBarEnabled(enabled: boolean): void {
+  safeStorage.setItem(FASTING_LIVE_BAR_STORAGE_KEY, enabled ? 'true' : 'false');
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('fasting-live-bar-setting-changed', { detail: { enabled } }));
+  }
+}
+
+export function formatRemainingShortBn(diffMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(diffMs / 1000));
+  if (totalSec <= 0) return 'এখনই সময়';
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${toBengaliNumber(h)} ঘণ্টা ${toBengaliNumber(m)} মি.`;
+  }
+  if (m >= 10) {
+    return `${toBengaliNumber(m)} মিনিট`;
+  }
+  if (m > 0) {
+    return `${toBengaliNumber(m)} মি. ${toBengaliNumber(String(s).padStart(2, '0'))} সে.`;
+  }
+  return `${toBengaliNumber(s)} সেকেন্ড`;
+}
+
+export interface LiveFastingBarPayload {
+  title: string;
+  body: string;
+  phase: 'sehri' | 'fasting' | 'after_iftar';
+  targetType: 'sehri' | 'iftar';
+  targetMs: number;
+  remainingMs: number;
+  minsLeft: number;
+  isLastTenMinutes: boolean;
+  isExactMoment: boolean;
+  alertCheckpointKey: string | null;
+  progressPercent: number;
+  districtBn: string;
+  districtEn: string;
+  sehriEndBn: string;
+  fajrBn: string;
+  iftarBn: string;
+}
+
+/**
+ * Generates live Android Notification Bar content showing remaining time
+ * for Sehri / Iftar and flags the last 10 minutes & exact time arrival.
+ */
+export function getLiveFastingBarPayload(
+  district: DistrictInfo,
+  timings: PrayerTimings,
+  now: Date = new Date()
+): LiveFastingBarPayload {
+  const nowMs = now.getTime();
+  const sehriMs = timings.raw.sehriEnd.getTime();
+  const iftarMs = timings.raw.maghrib.getTime();
+  const todayStr = formatLocalYMD(now);
+  const citySlug = (district.nameEn || 'dhaka').toLowerCase().replace(/[^a-z0-9]/g, '_');
+
+  const tomorrowSehri = new Date(timings.raw.sehriEnd);
+  tomorrowSehri.setDate(tomorrowSehri.getDate() + 1);
+  const tomorrowSehriMs = tomorrowSehri.getTime();
+
+  const yesterdayIftar = new Date(timings.raw.maghrib);
+  yesterdayIftar.setDate(yesterdayIftar.getDate() - 1);
+  const yesterdayIftarMs = yesterdayIftar.getTime();
+
+  const TWO_MIN_MS = 2 * 60 * 1000;
+  const TEN_MIN_MS = 10 * 60 * 1000;
+
+  let phase: LiveFastingBarPayload['phase'] = 'fasting';
+  let targetType: LiveFastingBarPayload['targetType'] = 'iftar';
+  let targetMs = iftarMs;
+  let remainingMs = Math.max(0, iftarMs - nowMs);
+  let isExactMoment = false;
+  let progressPercent = 50;
+  let title = '';
+  let body = '';
+  let alertCheckpointKey: string | null = null;
+
+  if (nowMs >= sehriMs && nowMs <= sehriMs + TWO_MIN_MS) {
+    phase = 'fasting';
+    targetType = 'sehri';
+    targetMs = sehriMs;
+    remainingMs = 0;
+    isExactMoment = true;
+    progressPercent = 100;
+    title = `⏰ সেহরির সময় শেষ হয়েছে! (${timings.sehriEnd}) — ${district.nameBn}`;
+    body = `ফজর শুরু: ${timings.fajr} · আজকের ইফতার: ${timings.maghrib} · রোজার নিয়ত সম্পন্ন করুন`;
+    alertCheckpointKey = `sehri_now_${citySlug}_${todayStr}`;
+  } else if (nowMs >= iftarMs && nowMs <= iftarMs + TWO_MIN_MS) {
+    phase = 'after_iftar';
+    targetType = 'iftar';
+    targetMs = iftarMs;
+    remainingMs = 0;
+    isExactMoment = true;
+    progressPercent = 100;
+    title = `🌅 ইফতারের সময় হয়েছে! (${timings.maghrib}) — ${district.nameBn}`;
+    body = `দোয়া: আল্লাহুম্মা লাকা সুমতু ওয়া আলা রিযকিকা আফতারতু · মাগরিব শুরু`;
+    alertCheckpointKey = `iftar_now_${citySlug}_${todayStr}`;
+  } else if (nowMs < sehriMs) {
+    phase = 'sehri';
+    targetType = 'sehri';
+    targetMs = sehriMs;
+    remainingMs = sehriMs - nowMs;
+    progressPercent = Math.min(100, Math.max(4, ((nowMs - yesterdayIftarMs) / Math.max(1, sehriMs - yesterdayIftarMs)) * 100));
+    const remStr = formatRemainingShortBn(remainingMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    title = isLast10
+      ? `🚨 সেহরির শেষ ${remStr} বাকি! — ${district.nameBn}`
+      : `🌙 সেহরি শেষ হতে ${remStr} বাকি — ${district.nameBn}`;
+    body = `সেহরি শেষ: ${timings.sehriEnd} · ফজর: ${timings.fajr} · ইফতার: ${timings.maghrib}`;
+  } else if (nowMs < iftarMs) {
+    phase = 'fasting';
+    targetType = 'iftar';
+    targetMs = iftarMs;
+    remainingMs = iftarMs - nowMs;
+    progressPercent = Math.min(100, Math.max(4, ((nowMs - sehriMs) / Math.max(1, iftarMs - sehriMs)) * 100));
+    const remStr = formatRemainingShortBn(remainingMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    title = isLast10
+      ? `🚨 ইফতারের শেষ ${remStr} বাকি! — ${district.nameBn}`
+      : `🌅 ইফতার হতে ${remStr} বাকি — ${district.nameBn}`;
+    body = `আজকের ইফতার: ${timings.maghrib} · সূর্যাস্ত: ${timings.sunset} · সেহরি শেষ ছিল: ${timings.sehriEnd}`;
+  } else {
+    phase = 'after_iftar';
+    targetType = 'sehri';
+    targetMs = tomorrowSehriMs;
+    remainingMs = tomorrowSehriMs - nowMs;
+    progressPercent = Math.min(100, Math.max(4, ((nowMs - iftarMs) / Math.max(1, tomorrowSehriMs - iftarMs)) * 100));
+    const remStr = formatRemainingShortBn(remainingMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    title = isLast10
+      ? `🚨 আগামী সেহরির শেষ ${remStr} বাকি! — ${district.nameBn}`
+      : `🌙 আগামী সেহরি হতে ${remStr} বাকি — ${district.nameBn}`;
+    body = `আজকের ইফতার সম্পন্ন (${timings.maghrib}) · আগামী সেহরি শেষ: ${timings.sehriEnd}`;
+  }
+
+  const minsLeft = Math.max(0, Math.ceil(remainingMs / 60000));
+  const isLastTenMinutes = !isExactMoment && remainingMs > 0 && remainingMs <= TEN_MIN_MS;
+
+  if (!alertCheckpointKey && isLastTenMinutes) {
+    const keyDate = phase === 'after_iftar' ? formatLocalYMD(tomorrowSehri) : todayStr;
+    if (minsLeft <= 1) {
+      alertCheckpointKey = `${targetType}_1m_${citySlug}_${keyDate}`;
+    } else if (minsLeft <= 5) {
+      alertCheckpointKey = `${targetType}_5m_${citySlug}_${keyDate}`;
+    } else if (minsLeft <= 10) {
+      alertCheckpointKey = `${targetType}_10m_${citySlug}_${keyDate}`;
+    }
+  }
+
+  return {
+    title,
+    body,
+    phase,
+    targetType,
+    targetMs,
+    remainingMs,
+    minsLeft,
+    isLastTenMinutes,
+    isExactMoment,
+    alertCheckpointKey,
+    progressPercent,
+    districtBn: district.nameBn,
+    districtEn: district.nameEn,
+    sehriEndBn: timings.sehriEnd,
+    fajrBn: timings.fajr,
+    iftarBn: timings.maghrib,
+  };
+}
+
 /**
  * Helper to construct a richly structured Sehri & Iftar timetable NotificationItem
  * strictly tailored to the user's real/selected district.
@@ -445,7 +623,7 @@ export function setFastingReminderEnabled(enabled: boolean): void {
 export function buildSehriIftarScheduleNotification(
   district: DistrictInfo,
   prayerTimes: PrayerTimings,
-  slotType: 'daily_schedule' | 'sehri_reminder' | 'iftar_reminder' | 'iftar_time',
+  slotType: 'daily_schedule' | 'sehri_reminder' | 'sehri_time' | 'iftar_reminder' | 'iftar_time',
   options?: {
     idOverride?: string;
     minsLeft?: number;
@@ -478,22 +656,28 @@ export function buildSehriIftarScheduleNotification(
   if (slotType === 'sehri_reminder') {
     const mins = Math.max(1, options?.minsLeft || 10);
     type = 'alert';
-    titleBn = `সেহরির আর মাত্র ${toBengaliNumber(mins)} মিনিট বাকি — ${district.nameBn}`;
+    titleBn = `🚨 সেহরির আর মাত্র ${toBengaliNumber(mins)} মিনিট বাকি — ${district.nameBn}`;
     titleEn = `Only ${mins} min left for Sehri — ${district.nameEn}`;
-    bodyBn = `【${district.nameBn} জেলার সেহরি ও ইফতার সময়সূচী】\n• সেহরির শেষ সময়: ${prayerTimes.sehriEnd}\n• ফজর ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n\nআর মাত্র ${toBengaliNumber(mins)} মিনিট পর সেহরির সময় শেষ হবে। দ্রুত সেহরি সম্পন্ন করে রোজার নিয়ত করুন।`;
-    bodyEn = `【${district.nameEn} Sehri & Iftar Schedule】\nSehri End: ${prayerTimes.sehriEnd} (${mins} min left) | Fajr: ${prayerTimes.fajr} | Iftar: ${prayerTimes.maghrib}`;
+    bodyBn = `【${district.nameBn} জেলার শেষ ১০ মিনিটের সেহরি কাউন্টডাউন】\n• সেহরির শেষ সময়: ${prayerTimes.sehriEnd}\n• ফজর ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n\nআর মাত্র ${toBengaliNumber(mins)} মিনিট পর সেহরির সময় শেষ হবে। দ্রুত সেহরি সম্পন্ন করে রোজার নিয়ত করুন।`;
+    bodyEn = `【${district.nameEn} Sehri Countdown】\nSehri End: ${prayerTimes.sehriEnd} (${mins} min left) | Fajr: ${prayerTimes.fajr} | Iftar: ${prayerTimes.maghrib}`;
+  } else if (slotType === 'sehri_time') {
+    type = 'alert';
+    titleBn = `⏰ সেহরির সময় শেষ হয়েছে (${prayerTimes.sehriEnd}) — ${district.nameBn}`;
+    titleEn = `Sehri Time Ended (${prayerTimes.sehriEnd}) — ${district.nameEn}`;
+    bodyBn = `【${district.nameBn} জেলার সেহরি সমাপ্তি অ্যালার্ট】\n• সেহরি শেষ: ${prayerTimes.sehriEnd}\n• ফজর ওয়াক্ত শুরু: ${prayerTimes.fajr}\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n\nখাবার গ্রহণ বন্ধ করুন এবং রোজার নিয়ত সম্পন্ন করুন: নাওয়াইতু আন আছুমা গাদাম মিন শাহরি রামাদ্বানাল মুবারাক...`;
+    bodyEn = `【${district.nameEn} Sehri Ended】\nStop eating now. Fajr starts at ${prayerTimes.fajr}. Today's Iftar: ${prayerTimes.maghrib}.`;
   } else if (slotType === 'iftar_reminder') {
     const mins = Math.max(1, options?.minsLeft || 10);
     type = 'alert';
-    titleBn = `ইফতারের আর মাত্র ${toBengaliNumber(mins)} মিনিট বাকি — ${district.nameBn}`;
+    titleBn = `🚨 ইফতারের আর মাত্র ${toBengaliNumber(mins)} মিনিট বাকি — ${district.nameBn}`;
     titleEn = `Only ${mins} min left for Iftar — ${district.nameEn}`;
-    bodyBn = `【${district.nameBn} জেলার ইফতার পূর্ব প্রস্তুতি বার্তা】\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n• সূর্যাস্ত: ${prayerTimes.sunset}\n• সেহরির শেষ সময় ছিল: ${prayerTimes.sehriEnd}\n\nআর মাত্র ${toBengaliNumber(mins)} মিনিট পর ইফতারের সময় হবে। ইফতার সামনে নিয়ে বেশি বেশি দোয়া ও ইস্তিগফার করুন।`;
-    bodyEn = `【${district.nameEn} Iftar Reminder】\nIftar is at ${prayerTimes.maghrib} (${mins} min left). Prepare for Iftar and make Dua.`;
+    bodyBn = `【${district.nameBn} জেলার শেষ ১০ মিনিটের ইফতার কাউন্টডাউন】\n• আজকের ইফতার (মাগরিব): ${prayerTimes.maghrib}\n• সূর্যাস্ত: ${prayerTimes.sunset}\n• সেহরির শেষ সময় ছিল: ${prayerTimes.sehriEnd}\n\nআর মাত্র ${toBengaliNumber(mins)} মিনিট পর ইফতারের সময় হবে। ইফতার সামনে নিয়ে বেশি বেশি দোয়া ও ইস্তিগফার করুন।`;
+    bodyEn = `【${district.nameEn} Iftar Countdown】\nIftar is at ${prayerTimes.maghrib} (${mins} min left). Prepare for Iftar and make Dua.`;
   } else if (slotType === 'iftar_time') {
     type = 'alert';
-    titleBn = `ইফতারের সময় হয়েছে (${prayerTimes.maghrib}) — ${district.nameBn}`;
+    titleBn = `🌅 ইফতারের সময় হয়েছে (${prayerTimes.maghrib}) — ${district.nameBn}`;
     titleEn = `It's Iftar Time (${prayerTimes.maghrib}) — ${district.nameEn}`;
-    bodyBn = `【${district.nameBn} জেলার ইফতার বার্তা】\n• ইফতার ও মাগরিব: ${prayerTimes.maghrib}\n• ইফতারের দোয়া: আল্লাহুম্মা লাকা সুমতু ওয়া আলা রিযকিকা আফতারতু।\n\nআল্লাহ আপনার আজকের রোজা ও ইবাদত কবুল করুন।`;
+    bodyBn = `【${district.nameBn} জেলার ইফতার অ্যালার্ট】\n• ইফতার ও মাগরিব: ${prayerTimes.maghrib}\n• ইফতারের দোয়া: আল্লাহুম্মা লাকা সুমতু ওয়া আলা রিযকিকা আফতারতু।\n\nআল্লাহ আপনার আজকের রোজা ও ইবাদত কবুল করুন।`;
     bodyEn = `【${district.nameEn} Iftar Time】\nIftar & Maghrib starts at ${prayerTimes.maghrib}. May Allah accept your fast.`;
   } else {
     type = 'info';
@@ -613,7 +797,7 @@ export function checkAndGenerateDailySehriIftarNotification(
 
 /**
  * Checks if current time matches one of the 3 scheduled Sehri/Iftar timetable slots (2 AM, 12 PM, 4 PM)
- * or is in a critical 10-min pre-time alert window before Sehri end / Iftar / exact Iftar time.
+ * OR the critical last-10-min countdown checkpoints (10m, 5m, 1m) and exact arrival times for BOTH Sehri & Iftar.
  */
 export function checkAndGenerateFastingReminders(
   district: DistrictInfo,
@@ -640,9 +824,11 @@ export function checkAndGenerateFastingReminders(
   let workingList = dailyResult.updatedNotifications;
   let newest: NotificationItem | null = dailyResult.newlyAdded;
 
-  // 2. Check immediate last-10-min pre-Sehri, pre-Iftar & exact Iftar alerts
+  // 2. Check last-10-min countdown checkpoints (10m, 5m, 1m) & exact Sehri end / Iftar time
   const TEN_MIN_MS = 10 * 60 * 1000;
   const FIVE_MIN_MS = 5 * 60 * 1000;
+  const ONE_MIN_MS = 60 * 1000;
+  const EXACT_WINDOW_MS = 3 * 60 * 1000;
 
   const sehriDiffMs = prayerTimes.raw.sehriEnd.getTime() - now.getTime();
   const iftarDiffMs = prayerTimes.raw.maghrib.getTime() - now.getTime();
@@ -650,34 +836,68 @@ export function checkAndGenerateFastingReminders(
   let slot: {
     eventKey: string;
     id: string;
-    slotType: 'sehri_reminder' | 'iftar_reminder' | 'iftar_time';
+    slotType: 'sehri_reminder' | 'sehri_time' | 'iftar_reminder' | 'iftar_time';
     minsLeft?: number;
   } | null = null;
 
-  if (sehriDiffMs > 0 && sehriDiffMs <= TEN_MIN_MS) {
+  if (sehriDiffMs <= 0 && sehriDiffMs >= -EXACT_WINDOW_MS) {
+    slot = {
+      eventKey: 'sehri_now',
+      id: `fasting_sehri_now_${citySlug}_${todayStr}`,
+      slotType: 'sehri_time',
+    };
+  } else if (sehriDiffMs > 0 && sehriDiffMs <= ONE_MIN_MS) {
+    slot = {
+      eventKey: 'sehri_1m',
+      id: `fasting_sehri_1m_${citySlug}_${todayStr}`,
+      slotType: 'sehri_reminder',
+      minsLeft: 1,
+    };
+  } else if (sehriDiffMs > ONE_MIN_MS && sehriDiffMs <= FIVE_MIN_MS) {
+    slot = {
+      eventKey: 'sehri_5m',
+      id: `fasting_sehri_5m_${citySlug}_${todayStr}`,
+      slotType: 'sehri_reminder',
+      minsLeft: Math.max(2, Math.ceil(sehriDiffMs / 60000)),
+    };
+  } else if (sehriDiffMs > FIVE_MIN_MS && sehriDiffMs <= TEN_MIN_MS) {
     slot = {
       eventKey: 'sehri_10m',
       id: `fasting_sehri_10m_${citySlug}_${todayStr}`,
       slotType: 'sehri_reminder',
-      minsLeft: Math.max(1, Math.ceil(sehriDiffMs / 60000))
+      minsLeft: Math.max(6, Math.ceil(sehriDiffMs / 60000)),
     };
-  } else if (iftarDiffMs > 0 && iftarDiffMs <= TEN_MIN_MS) {
+  } else if (iftarDiffMs <= 0 && iftarDiffMs >= -EXACT_WINDOW_MS) {
+    slot = {
+      eventKey: 'iftar_now',
+      id: `fasting_iftar_now_${citySlug}_${todayStr}`,
+      slotType: 'iftar_time',
+    };
+  } else if (iftarDiffMs > 0 && iftarDiffMs <= ONE_MIN_MS) {
+    slot = {
+      eventKey: 'iftar_1m',
+      id: `fasting_iftar_1m_${citySlug}_${todayStr}`,
+      slotType: 'iftar_reminder',
+      minsLeft: 1,
+    };
+  } else if (iftarDiffMs > ONE_MIN_MS && iftarDiffMs <= FIVE_MIN_MS) {
+    slot = {
+      eventKey: 'iftar_5m',
+      id: `fasting_iftar_5m_${citySlug}_${todayStr}`,
+      slotType: 'iftar_reminder',
+      minsLeft: Math.max(2, Math.ceil(iftarDiffMs / 60000)),
+    };
+  } else if (iftarDiffMs > FIVE_MIN_MS && iftarDiffMs <= TEN_MIN_MS) {
     slot = {
       eventKey: 'iftar_10m',
       id: `fasting_iftar_10m_${citySlug}_${todayStr}`,
       slotType: 'iftar_reminder',
-      minsLeft: Math.max(1, Math.ceil(iftarDiffMs / 60000))
-    };
-  } else if (iftarDiffMs <= 0 && iftarDiffMs >= -FIVE_MIN_MS) {
-    slot = {
-      eventKey: 'iftar_now',
-      id: `fasting_iftar_now_${citySlug}_${todayStr}`,
-      slotType: 'iftar_time'
+      minsLeft: Math.max(6, Math.ceil(iftarDiffMs / 60000)),
     };
   }
 
   if (slot) {
-    const eventGateKey = `notif_fasting_evt_${slot.eventKey}_${todayStr}`;
+    const eventGateKey = `notif_fasting_evt_${slot.eventKey}_${citySlug}_${todayStr}`;
     if (safeStorage.getItem(eventGateKey) !== '1' && !workingList.some(n => n.id === slot!.id)) {
       const notifItem = buildSehriIftarScheduleNotification(district, prayerTimes, slot.slotType, {
         idOverride: slot.id,
@@ -1031,11 +1251,17 @@ export function getPerpetualFastingCalendar(
 
 export interface ActiveFastingCardData {
   phase: 'sehri' | 'fasting' | 'after_iftar';
+  targetType: 'sehri' | 'iftar';
   phaseTitleBn: string;
   phaseSubtitleBn: string;
   countdownTimeBn: string;
   countdownLabelBn: string;
   progressPercent: number;
+  remainingMs: number;
+  minsLeft: number;
+  isLastTenMinutes: boolean;
+  isExactMoment: boolean;
+  alertCheckpointKey: string | null;
   sehriEndBn: string;
   fajrBn: string;
   sunriseBn: string;
@@ -1057,6 +1283,7 @@ export function getActiveFastingCardData(
   const sehriMs = timings.raw.sehriEnd.getTime();
   const fajrMs = timings.raw.fajr.getTime();
   const iftarMs = timings.raw.maghrib.getTime();
+  const todayStr = formatLocalYMD(now);
 
   const tomorrowSehri = new Date(timings.raw.sehriEnd);
   tomorrowSehri.setDate(tomorrowSehri.getDate() + 1);
@@ -1074,34 +1301,85 @@ export function getActiveFastingCardData(
   const durM = durMins % 60;
   const fastDurationBn = `${toBengaliNumber(durH)} ঘণ্টা ${toBengaliNumber(durM)} মিনিট`;
 
+  const TWO_MIN_MS = 2 * 60 * 1000;
+  const TEN_MIN_MS = 10 * 60 * 1000;
+
   let phase: ActiveFastingCardData['phase'] = 'fasting';
+  let targetType: ActiveFastingCardData['targetType'] = 'iftar';
   let phaseTitleBn = 'রোজার সময় চলছে';
   let phaseSubtitleBn = `সাহরী শেষ: ${timings.sehriEnd} · ইফতার: ${timings.maghrib}`;
-  let diffSec = 0;
+  let remainingMs = 0;
   let countdownLabelBn = 'ইফতার হতে বাকি';
   let progressPercent = 50;
+  let isExactMoment = false;
+  let alertCheckpointKey: string | null = null;
 
-  if (nowMs < sehriMs) {
+  if (nowMs >= sehriMs && nowMs <= sehriMs + TWO_MIN_MS) {
+    phase = 'fasting';
+    targetType = 'sehri';
+    isExactMoment = true;
+    remainingMs = 0;
+    phaseTitleBn = 'সেহরির সময় শেষ হয়েছে!';
+    phaseSubtitleBn = `ফজর শুরু: ${timings.fajr} · রোজার নিয়ত সম্পন্ন করুন`;
+    countdownLabelBn = 'এখনই ফজরের ওয়াক্ত আসন্ন';
+    progressPercent = 100;
+    alertCheckpointKey = `sehri_now_${todayStr}`;
+  } else if (nowMs >= iftarMs && nowMs <= iftarMs + TWO_MIN_MS) {
+    phase = 'after_iftar';
+    targetType = 'iftar';
+    isExactMoment = true;
+    remainingMs = 0;
+    phaseTitleBn = 'ইফতারের সময় হয়েছে!';
+    phaseSubtitleBn = `আজকের ইফতার: ${timings.maghrib} · মাগরিব শুরু`;
+    countdownLabelBn = 'বিসমিল্লাহ বলে ইফতার করুন';
+    progressPercent = 100;
+    alertCheckpointKey = `iftar_now_${todayStr}`;
+  } else if (nowMs < sehriMs) {
     phase = 'sehri';
-    phaseTitleBn = 'সাহরীর সময় চলছে';
+    targetType = 'sehri';
+    remainingMs = Math.max(0, sehriMs - nowMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    phaseTitleBn = isLast10 ? 'সেহরির শেষ ১০ মিনিটের কাউন্টডাউন!' : 'সাহরীর সময় চলছে';
     phaseSubtitleBn = `ফজর শুরু: ${timings.fajr} · আজকের ইফতার: ${timings.maghrib}`;
-    diffSec = (sehriMs - nowMs) / 1000;
-    countdownLabelBn = 'সাহরী শেষ হতে বাকি';
+    countdownLabelBn = isLast10 ? 'দ্রুত সেহরি সম্পন্ন করুন' : 'সাহরী শেষ হতে বাকি';
     progressPercent = Math.min(100, Math.max(4, ((nowMs - yesterdayIftarMs) / Math.max(1, sehriMs - yesterdayIftarMs)) * 100));
   } else if (nowMs >= sehriMs && nowMs < iftarMs) {
     phase = 'fasting';
-    phaseTitleBn = nowMs < fajrMs ? 'সতর্কতা বিরতি · ফজর আসন্ন' : 'রোজার সময় চলছে';
+    targetType = 'iftar';
+    remainingMs = Math.max(0, iftarMs - nowMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    phaseTitleBn = isLast10
+      ? 'ইফতারের শেষ ১০ মিনিটের কাউন্টডাউন!'
+      : nowMs < fajrMs
+        ? 'সতর্কতা বিরতি · ফজর আসন্ন'
+        : 'রোজার সময় চলছে';
     phaseSubtitleBn = `আজকের সাহরী: ${timings.sehriEnd} · ইফতার: ${timings.maghrib}`;
-    diffSec = (iftarMs - nowMs) / 1000;
-    countdownLabelBn = 'ইফতার হতে বাকি';
+    countdownLabelBn = isLast10 ? 'ইফতার সামনে নিয়ে দোয়া করুন' : 'ইফতার হতে বাকি';
     progressPercent = Math.min(100, Math.max(4, ((nowMs - sehriMs) / Math.max(1, iftarMs - sehriMs)) * 100));
   } else {
     phase = 'after_iftar';
-    phaseTitleBn = 'ইফতার সম্পন্ন হয়েছে';
+    targetType = 'sehri';
+    remainingMs = Math.max(0, tomorrowSehriMs - nowMs);
+    const isLast10 = remainingMs <= TEN_MIN_MS;
+    phaseTitleBn = isLast10 ? 'আগামী সেহরির শেষ ১০ মিনিট!' : 'ইফতার সম্পন্ন হয়েছে';
     phaseSubtitleBn = `আজকের ইফতার: ${timings.maghrib} · পরবর্তী সাহরী প্রস্তুতি`;
-    diffSec = (tomorrowSehriMs - nowMs) / 1000;
-    countdownLabelBn = 'আগামী সাহরী শেষ হতে বাকি';
+    countdownLabelBn = isLast10 ? 'দ্রুত সেহরি সম্পন্ন করুন' : 'আগামী সাহরী শেষ হতে বাকি';
     progressPercent = Math.min(100, Math.max(4, ((nowMs - iftarMs) / Math.max(1, tomorrowSehriMs - iftarMs)) * 100));
+  }
+
+  const diffSec = remainingMs / 1000;
+  const minsLeft = Math.max(0, Math.ceil(remainingMs / 60000));
+  const isLastTenMinutes = !isExactMoment && remainingMs > 0 && remainingMs <= TEN_MIN_MS;
+
+  if (!alertCheckpointKey && isLastTenMinutes) {
+    const keyDate = phase === 'after_iftar' ? formatLocalYMD(tomorrowSehri) : todayStr;
+    if (minsLeft <= 1) {
+      alertCheckpointKey = `${targetType}_1m_${keyDate}`;
+    } else if (minsLeft <= 5) {
+      alertCheckpointKey = `${targetType}_5m_${keyDate}`;
+    } else if (minsLeft <= 10) {
+      alertCheckpointKey = `${targetType}_10m_${keyDate}`;
+    }
   }
 
   const ramadanStatusBn = hijri.isRamadan
@@ -1110,11 +1388,17 @@ export function getActiveFastingCardData(
 
   return {
     phase,
+    targetType,
     phaseTitleBn,
     phaseSubtitleBn,
-    countdownTimeBn: formatCountdownHMSBn(diffSec),
+    countdownTimeBn: isExactMoment ? '০০:০০:০০' : formatCountdownHMSBn(diffSec),
     countdownLabelBn,
     progressPercent,
+    remainingMs,
+    minsLeft,
+    isLastTenMinutes,
+    isExactMoment,
+    alertCheckpointKey,
     sehriEndBn: timings.sehriEnd,
     fajrBn: timings.fajr,
     sunriseBn: timings.sunrise,

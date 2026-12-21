@@ -44,10 +44,15 @@ app.use(express.json({ limit: '16mb' }));
 app.use(express.urlencoded({ extended: true, limit: '16mb' }));
 
 // Safe browser security headers (iFrame-compatible for AI Studio preview)
-app.use((_req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
 });
 
@@ -531,11 +536,11 @@ app.get('/api/app-version', (_req: express.Request, res: express.Response) => {
     }
 
     return res.json({
-        version: '2.6.0',
-        buildNumber: 260,
-        releaseDate: '2026-11-20',
-        titleBn: 'স্পিড, কোড-স্প্লিটিং ও আধুনিক প্রযুক্তি আপডেট',
-        titleEn: 'Performance, Code-Splitting & Modern Tech Update',
+        version: '2.9.7',
+        buildNumber: 297,
+        releaseDate: '2026-12-19',
+        titleBn: 'গুগল শিট ব্যাকআপ, লাইভ সেহরি-ইফতার বার ও নোটিফিকেশন উন্নতি',
+        titleEn: 'Google Sheets Backup, Live Sehri-Iftar Bar & Notification Fixes',
         featuresBn: [],
         featuresEn: []
     });
@@ -551,6 +556,8 @@ interface StoredFcmDevice {
     platform?: 'web' | 'android' | 'ios';
     districtBn?: string;
     districtEn?: string;
+    lat?: number;
+    lon?: number;
     fastingReminderEnabled?: boolean;
     updatedAt: string;
 }
@@ -561,14 +568,17 @@ interface StoredFcmBroadcast {
     body: string;
     imageUrl?: string;
     link: string;
+    districtEn?: string;
     timestamp: number;
     createdAt: string;
 }
 
 const fcmTokenFilePath = path.join(__dirname, 'data', 'fcm_tokens.json');
 const fcmBroadcastFilePath = path.join(__dirname, 'data', 'fcm_broadcasts.json');
+const fcmFastingSentFilePath = path.join(__dirname, 'data', 'fcm_fasting_sent.json');
 const registeredFcmDevices = new Map<string, StoredFcmDevice>();
 const recentFcmBroadcasts: StoredFcmBroadcast[] = [];
+const sentFastingEventKeys = new Map<string, number>();
 
 const loadFcmTokensFromDisk = () => {
     try {
@@ -585,6 +595,8 @@ const loadFcmTokensFromDisk = () => {
                             platform: item.platform === 'android' || item.platform === 'ios' ? item.platform : 'web',
                             districtBn: typeof item.districtBn === 'string' ? item.districtBn : undefined,
                             districtEn: typeof item.districtEn === 'string' ? item.districtEn : undefined,
+                            lat: typeof item.lat === 'number' && Number.isFinite(item.lat) ? item.lat : undefined,
+                            lon: typeof item.lon === 'number' && Number.isFinite(item.lon) ? item.lon : undefined,
                             fastingReminderEnabled: typeof item.fastingReminderEnabled === 'boolean' ? item.fastingReminderEnabled : undefined,
                             updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
                         });
@@ -599,6 +611,19 @@ const loadFcmTokensFromDisk = () => {
                 parsedB.slice(0, 30).forEach((b) => {
                     if (b && typeof b.id === 'string' && typeof b.title === 'string') {
                         recentFcmBroadcasts.push(b);
+                    }
+                });
+            }
+        }
+        if (fs.existsSync(fcmFastingSentFilePath)) {
+            const rawF = fs.readFileSync(fcmFastingSentFilePath, 'utf-8');
+            const parsedF = JSON.parse(rawF);
+            if (parsedF && typeof parsedF === 'object') {
+                const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
+                Object.entries(parsedF).forEach(([k, ts]) => {
+                    const num = Number(ts);
+                    if (Number.isFinite(num) && num > cutoff) {
+                        sentFastingEventKeys.set(k, num);
                     }
                 });
             }
@@ -669,10 +694,12 @@ app.get('/api/fcm/status', (_req: express.Request, res: express.Response) => {
 
 app.post('/api/fcm/register-token', (req: express.Request, res: express.Response) => {
     try {
-        const { token, userId, role, platform, districtBn, districtEn, fastingReminderEnabled } = req.body || {};
+        const { token, userId, role, platform, districtBn, districtEn, lat, lon, fastingReminderEnabled } = req.body || {};
         if (typeof token === 'string' && token.trim().length > 10) {
             const cleanToken = token.trim();
             const existing = registeredFcmDevices.get(cleanToken);
+            const parsedLat = typeof lat === 'number' && Number.isFinite(lat) ? lat : existing?.lat;
+            const parsedLon = typeof lon === 'number' && Number.isFinite(lon) ? lon : existing?.lon;
             registeredFcmDevices.set(cleanToken, {
                 token: cleanToken,
                 userId: typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 128) : existing?.userId,
@@ -680,6 +707,8 @@ app.post('/api/fcm/register-token', (req: express.Request, res: express.Response
                 platform: platform === 'android' || platform === 'ios' ? platform : 'web',
                 districtBn: typeof districtBn === 'string' && districtBn.trim() ? districtBn.trim().slice(0, 80) : existing?.districtBn,
                 districtEn: typeof districtEn === 'string' && districtEn.trim() ? districtEn.trim().slice(0, 80) : existing?.districtEn,
+                lat: parsedLat,
+                lon: parsedLon,
                 fastingReminderEnabled: typeof fastingReminderEnabled === 'boolean' ? fastingReminderEnabled : existing?.fastingReminderEnabled,
                 updatedAt: new Date().toISOString(),
             });
@@ -698,10 +727,20 @@ app.post('/api/fcm/register-token', (req: express.Request, res: express.Response
 
 app.get('/api/fcm/recent', (req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const nowMs = Date.now();
     const since = Number(req.query.since || 0);
-    const filtered = Number.isFinite(since) && since > 0
+    const reqDistrict = typeof req.query.districtEn === 'string' ? req.query.districtEn.trim().toLowerCase() : '';
+    const filtered = (Number.isFinite(since) && since > 0
         ? recentFcmBroadcasts.filter((b) => b.timestamp > since)
-        : recentFcmBroadcasts.slice(0, 10);
+        : recentFcmBroadcasts.slice(0, 10)
+    ).filter((b) => {
+        if (b.districtEn && reqDistrict && b.districtEn.toLowerCase() !== reqDistrict) return false;
+        const ageMs = nowMs - Number(b.timestamp || 0);
+        const id = String(b.id || '');
+        if (id.startsWith('fasting_') || id.startsWith('prayer_')) return ageMs <= 45 * 60 * 1000;
+        if (id.startsWith('weather-')) return ageMs <= 2 * 60 * 60 * 1000;
+        return ageMs <= 6 * 60 * 60 * 1000;
+    });
     return res.json({ success: true, items: filtered });
 });
 
@@ -1020,6 +1059,268 @@ app.post('/api/fcm/send', async (req: express.Request, res: express.Response) =>
         return res.status(500).json({ success: false, message: err?.message || 'Failed to send push notification' });
     }
 });
+
+// Automated server-side Sehri & Iftar countdown push scheduler (UTC+6 Bangladesh Time)
+// Delivers last-10-min, 5-min, 1-min & exact Sehri End / Iftar alerts even when the app is completely closed
+const BN_DIGITS_SERVER = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+const toBnDigits = (v: string | number) => String(v).replace(/[0-9]/g, (d) => BN_DIGITS_SERVER[Number(d)] || d);
+
+const formatMin12hBn = (min: number) => {
+    const wrapped = ((Math.round(min) % 1440) + 1440) % 1440;
+    const h24 = Math.floor(wrapped / 60);
+    const m = wrapped % 60;
+    const ampm = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 || 12;
+    return `${toBnDigits(String(h12).padStart(2, '0'))}:${toBnDigits(String(m).padStart(2, '0'))} ${ampm}`;
+};
+
+const computeBdSehriIftarUtcMs = (lat: number, lon: number, nowMs: number) => {
+    const BD_OFFSET_MS = 6 * 3600 * 1000;
+    const bdNow = new Date(nowMs + BD_OFFSET_MS);
+    const year = bdNow.getUTCFullYear();
+    const month = bdNow.getUTCMonth();
+    const day = bdNow.getUTCDate();
+    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+    const startOfYear = Date.UTC(year, 0, 0);
+    const dayOfYear = Math.floor((Date.UTC(year, month, day) - startOfYear) / 86400000);
+    const decl = -23.44 * Math.cos(((2 * Math.PI) / 365) * (dayOfYear + 10));
+    const b = ((2 * Math.PI) / 365) * (dayOfYear - 81);
+    const eqTime = 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b);
+    const timeOffsetMin = (90 - lon) * 4 - eqTime;
+    const solarNoonMin = 12 * 60 + timeOffsetMin;
+    const latRad = (lat * Math.PI) / 180;
+    const decRad = (decl * Math.PI) / 180;
+    const hourAngle = (angleDeg: number) => {
+        const angleRad = (angleDeg * Math.PI) / 180;
+        const cosHA = (Math.sin(angleRad) - Math.sin(latRad) * Math.sin(decRad)) / (Math.cos(latRad) * Math.cos(decRad));
+        const clamped = Math.max(-1, Math.min(1, cosHA));
+        return (Math.acos(clamped) * 180) / Math.PI;
+    };
+    const fajrMin = solarNoonMin - hourAngle(-18.0) * 4;
+    const sehriEndMin = Math.max(0, fajrMin - 6);
+    const sunsetMin = solarNoonMin + hourAngle(-0.833) * 4;
+    const maghribMin = sunsetMin + 3;
+
+    const bdMidnightUtcMs = Date.UTC(year, month, day, 0, 0, 0) - BD_OFFSET_MS;
+    return {
+        dateStr,
+        sehriEndMs: bdMidnightUtcMs + Math.round(sehriEndMin) * 60000,
+        fajrMs: bdMidnightUtcMs + Math.round(fajrMin) * 60000,
+        iftarMs: bdMidnightUtcMs + Math.round(maghribMin) * 60000,
+        sehriEndBn: formatMin12hBn(sehriEndMin),
+        fajrBn: formatMin12hBn(fajrMin),
+        iftarBn: formatMin12hBn(maghribMin),
+    };
+};
+
+const saveFastingSentToDisk = () => {
+    try {
+        const dir = path.dirname(fcmFastingSentFilePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const obj: Record<string, number> = {};
+        const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
+        sentFastingEventKeys.forEach((ts, k) => {
+            if (ts > cutoff) obj[k] = ts;
+        });
+        fs.writeFileSync(fcmFastingSentFilePath, JSON.stringify(obj, null, 2), 'utf-8');
+    } catch {}
+};
+
+const runServerFastingAlertScheduler = async () => {
+    if (registeredFcmDevices.size === 0) return;
+    const nowMs = Date.now();
+    const groups = new Map<string, { districtEn: string; districtBn: string; lat: number; lon: number; tokens: string[] }>();
+
+    registeredFcmDevices.forEach((dev) => {
+        if (dev.fastingReminderEnabled === false) return;
+        const districtEn = (dev.districtEn || 'Dhaka').trim();
+        const districtBn = (dev.districtBn || 'ঢাকা').trim();
+        const key = districtEn.toLowerCase();
+        const existing = groups.get(key);
+        if (existing) {
+            existing.tokens.push(dev.token);
+            if (!Number.isFinite(existing.lat) && typeof dev.lat === 'number') existing.lat = dev.lat;
+            if (!Number.isFinite(existing.lon) && typeof dev.lon === 'number') existing.lon = dev.lon;
+        } else {
+            groups.set(key, {
+                districtEn,
+                districtBn,
+                lat: typeof dev.lat === 'number' && Number.isFinite(dev.lat) ? dev.lat : 23.8103,
+                lon: typeof dev.lon === 'number' && Number.isFinite(dev.lon) ? dev.lon : 90.4125,
+                tokens: [dev.token],
+            });
+        }
+    });
+
+    let sentChanged = false;
+    for (const grp of groups.values()) {
+        const timings = computeBdSehriIftarUtcMs(grp.lat, grp.lon, nowMs);
+        const checkpoints: Array<{
+            key: string;
+            targetMs: number;
+            title: string;
+            body: string;
+            slotType: string;
+            urgent: boolean;
+        }> = [
+            {
+                key: 'sehri_10m',
+                targetMs: timings.sehriEndMs - 10 * 60000,
+                title: `🚨 সেহরির আর মাত্র ১০ মিনিট বাকি — ${grp.districtBn}`,
+                body: `সেহরি শেষ: ${timings.sehriEndBn} · ফজর: ${timings.fajrBn} · দ্রুত সেহরি সম্পন্ন করুন`,
+                slotType: 'sehri_reminder',
+                urgent: true,
+            },
+            {
+                key: 'sehri_5m',
+                targetMs: timings.sehriEndMs - 5 * 60000,
+                title: `🚨 সেহরির আর মাত্র ৫ মিনিট বাকি — ${grp.districtBn}`,
+                body: `সেহরি শেষ: ${timings.sehriEndBn} · ফজর: ${timings.fajrBn}`,
+                slotType: 'sehri_reminder',
+                urgent: true,
+            },
+            {
+                key: 'sehri_1m',
+                targetMs: timings.sehriEndMs - 60000,
+                title: `🚨 সেহরির শেষ ১ মিনিট! — ${grp.districtBn}`,
+                body: `সেহরি শেষ: ${timings.sehriEndBn} · রোজার নিয়ত সম্পন্ন করুন`,
+                slotType: 'sehri_reminder',
+                urgent: true,
+            },
+            {
+                key: 'sehri_now',
+                targetMs: timings.sehriEndMs,
+                title: `⏰ সেহরির সময় শেষ হয়েছে (${timings.sehriEndBn}) — ${grp.districtBn}`,
+                body: `ফজর শুরু: ${timings.fajrBn} · আজকের ইফতার: ${timings.iftarBn}`,
+                slotType: 'sehri_time',
+                urgent: true,
+            },
+            {
+                key: 'iftar_10m',
+                targetMs: timings.iftarMs - 10 * 60000,
+                title: `🚨 ইফতারের আর মাত্র ১০ মিনিট বাকি — ${grp.districtBn}`,
+                body: `আজকের ইফতার: ${timings.iftarBn} · ইফতার সামনে নিয়ে দোয়া করুন`,
+                slotType: 'iftar_reminder',
+                urgent: true,
+            },
+            {
+                key: 'iftar_5m',
+                targetMs: timings.iftarMs - 5 * 60000,
+                title: `🚨 ইফতারের আর মাত্র ৫ মিনিট বাকি — ${grp.districtBn}`,
+                body: `আজকের ইফতার: ${timings.iftarBn}`,
+                slotType: 'iftar_reminder',
+                urgent: true,
+            },
+            {
+                key: 'iftar_1m',
+                targetMs: timings.iftarMs - 60000,
+                title: `🚨 ইফতারের শেষ ১ মিনিট! — ${grp.districtBn}`,
+                body: `আজকের ইফতার ও মাগরিব: ${timings.iftarBn}`,
+                slotType: 'iftar_reminder',
+                urgent: true,
+            },
+            {
+                key: 'iftar_now',
+                targetMs: timings.iftarMs,
+                title: `🌅 ইফতারের সময় হয়েছে (${timings.iftarBn}) — ${grp.districtBn}`,
+                body: `দোয়া: আল্লাহুম্মা লাকা সুমতু ওয়া আলা রিযকিকা আফতারতু`,
+                slotType: 'iftar_time',
+                urgent: true,
+            },
+        ];
+
+        for (const cp of checkpoints) {
+            const diff = nowMs - cp.targetMs;
+            if (diff < 0 || diff > 90 * 1000) continue; // Fire strictly within 90s window
+            const eventId = `fasting_${cp.key}_${grp.districtEn.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${timings.dateStr}`;
+            if (sentFastingEventKeys.has(eventId)) continue;
+
+            sentFastingEventKeys.set(eventId, nowMs);
+            sentChanged = true;
+
+            recentFcmBroadcasts.unshift({
+                id: eventId,
+                title: cp.title,
+                body: cp.body,
+                link: '/#sehri-iftar',
+                districtEn: grp.districtEn,
+                timestamp: nowMs,
+                createdAt: new Date(nowMs).toISOString(),
+            });
+            if (recentFcmBroadcasts.length > 40) recentFcmBroadcasts.length = 40;
+            saveFcmBroadcastsToDisk();
+
+            if (adminInitialized && grp.tokens.length > 0) {
+                try {
+                    const messaging = getAdminMessaging(getAdminApp());
+                    for (let i = 0; i < grp.tokens.length; i += 500) {
+                        const chunk = grp.tokens.slice(i, i + 500);
+                        const resp = await messaging.sendEachForMulticast({
+                            notification: { title: cp.title, body: cp.body },
+                            data: {
+                                title: cp.title,
+                                body: cp.body,
+                                link: '/#sehri-iftar',
+                                eventKey: eventId,
+                                slotType: cp.slotType,
+                                isFastingAlert: 'true',
+                                isUrgent: cp.urgent ? 'true' : 'false',
+                                districtEn: grp.districtEn,
+                            },
+                            android: {
+                                priority: 'high',
+                                notification: {
+                                    channelId: 'protyasha_messages',
+                                    sound: 'default',
+                                    defaultSound: true,
+                                    priority: 'high',
+                                    visibility: 'public',
+                                    tag: eventId,
+                                },
+                            },
+                            webpush: {
+                                headers: { Urgency: 'high' },
+                                notification: {
+                                    title: cp.title,
+                                    body: cp.body,
+                                    icon: '/bill-manager-logo.jpg',
+                                    badge: '/bill-manager-logo.jpg',
+                                    tag: eventId,
+                                    requireInteraction: true,
+                                },
+                                fcmOptions: { link: '/#sehri-iftar' },
+                            },
+                            tokens: chunk,
+                        });
+                        let pruned = false;
+                        resp.responses.forEach((r, idx) => {
+                            const code = r.error?.code || '';
+                            if (
+                                !r.success &&
+                                (code === 'messaging/registration-token-not-registered' ||
+                                    code === 'messaging/invalid-registration-token')
+                            ) {
+                                registeredFcmDevices.delete(chunk[idx]);
+                                pruned = true;
+                            }
+                        });
+                        if (pruned) saveFcmTokensToDisk();
+                    }
+                } catch {}
+            }
+        }
+    }
+
+    if (sentChanged) saveFastingSentToDisk();
+};
+
+const fastingSchedulerInterval = setInterval(() => {
+    void runServerFastingAlertScheduler();
+}, 30 * 1000);
+if (typeof (fastingSchedulerInterval as any).unref === 'function') {
+    (fastingSchedulerInterval as any).unref();
+}
 
 // Vite integration
 if (!isProd) {

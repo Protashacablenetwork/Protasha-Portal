@@ -37,6 +37,9 @@ import {
   getActiveFastingCardData,
   isFastingReminderEnabled,
   setFastingReminderEnabled,
+  isFastingLiveBarEnabled,
+  setFastingLiveBarEnabled,
+  getLiveFastingBarPayload,
   buildSehriIftarScheduleNotification
 } from '../utils/prayerTimeService';
 import { getHijriDate } from '../utils/hijriDate';
@@ -53,7 +56,14 @@ import {
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { AUTHENTIC_HADITHS } from '../data/hadithData';
-import { showNotificationItemInDeviceBar, requestPushPermission } from '../utils/fcmClient';
+import {
+  showNotificationItemInDeviceBar,
+  requestPushPermission,
+  getNotificationPermissionState,
+  syncLiveFastingBarNotification,
+  cancelLiveFastingBarNotification,
+  updateRegisteredFcmDistrictMeta
+} from '../utils/fcmClient';
 import { QuranViewer } from './QuranViewer';
 import { HadithViewer } from './HadithViewer';
 import { PrayerNiyatViewer } from './PrayerNiyatViewer';
@@ -104,6 +114,10 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isAutoLocating, setIsAutoLocating] = useState(false);
   const [fastingAutoEnabled, setFastingAutoEnabled] = useState<boolean>(() => isFastingReminderEnabled());
+  const [liveBarEnabled, setLiveBarEnabled] = useState<boolean>(() => isFastingLiveBarEnabled());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
 
   // View Mode: 'daily', 'monthly', 'quran', 'hadith', 'niyat', 'rules', 'ramadan'
   const [viewMode, setViewMode] = useState<PrayerModalViewMode>(initialViewMode);
@@ -155,8 +169,13 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
 
   useEffect(() => {
     const syncSetting = () => setFastingAutoEnabled(isFastingReminderEnabled());
+    const syncBarSetting = () => setLiveBarEnabled(isFastingLiveBarEnabled());
     window.addEventListener('fasting-reminder-setting-changed', syncSetting);
-    return () => window.removeEventListener('fasting-reminder-setting-changed', syncSetting);
+    window.addEventListener('fasting-live-bar-setting-changed', syncBarSetting);
+    return () => {
+      window.removeEventListener('fasting-reminder-setting-changed', syncSetting);
+      window.removeEventListener('fasting-live-bar-setting-changed', syncBarSetting);
+    };
   }, []);
 
   useEffect(() => {
@@ -224,6 +243,22 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     return getActiveFastingCardData(timings, currentTime);
   }, [timings, currentTime]);
 
+  const lastFastingChimeRef = useRef<string>('');
+  useEffect(() => {
+    if (!isOpen || !fastingCard.alertCheckpointKey) return;
+    if (lastFastingChimeRef.current === fastingCard.alertCheckpointKey) return;
+    lastFastingChimeRef.current = fastingCard.alertCheckpointKey;
+    sounds.playFastingAlert(fastingCard.isExactMoment ? 'time_reached' : 'countdown');
+    const toastText = fastingCard.isExactMoment
+      ? fastingCard.targetType === 'sehri'
+        ? `⏰ সেহরির সময় শেষ হয়েছে (${timings.sehriEnd})`
+        : `🌅 ইফতারের সময় হয়েছে (${timings.maghrib})`
+      : fastingCard.targetType === 'sehri'
+        ? `🚨 সেহরি শেষ হতে মাত্র ${fastingCard.countdownTimeBn} বাকি!`
+        : `🚨 ইফতার হতে মাত্র ${fastingCard.countdownTimeBn} বাকি!`;
+    showLocalToast(toastText, 6000);
+  }, [isOpen, fastingCard.alertCheckpointKey, fastingCard.isExactMoment, fastingCard.targetType, fastingCard.countdownTimeBn, timings.sehriEnd, timings.maghrib]);
+
   // Compute Hijri Date matching user reference picture
   const hijri = useMemo(() => {
     return getHijriDate(currentTime);
@@ -254,13 +289,133 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     setFastingReminderEnabled(next);
     if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
       try {
-        await requestPushPermission({ districtBn: district.nameBn, districtEn: district.nameEn });
+        const res = await requestPushPermission({
+          districtBn: district.nameBn,
+          districtEn: district.nameEn,
+          lat: district.lat,
+          lon: district.lon,
+          fastingReminderEnabled: true,
+        });
+        setNotifPerm(res.permission);
       } catch {}
+    } else {
+      void updateRegisteredFcmDistrictMeta({
+        districtBn: district.nameBn,
+        districtEn: district.nameEn,
+        lat: district.lat,
+        lon: district.lon,
+        fastingReminderEnabled: next,
+      });
     }
     showLocalToast(
       next
-        ? `${district.nameBn} জেলার অটো সেহরি ও ইফতার নোটিফিকেশন চালু হয়েছে`
+        ? `${district.nameBn} জেলার অটো সেহরি-ইফতার ও শেষ ১০ মিনিটের কাউন্টডাউন চালু হয়েছে`
         : 'অটো সেহরি ও ইফতার নোটিফিকেশন বন্ধ করা হয়েছে'
+    );
+  };
+
+  const handleToggleLiveBar = async () => {
+    sounds.playTap();
+    const next = !liveBarEnabled;
+    if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission !== 'granted') {
+      try {
+        const res = await requestPushPermission({
+          districtBn: district.nameBn,
+          districtEn: district.nameEn,
+          lat: district.lat,
+          lon: district.lon,
+          fastingReminderEnabled: true,
+        });
+        setNotifPerm(res.permission);
+        if (res.permission !== 'granted') {
+          showLocalToast('নোটিফিকেশন বারে সময় দেখাতে ব্রাউজার/ফোনের নোটিফিকেশন অনুমতি দিন', 4200);
+          return;
+        }
+      } catch {}
+    }
+    setLiveBarEnabled(next);
+    setFastingLiveBarEnabled(next);
+    if (next) {
+      const payload = getLiveFastingBarPayload(district, timings, new Date());
+      const tomorrowSehri = new Date(timings.raw.sehriEnd);
+      tomorrowSehri.setDate(tomorrowSehri.getDate() + 1);
+      await syncLiveFastingBarNotification(
+        {
+          title: payload.title,
+          body: payload.body,
+          isUrgent: false,
+          isExactMoment: false,
+          remainingMs: payload.remainingMs,
+          targetMs: payload.targetMs,
+          targetType: payload.targetType,
+        },
+        {
+          sehriEndMs: timings.raw.sehriEnd.getTime(),
+          iftarMs: timings.raw.maghrib.getTime(),
+          tomorrowSehriEndMs: tomorrowSehri.getTime(),
+          districtBn: district.nameBn,
+          districtEn: district.nameEn,
+          sehriEndBn: timings.sehriEnd,
+          fajrBn: timings.fajr,
+          iftarBn: timings.maghrib,
+          liveBarEnabled: true,
+        }
+      );
+      showLocalToast('অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ সেহরি ও ইফতার কাউন্টডাউন চালু হয়েছে', 3800);
+    } else {
+      await cancelLiveFastingBarNotification();
+      showLocalToast('নোটিফিকেশন বারের লাইভ কাউন্টডাউন বন্ধ করা হয়েছে', 3000);
+    }
+  };
+
+  const handleTestLiveBarAlert = async () => {
+    sounds.playFastingAlert('countdown');
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission !== 'granted') {
+      try {
+        const res = await requestPushPermission({
+          districtBn: district.nameBn,
+          districtEn: district.nameEn,
+          lat: district.lat,
+          lon: district.lon,
+          fastingReminderEnabled: true,
+        });
+        setNotifPerm(res.permission);
+        if (res.permission !== 'granted') {
+          showLocalToast('অ্যালার্ট দেখতে প্রথমে নোটিফিকেশন অনুমতি (Allow) দিন', 4000);
+          return;
+        }
+      } catch {}
+    }
+    const payload = getLiveFastingBarPayload(district, timings, new Date());
+    const tomorrowSehri = new Date(timings.raw.sehriEnd);
+    tomorrowSehri.setDate(tomorrowSehri.getDate() + 1);
+    const ok = await syncLiveFastingBarNotification(
+      {
+        title: payload.title,
+        body: `${payload.body} · টেস্ট অ্যালার্ট`,
+        isUrgent: true,
+        isExactMoment: false,
+        remainingMs: payload.remainingMs,
+        targetMs: payload.targetMs,
+        targetType: payload.targetType,
+      },
+      {
+        sehriEndMs: timings.raw.sehriEnd.getTime(),
+        iftarMs: timings.raw.maghrib.getTime(),
+        tomorrowSehriEndMs: tomorrowSehri.getTime(),
+        districtBn: district.nameBn,
+        districtEn: district.nameEn,
+        sehriEndBn: timings.sehriEnd,
+        fajrBn: timings.fajr,
+        iftarBn: timings.maghrib,
+        liveBarEnabled: true,
+      }
+    );
+    showLocalToast(
+      ok
+        ? 'আপনার ফোনের নোটিফিকেশন বারে লাইভ বাকি সময় পাঠানো হয়েছে!'
+        : 'নোটিফিকেশন অনুমতি চালু না থাকায় বারে পাঠানো যায়নি',
+      4000
     );
   };
 
@@ -299,6 +454,14 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
     setLocationSource('manual');
     handleClosePicker();
     await refreshTimings(d);
+    void updateRegisteredFcmDistrictMeta({
+      districtBn: d.nameBn,
+      districtEn: d.nameEn,
+      lat: d.lat,
+      lon: d.lon,
+      fastingReminderEnabled: fastingAutoEnabled,
+    });
+    window.dispatchEvent(new CustomEvent('fasting-district-changed', { detail: { district: d } }));
     showLocalToast(isBn ? `${d.nameEn} (${d.nameBn}) জেলা নির্ধারিত হয়েছে` : `Selected: ${d.nameEn}`, 3000);
     if (onLocationChanged) onLocationChanged();
   };
@@ -315,6 +478,14 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
       setLocationSource(source);
       setUserPreferredDistrict(detected.nameBn, isGPS ? 'gps' : source);
       await refreshTimings(detected);
+      void updateRegisteredFcmDistrictMeta({
+        districtBn: detected.nameBn,
+        districtEn: detected.nameEn,
+        lat: detected.lat,
+        lon: detected.lon,
+        fastingReminderEnabled: fastingAutoEnabled,
+      });
+      window.dispatchEvent(new CustomEvent('fasting-district-changed', { detail: { district: detected } }));
       
       if (isGPS) {
         showLocalToast(isBn ? `সফলভাবে ডিভাইস GPS সনাক্ত হয়েছে: ${detected.nameEn} (${detected.nameBn})` : `Live GPS detected: ${detected.nameEn}`, 4000);
@@ -842,20 +1013,60 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
                   </div>
                 </div>
 
-                {/* Live Countdown + Progress Bar */}
-                <div className="rounded-2xl bg-[#001d17]/90 border border-emerald-600/30 p-3.5 sm:p-4 space-y-2.5">
+                {/* Live Countdown + Progress Bar (Urgent Last 10-Min Alert Mode) */}
+                <div className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 transition-colors ${
+                  fastingCard.isExactMoment
+                    ? 'bg-amber-950/75 border-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.28)] animate-pulse'
+                    : fastingCard.isLastTenMinutes
+                      ? 'bg-rose-950/65 border-rose-400/80 shadow-[0_0_22px_rgba(244,63,94,0.28)]'
+                      : 'bg-[#001d17]/90 border-emerald-600/30'
+                }`}>
+                  {(fastingCard.isLastTenMinutes || fastingCard.isExactMoment) && (
+                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black ${
+                      fastingCard.isExactMoment
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-rose-500/25 border border-rose-400/60 text-rose-100 animate-pulse'
+                    }`}>
+                      <BellRing className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {fastingCard.isExactMoment
+                          ? fastingCard.targetType === 'sehri'
+                            ? 'সেহরির সময় শেষ!'
+                            : 'ইফতারের সময় হয়েছে!'
+                          : 'শেষ ১০ মিনিটের জরুরি কাউন্টডাউন'}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-black text-emerald-300">{fastingCard.phaseTitleBn}</p>
-                      <p className="text-[11.5px] font-bold text-emerald-100/75 mt-0.5">{fastingCard.countdownLabelBn}</p>
+                      <p className={`text-xs font-black ${
+                        fastingCard.isExactMoment
+                          ? 'text-amber-300'
+                          : fastingCard.isLastTenMinutes
+                            ? 'text-rose-200'
+                            : 'text-emerald-300'
+                      }`}>{fastingCard.phaseTitleBn}</p>
+                      <p className={`text-[11.5px] font-bold mt-0.5 ${
+                        fastingCard.isLastTenMinutes || fastingCard.isExactMoment
+                          ? 'text-amber-100/95'
+                          : 'text-emerald-100/75'
+                      }`}>{fastingCard.countdownLabelBn}</p>
                     </div>
-                    <div className="text-2xl sm:text-3xl font-black text-amber-300 font-mono tabular-nums tracking-tight shrink-0">
+                    <div className={`text-2xl sm:text-3xl font-black font-mono tabular-nums tracking-tight shrink-0 ${
+                      fastingCard.isLastTenMinutes
+                        ? 'text-rose-300 animate-pulse'
+                        : 'text-amber-300'
+                    }`}>
                       {fastingCard.countdownTimeBn}
                     </div>
                   </div>
                   <div className="h-2 bg-[#00120e] rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-amber-400 via-teal-400 to-emerald-400 rounded-full transition-all duration-700"
+                      className={`h-full rounded-full transition-all duration-700 ${
+                        fastingCard.isLastTenMinutes || fastingCard.isExactMoment
+                          ? 'bg-gradient-to-r from-rose-500 via-amber-400 to-yellow-300'
+                          : 'bg-gradient-to-r from-amber-400 via-teal-400 to-emerald-400'
+                      }`}
                       style={{ width: `${Math.max(4, fastingCard.progressPercent)}%` }}
                     />
                   </div>
@@ -882,58 +1093,97 @@ export const PrayerTimesModal: React.FC<PrayerTimesModalProps> = ({
                 </div>
               </div>
 
-              {/* Bottom Auto-Notification & Quick Dispatch Strip */}
-              <div className="px-4 sm:px-6 py-3.5 bg-[#001914] border-t border-emerald-800/45 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                    fastingAutoEnabled
-                      ? 'bg-emerald-500/20 border-emerald-400/40 text-amber-300'
-                      : 'bg-white/5 border-white/10 text-emerald-200/50'
-                  }`}>
-                    {fastingAutoEnabled ? <BellRing className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+              {/* Bottom Auto-Notification & Live Android Bar Strip */}
+              <div className="px-4 sm:px-6 py-3.5 bg-[#001914] border-t border-emerald-800/45 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                      fastingAutoEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/40 text-amber-300'
+                        : 'bg-white/5 border-white/10 text-emerald-200/50'
+                    }`}>
+                      {fastingAutoEnabled ? <BellRing className="w-4 h-4" /> : <BellOff className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-white">
+                        অটো সেহরি-ইফতার রিমাইন্ডার ({fastingAutoEnabled ? 'চালু' : 'বন্ধ'})
+                      </p>
+                      <p className="text-[11px] font-bold text-emerald-200/75 leading-snug">
+                        শেষ ১০ মিনিটে কাউন্টডাউন (১০, ৫, ১ মি.), সেহরি ও ইফতার সময়ে অ্যালার্ট এবং অ্যাপ বন্ধ থাকলেও ব্যাকগ্রাউন্ড পুশ।
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-black text-white">
-                      অটো সেহরি-ইফতার রিমাইন্ডার ({fastingAutoEnabled ? 'চালু' : 'বন্ধ'})
-                    </p>
-                    <p className="text-[11px] font-bold text-emerald-200/75 truncate">
-                      {isAdmin
-                        ? 'প্রতিদিন ও ৩০/১০ মিনিট আগে রিমাইন্ডার এবং এডমিন বার্তা নিয়ন্ত্রণ'
-                        : 'প্রতিদিন ও ৩০/১০ মিনিট আগে শুধুমাত্র আপনার নিজ ফোনে অ্যালার্ট'}
-                    </p>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isAdmin && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleToggleFastingAutoNotif}
+                          className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-black border transition-colors cursor-pointer ${
+                            fastingAutoEnabled
+                              ? 'bg-emerald-600 text-white border-emerald-400 hover:bg-emerald-500'
+                              : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
+                          }`}
+                        >
+                          {fastingAutoEnabled ? 'রিমাইন্ডার চালু' : 'রিমাইন্ডার চালু করুন'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleLiveBar}
+                          className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-black border transition-colors cursor-pointer ${
+                            liveBarEnabled && notifPerm === 'granted'
+                              ? 'bg-teal-600 text-white border-teal-400 hover:bg-teal-500'
+                              : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
+                          }`}
+                        >
+                          {liveBarEnabled && notifPerm === 'granted'
+                            ? 'নোটিফিকেশন বার চালু'
+                            : 'নোটিফিকেশন বারে দেখান'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleTestLiveBarAlert}
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-black text-amber-300 transition-colors cursor-pointer"
+                        >
+                          বার টেস্ট
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSendSehriIftarNotifNow}
+                          className="min-h-[42px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5 shrink-0" />
+                          <span>বার্তা পাঠান</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchView('ramadan')}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-black text-white flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <span>ক্যালেন্ডার</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleToggleFastingAutoNotif}
-                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-black border transition-colors cursor-pointer ${
-                      fastingAutoEnabled
-                        ? 'bg-emerald-600 text-white border-emerald-400 hover:bg-emerald-500'
-                        : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
-                    }`}
-                  >
-                    {fastingAutoEnabled ? 'রিমাইন্ডার চালু' : 'রিমাইন্ডার চালু করুন'}
-                  </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={handleSendSehriIftarNotifNow}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5 shrink-0" />
-                      <span>সময়সূচী বার্তা পাঠান</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchView('ramadan')}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-black text-white flex items-center gap-1 transition-colors cursor-pointer"
-                  >
-                    <span>ক্যালেন্ডার</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
+                <div className="pt-2 border-t border-emerald-900/60 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-emerald-200/80">
+                  <span>
+                    {notifPerm === 'granted'
+                      ? liveBarEnabled
+                        ? 'অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ বাকি সময় সক্রিয় আছে।'
+                        : 'শেষ ১০ মিনিটের কাউন্টডাউন ও সময়মতো অ্যালার্ট চালু আছে।'
+                      : notifPerm === 'denied'
+                        ? 'ব্রাউজার/ফোনের সেটিংস থেকে এই সাইটের নোটিফিকেশন চালু (Allow) করুন।'
+                        : isAdmin
+                          ? 'অ্যাপের বাইরে অ্যালার্ট ও লাইভ সময় দেখতে "নোটিফিকেশন বারে দেখান" চাপুন।'
+                          : 'সেহরি ও ইফতারের শেষ ১০ মিনিটে কাউন্টডাউন ও অ্যালার্ট স্বয়ংক্রিয়ভাবে দেখানো হবে।'}
+                  </span>
+                  <span className="text-amber-300/90">
+                    {district.nameBn} · সেহরি {timings.sehriEnd} · ইফতার {timings.maghrib}
+                  </span>
                 </div>
               </div>
             </section>

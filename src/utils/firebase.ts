@@ -18,6 +18,26 @@ import {
   SetOptions
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  enqueueOfflineWrite,
+  flushOfflineQueueWithExecutor,
+  getOfflineQueueCount,
+  isDeviceEffectivelyOffline,
+  OFFLINE_ENTRY_QUEUED_EVENT,
+  OFFLINE_SYNC_COMPLETE_EVENT,
+  subscribeOfflineQueue,
+  type OfflineFlushResult,
+  type OfflineQueuedMutation
+} from './offlineSyncQueue';
+
+export {
+  getOfflineQueueCount,
+  isDeviceEffectivelyOffline,
+  OFFLINE_ENTRY_QUEUED_EVENT,
+  OFFLINE_SYNC_COMPLETE_EVENT,
+  subscribeOfflineQueue,
+  type OfflineFlushResult
+};
 
 const SESSION_MEMORY_FALLBACK_KEY = 'pcn_fs_memory_fallback';
 const FS_RESET_PENDING_KEY = 'protyasha_fs_reset_pending';
@@ -261,8 +281,10 @@ export function isOfflineFirestoreError(error: unknown): boolean {
     errMsg.includes('the client is offline') ||
     errMsg.includes('client is offline') ||
     errMsg.includes('network error') ||
+    errMsg.includes('failed to fetch') ||
+    errMsg.includes('networkerror') ||
     errCode === 'unavailable' ||
-    errCode === 'failed-precondition' && errMsg.includes('offline')
+    (errCode === 'failed-precondition' && errMsg.includes('offline'))
   );
 }
 
@@ -275,6 +297,7 @@ function isUserOfflineModeEnabled(): boolean {
 }
 
 let firestoreNetworkPaused = isUserOfflineModeEnabled();
+let lastForcedEnableAtMs = 0;
 
 export async function ensureFirestoreNetworkEnabled(force = false): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -283,10 +306,31 @@ export async function ensureFirestoreNetworkEnabled(force = false): Promise<void
   if (!force && !firestoreNetworkPaused && !isUserOfflineModeEnabled()) {
     return;
   }
+  if (force && isUserOfflineModeEnabled()) {
+    return;
+  }
+  const now = Date.now();
+  if (force && !firestoreNetworkPaused && now - lastForcedEnableAtMs < 2000) {
+    return;
+  }
+  lastForcedEnableAtMs = now;
   firestoreNetworkPaused = false;
   try {
     await enableNetwork(db);
   } catch {}
+}
+
+export async function reconnectAppOnline(): Promise<OfflineFlushResult | null> {
+  if (isUserOfflineModeEnabled()) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  await ensureFirestoreNetworkEnabled(true);
+  const res = await flushOfflineSyncQueue();
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('protyasha-realtime-sync-resume'));
+    }
+  } catch {}
+  return res;
 }
 
 export async function pauseFirestoreNetwork(force = false): Promise<void> {
@@ -355,11 +399,81 @@ function notifyCloudMutation(path: string | null) {
   } catch {}
 }
 
+let isFlushingOfflineQueue = false;
+export async function flushOfflineSyncQueue(): Promise<OfflineFlushResult> {
+  if (isFlushingOfflineQueue) {
+    return {
+      flushedCount: 0,
+      remainingCount: getOfflineQueueCount(),
+      hadQuotaError: false,
+      stoppedOffline: isDeviceEffectivelyOffline()
+    };
+  }
+  if (isDeviceEffectivelyOffline()) {
+    return {
+      flushedCount: 0,
+      remainingCount: getOfflineQueueCount(),
+      hadQuotaError: false,
+      stoppedOffline: true
+    };
+  }
+  if (getOfflineQueueCount() === 0) {
+    return {
+      flushedCount: 0,
+      remainingCount: 0,
+      hadQuotaError: false,
+      stoppedOffline: false
+    };
+  }
+
+  isFlushingOfflineQueue = true;
+  try {
+    const result = await flushOfflineQueueWithExecutor(
+      async (item: OfflineQueuedMutation) => {
+        const targetDb = item.useStaffDb ? staffDb : db;
+        const [first, ...rest] = item.segments;
+        const targetRef = doc(targetDb, first, ...rest);
+        if (item.op === 'delete') {
+          await deleteDoc(targetRef);
+        } else {
+          const cleanPayload = stripUndefined(item.data ?? {});
+          if (item.merge) {
+            await setDoc(targetRef, cleanPayload, { merge: true });
+          } else {
+            await setDoc(targetRef, cleanPayload);
+          }
+        }
+        if (isFirestoreQuotaExceeded()) {
+          clearFirestoreQuotaExceeded();
+        }
+        notifyCloudMutation(item.path);
+      },
+      (err) => {
+        if (isCloudQuotaError(err)) {
+          setFirestoreQuotaExceeded();
+          return 'quota';
+        }
+        if (isOfflineFirestoreError(err)) {
+          return 'offline';
+        }
+        if (isFirestoreInternalAssertionError(err)) {
+          triggerFirestoreAssertionRecovery(err instanceof Error ? err.message : String(err));
+          return 'offline';
+        }
+        return 'fatal';
+      }
+    );
+    return result;
+  } finally {
+    isFlushingOfflineQueue = false;
+  }
+}
+
 export interface SafeWriteOptions {
   critical?: boolean;
 }
 
-// Safe Firestore write helper that strips undefined and reports structured errors
+// Safe Firestore write helper that strips undefined, queues offline writes durably, and reports structured errors
 export async function safeSetDoc(
   docRef: DocumentReference<any>,
   data: any,
@@ -368,10 +482,21 @@ export async function safeSetDoc(
 ): Promise<void> {
   const cleanData = stripUndefined(data);
   const isCritical = Boolean(writeOptions?.critical);
+  const docPath = docRef?.path || '';
+  const useStaffDb = (docRef as any)?.firestore === staffDb && staffDb !== db;
+  const isMerge = Boolean(options && 'merge' in options && (options as { merge?: boolean }).merge);
+
+  // When offline, persist the write in the durable offline queue instead of failing/rolling back local state
+  if (isDeviceEffectivelyOffline()) {
+    enqueueOfflineWrite({ op: 'set', path: docPath, useStaffDb, data: cleanData, merge: isMerge });
+    notifyCloudMutation(docPath || null);
+    return;
+  }
+
   // For non-critical background writes, bypass network request during quota backoff to avoid retry floods.
   // For critical user writes (attendance, transactions, restore), still attempt cloud write and throw on quota failure.
   if (!isCritical && isFirestoreQuotaExceeded()) {
-    notifyCloudMutation(docRef?.path || null);
+    notifyCloudMutation(docPath || null);
     return;
   }
   try {
@@ -383,28 +508,42 @@ export async function safeSetDoc(
     if (isFirestoreQuotaExceeded()) {
       clearFirestoreQuotaExceeded();
     }
-    notifyCloudMutation(docRef?.path || null);
+    notifyCloudMutation(docPath || null);
   } catch (err: any) {
-    const wasQuota = handleFirestoreError(err, OperationType.WRITE, docRef?.path || null);
+    const wasQuota = handleFirestoreError(err, OperationType.WRITE, docPath || null);
     if (wasQuota) {
       if (isCritical) {
         throw new CloudQuotaExceededError();
       }
-      notifyCloudMutation(docRef?.path || null);
+      notifyCloudMutation(docPath || null);
+      return;
+    }
+    if (isOfflineFirestoreError(err) || isDeviceEffectivelyOffline()) {
+      enqueueOfflineWrite({ op: 'set', path: docPath, useStaffDb, data: cleanData, merge: isMerge });
+      notifyCloudMutation(docPath || null);
       return;
     }
     throw err;
   }
 }
 
-// Safe Firestore delete helper that reports structured errors
+// Safe Firestore delete helper that queues offline deletes durably and reports structured errors
 export async function safeDeleteDoc(
   docRef: DocumentReference<any>,
   writeOptions?: SafeWriteOptions
 ): Promise<void> {
   const isCritical = Boolean(writeOptions?.critical);
+  const docPath = docRef?.path || '';
+  const useStaffDb = (docRef as any)?.firestore === staffDb && staffDb !== db;
+
+  if (isDeviceEffectivelyOffline()) {
+    enqueueOfflineWrite({ op: 'delete', path: docPath, useStaffDb });
+    notifyCloudMutation(docPath || null);
+    return;
+  }
+
   if (!isCritical && isFirestoreQuotaExceeded()) {
-    notifyCloudMutation(docRef?.path || null);
+    notifyCloudMutation(docPath || null);
     return;
   }
   try {
@@ -412,14 +551,19 @@ export async function safeDeleteDoc(
     if (isFirestoreQuotaExceeded()) {
       clearFirestoreQuotaExceeded();
     }
-    notifyCloudMutation(docRef?.path || null);
+    notifyCloudMutation(docPath || null);
   } catch (err: any) {
-    const wasQuota = handleFirestoreError(err, OperationType.DELETE, docRef?.path || null);
+    const wasQuota = handleFirestoreError(err, OperationType.DELETE, docPath || null);
     if (wasQuota) {
       if (isCritical) {
         throw new CloudQuotaExceededError();
       }
-      notifyCloudMutation(docRef?.path || null);
+      notifyCloudMutation(docPath || null);
+      return;
+    }
+    if (isOfflineFirestoreError(err) || isDeviceEffectivelyOffline()) {
+      enqueueOfflineWrite({ op: 'delete', path: docPath, useStaffDb });
+      notifyCloudMutation(docPath || null);
       return;
     }
     throw err;
@@ -439,6 +583,9 @@ export async function testFirestoreConnection(): Promise<boolean> {
   const probe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
     clearFirestoreQuotaExceeded();
+    if (getOfflineQueueCount() > 0) {
+      void flushOfflineSyncQueue();
+    }
     return true;
   };
 
@@ -473,11 +620,23 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER_
   if (firestoreNetworkPaused) {
     void disableNetwork(db).catch(() => {});
   }
+  let hiddenAtMs = 0;
   window.addEventListener('online', () => {
     if (!isUserOfflineModeEnabled()) {
-      void ensureFirestoreNetworkEnabled();
+      void reconnectAppOnline();
     }
   });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtMs = Date.now();
+      } else if (document.visibilityState === 'visible' && !isUserOfflineModeEnabled()) {
+        if (getOfflineQueueCount() > 0 || hiddenAtMs === 0 || Date.now() - hiddenAtMs > 8000) {
+          void reconnectAppOnline();
+        }
+      }
+    });
+  }
 }
 
 if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_ASSERT_LISTENER__) {
@@ -502,6 +661,9 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_ASSERT_LISTEN
 if (!(globalThis as any).__PCN_FB_CONN_CHECKED__) {
   (globalThis as any).__PCN_FB_CONN_CHECKED__ = true;
   setTimeout(() => {
+    if (!isDeviceEffectivelyOffline() && getOfflineQueueCount() > 0) {
+      void flushOfflineSyncQueue();
+    }
     void testFirestoreConnection();
-  }, 3000);
+  }, 2500);
 }

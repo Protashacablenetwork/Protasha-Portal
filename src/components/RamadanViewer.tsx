@@ -319,24 +319,24 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
               <p className="text-[11px] font-bold text-emerald-200/75 mt-0.5">
                 {isAdmin
                   ? `${district.nameBn} জেলার সময়সূচী অ্যালার্ট ও এডমিন বার্তা নিয়ন্ত্রণ`
-                  : `${district.nameBn} জেলার ৩০/১০ মিনিট আগে শুধুমাত্র আপনার নিজ ফোনে অ্যালার্ট`}
+                  : `${district.nameBn} জেলার সেহরি ও ইফতারের শেষ ১০ মিনিট ও সময়মতো স্বয়ংক্রিয় অ্যালার্ট`}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleAutoNotif}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-black transition-colors cursor-pointer border ${
-                autoNotifEnabled
-                  ? 'bg-emerald-600 text-white border-emerald-400 hover:bg-emerald-500'
-                  : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
-              }`}
-            >
-              {autoNotifEnabled ? 'রিমাইন্ডার চালু' : 'চালু করুন'}
-            </button>
-            {isAdmin && (
+          {isAdmin && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleAutoNotif}
+                className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-black transition-colors cursor-pointer border ${
+                  autoNotifEnabled
+                    ? 'bg-emerald-600 text-white border-emerald-400 hover:bg-emerald-500'
+                    : 'bg-[#002820] text-emerald-200 border-emerald-700/50 hover:bg-[#003329]'
+                }`}
+              >
+                {autoNotifEnabled ? 'রিমাইন্ডার চালু' : 'চালু করুন'}
+              </button>
               <button
                 type="button"
                 onClick={handleSendScheduleMessageNow}
@@ -345,8 +345,8 @@ export const RamadanViewer: React.FC<RamadanViewerProps> = ({
                 <Send className="w-3.5 h-3.5 shrink-0" />
                 <span>সময়সূচী বার্তা পাঠান</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </section>
 

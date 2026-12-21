@@ -11,6 +11,9 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#04362c" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="প্রত্যাশা" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/bill-manager-logo.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -248,7 +251,7 @@
                 var removedAny = results && results.some(Boolean);
                 var clearCaches = (typeof caches !== 'undefined' && caches.keys)
                   ? caches.keys().then(function (ks) {
-                      return Promise.all(ks.filter(function (k) { return k.indexOf('pcn_fcm_') !== 0; }).map(function (k) { return caches.delete(k); }));
+                      return Promise.all(ks.filter(function (k) { return k.indexOf('pcn_fcm_') !== 0 && k.indexOf('pcn_offline_') !== 0; }).map(function (k) { return caches.delete(k); }));
                     })
                   : Promise.resolve();
                 clearCaches.then(function () {

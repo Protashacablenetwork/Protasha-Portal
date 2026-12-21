@@ -24,6 +24,10 @@ import {
   LogOut,
   RotateCcw,
   Smartphone,
+  Table2,
+  Link2,
+  PlusCircle,
+  Unlink,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import {
@@ -52,7 +56,19 @@ import {
   saveStoredBackupMeta,
   setAutoBackupEnabled as persistAutoBackupEnabled,
 } from '../utils/backupCollector';
-import { syncMasterDataToCloudArchive } from '../utils/cloudArchiveSync';
+import {
+  ARCHIVE_TAB_LABELS,
+  createAndLinkNewBackupSheet,
+  fetchSheetBackupMeta,
+  getCachedSheetBackupMeta,
+  setCustomBackupSheetLink,
+  setSheetAutoBackupEnabled,
+  SHEET_BACKUP_META_UPDATED_EVENT,
+  SheetBackupMeta,
+  syncMasterDataToCloudArchive,
+  syncNowToLinkedSheet,
+  unlinkBackupSheet,
+} from '../utils/cloudArchiveSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { toBengaliNumber } from '../utils/formatters';
 
@@ -142,11 +158,16 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
     text: string;
   } | null>(null);
 
+  const isAdmin = currentUser?.role === 'admin';
+  const [sheetMeta, setSheetMeta] = useState<SheetBackupMeta | null>(() => getCachedSheetBackupMeta());
+  const [sheetLinkInput, setSheetLinkInput] = useState<string>(() => getCachedSheetBackupMeta()?.sheetUrl || '');
+  const [isSheetBusy, setIsSheetBusy] = useState<boolean>(false);
+
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
     message: string;
-    actionType: 'restore' | 'delete';
+    actionType: 'restore' | 'delete' | 'unlink_sheet';
     restoreSource?: 'cloud' | 'drive' | 'local';
     targetFile?: DriveBackupFile;
     targetJsonData?: any;
@@ -171,7 +192,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
     'driveBackup'
   );
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'drive' | 'local' | 'security'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'sheets' | 'drive' | 'local' | 'security'>('overview');
   const [autoBackupEnabled, setAutoBackupEnabled] = useState<boolean>(() => getAutoBackupEnabled());
 
   const [scheduledBackupEnabled, setScheduledBackupEnabled] = useState<boolean>(() => {
@@ -241,12 +262,33 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
   }, [isOpen, loadBackupList, refreshOverviewMetrics]);
 
   useEffect(() => {
+    if (!isOpen) return;
+    void fetchSheetBackupMeta().then((meta) => {
+      if (meta) {
+        setSheetMeta(meta);
+        setSheetLinkInput(meta.sheetUrl || '');
+      }
+    });
+  }, [isOpen]);
+
+  useEffect(() => {
     const onMetaUpdated = (e: Event) => {
       const detail = (e as CustomEvent<CloudBackupMeta>)?.detail;
       if (detail) setBackupMeta(detail);
     };
+    const onSheetMetaUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<SheetBackupMeta>)?.detail;
+      if (detail) {
+        setSheetMeta(detail);
+        setSheetLinkInput(detail.sheetUrl || '');
+      }
+    };
     window.addEventListener('protyasha-backup-meta-updated', onMetaUpdated);
-    return () => window.removeEventListener('protyasha-backup-meta-updated', onMetaUpdated);
+    window.addEventListener(SHEET_BACKUP_META_UPDATED_EVENT, onSheetMetaUpdated);
+    return () => {
+      window.removeEventListener('protyasha-backup-meta-updated', onMetaUpdated);
+      window.removeEventListener(SHEET_BACKUP_META_UPDATED_EVENT, onSheetMetaUpdated);
+    };
   }, []);
 
   const handleToggleScheduledBackup = (enabled: boolean) => {
@@ -735,7 +777,170 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
       } finally {
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
       }
+    } else if (confirmDialog.actionType === 'unlink_sheet') {
+      setIsSheetBusy(true);
+      try {
+        const res = await unlinkBackupSheet(currentUser);
+        if (res.ok) {
+          setSheetMeta(res.meta || null);
+          setSheetLinkInput('');
+          sounds.playSuccess();
+          setStatusMessage({
+            type: 'info',
+            text: isBn
+              ? 'ব্যাকআপ Google Sheet লিংকটি অ্যাপ থেকে ডিলিট (আনলিঙ্ক) করা হয়েছে। Google Drive-এর মূল ফাইলটি অক্ষত আছে।'
+              : 'Backup Google Sheet link removed from the app. The file in your Drive remains intact.',
+          });
+          if (onLogAction) {
+            onLogAction(
+              'Unlinked Backup Google Sheet',
+              'ব্যাকআপ গুগল শিট লিংক ডিলিট',
+              'অ্যাডমিন প্যানেল থেকে শিট ব্যাকআপ লিংক বিচ্ছিন্ন করা হয়েছে'
+            );
+          }
+        } else {
+          setStatusMessage({
+            type: 'error',
+            text: res.error || (isBn ? 'শিট লিংক ডিলিট করা যায়নি' : 'Failed to unlink sheet'),
+          });
+        }
+      } finally {
+        setIsSheetBusy(false);
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+      }
     }
+  };
+
+  const handleCreateAndLinkSheet = async () => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    setIsSheetBusy(true);
+    setStatusMessage(null);
+    try {
+      const res = await createAndLinkNewBackupSheet(currentUser);
+      if (res.ok && res.meta) {
+        setSheetMeta(res.meta);
+        setSheetLinkInput(res.meta.sheetUrl);
+        sounds.playSuccess();
+        setStatusMessage({
+          type: 'success',
+          text: isBn
+            ? `নতুন ব্যাকআপ Google Sheet তৈরি ও যুক্ত হয়েছে! (${res.meta.totalRowsSynced || 0} টি সারি সিঙ্ক হয়েছে)`
+            : `New backup Google Sheet created and linked! (${res.meta.totalRowsSynced || 0} rows synced)`,
+        });
+        if (onLogAction) {
+          onLogAction(
+            'Created Backup Google Sheet',
+            'নতুন ব্যাকআপ গুগল শিট তৈরি ও যুক্ত',
+            res.meta.sheetUrl
+          );
+        }
+      } else {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || (isBn ? 'নতুন শিট তৈরি ব্যর্থ হয়েছে' : 'Failed to create sheet'),
+        });
+      }
+    } finally {
+      setIsSheetBusy(false);
+    }
+  };
+
+  const handleSaveCustomSheetLink = async () => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    setIsSheetBusy(true);
+    setStatusMessage(null);
+    try {
+      const res = await setCustomBackupSheetLink(sheetLinkInput, currentUser);
+      if (res.ok && res.meta) {
+        setSheetMeta(res.meta);
+        setSheetLinkInput(res.meta.sheetUrl);
+        sounds.playSuccess();
+        setStatusMessage({
+          type: 'success',
+          text: isConnected
+            ? isBn
+              ? 'Google Sheet লিংক সংরক্ষণ ও সম্পূর্ণ ব্যাকআপ সিঙ্ক সফল হয়েছে!'
+              : 'Google Sheet link saved and full backup synced!'
+            : isBn
+              ? 'Google Sheet লিংক সংরক্ষিত হয়েছে। অটো-ব্যাকআপ চালু করতে উপরে Google অ্যাকাউন্ট যুক্ত করুন।'
+              : 'Google Sheet link saved. Sign in with Google to enable auto-sync.',
+        });
+        if (onLogAction) {
+          onLogAction(
+            'Updated Backup Google Sheet Link',
+            'ব্যাকআপ গুগল শিট লিংক পরিবর্তন',
+            res.meta.sheetUrl
+          );
+        }
+      } else {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || (isBn ? 'সঠিক Google Sheet লিংক দিন' : 'Please enter a valid Google Sheet link'),
+        });
+      }
+    } finally {
+      setIsSheetBusy(false);
+    }
+  };
+
+  const handleSyncSheetNow = async () => {
+    sounds.playTap();
+    setIsSheetBusy(true);
+    setStatusMessage(null);
+    try {
+      const res = await syncNowToLinkedSheet(currentUser);
+      if (res.meta) setSheetMeta(res.meta);
+      if (res.ok) {
+        sounds.playSuccess();
+        setStatusMessage({
+          type: 'success',
+          text: isBn
+            ? `Firebase-এর সব ডেটার হুবহু কপি Google Sheet-এ সফলভাবে সেভ হয়েছে! (${res.meta?.totalRowsSynced || 0} টি সারি)`
+            : `Exact copy of all Firebase data synced to Google Sheet! (${res.meta?.totalRowsSynced || 0} rows)`,
+        });
+      } else {
+        setStatusMessage({
+          type: 'error',
+          text: res.error || (isBn ? 'শিটে সিঙ্ক করতে সমস্যা হয়েছে' : 'Failed to sync sheet'),
+        });
+      }
+    } finally {
+      setIsSheetBusy(false);
+    }
+  };
+
+  const handleToggleSheetAutoSync = async (enabled: boolean) => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    const res = await setSheetAutoBackupEnabled(enabled, currentUser);
+    if (res.meta) setSheetMeta(res.meta);
+    if (res.ok) {
+      setStatusMessage({
+        type: 'info',
+        text: enabled
+          ? isBn
+            ? 'Google Sheet অটো-ব্যাকআপ চালু করা হয়েছে।'
+            : 'Google Sheet auto-backup enabled.'
+          : isBn
+            ? 'Google Sheet অটো-ব্যাকআপ বন্ধ করা হয়েছে।'
+            : 'Google Sheet auto-backup paused.',
+      });
+    }
+  };
+
+  const handlePromptUnlinkSheet = () => {
+    if (!isAdmin) return;
+    sounds.playTap();
+    setConfirmDialog({
+      isOpen: true,
+      title: isBn ? 'ব্যাকআপ Google Sheet লিংক ডিলিট করবেন?' : 'Remove Backup Sheet Link?',
+      message: isBn
+        ? 'অ্যাডমিন প্যানেল থেকে এই Google Sheet লিংকটি ডিলিট করলে অটো-ব্যাকআপ বন্ধ হবে। Google Drive-এর মূল শিট ফাইলটি মুছে যাবে না।'
+        : 'Removing this link stops auto-backup to this Google Sheet. Your spreadsheet file in Google Drive will not be deleted.',
+      actionType: 'unlink_sheet',
+    });
   };
 
   const handleDownloadLocalJson = async () => {
@@ -878,6 +1083,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
         <div className="w-full px-4 sm:px-6 lg:px-10 pb-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {[
             { id: 'overview', labelBn: 'সারাংশ', labelEn: 'Overview', icon: Cloud },
+            { id: 'sheets', labelBn: 'গুগল শিট', labelEn: 'Google Sheet', icon: Table2 },
             { id: 'drive', labelBn: 'গুগল ড্রাইভ', labelEn: 'Google Drive', icon: UploadCloud },
             { id: 'local', labelBn: 'লোকাল JSON', labelEn: 'Local JSON', icon: HardDrive },
             { id: 'security', labelBn: '২-লেয়ার সুরক্ষা', labelEn: '2-Layer Safety', icon: ShieldCheck },
@@ -1142,6 +1348,361 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
                 </p>
               </div>
             </div>
+
+            {/* Quick Google Sheet Backup Mirror Summary Card */}
+            <div className="rounded-3xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 p-4 shadow-sm flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Table2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                    {isBn ? 'গুগল শিট অটো-ব্যাকআপ' : 'Google Sheet Auto-Backup'}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {sheetMeta?.archiveId
+                      ? isBn
+                        ? `সংযুক্ত • সর্বশেষ: ${formatLastBackupLabel(sheetMeta.lastSyncedAt, true)}`
+                        : `Linked • Last: ${formatLastBackupLabel(sheetMeta.lastSyncedAt, false)}`
+                      : isBn
+                        ? 'এখনো কোনো শিট যুক্ত নেই (অ্যাডমিন প্যানেল থেকে যুক্ত করুন)'
+                        : 'Not linked yet (Admin only)'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sounds.playTap();
+                  setActiveTab('sheets');
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
+              >
+                {isBn ? 'ম্যানেজ' : 'Manage'}
+              </button>
+            </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: GOOGLE SHEETS EXACT MIRROR BACKUP (ADMIN-ONLY LINK MANAGEMENT) */}
+        {activeTab === 'sheets' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 space-y-4">
+              {/* Main Google Sheet Connection Card */}
+              <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-green-700 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Table2 className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                        {isBn ? 'গুগল শিট মাস্টার ব্যাকআপ' : 'Google Sheet Master Backup'}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        {isBn
+                          ? 'Firebase-এর সব ডেটার হুবহু কপি শুধু ব্যাকআপ হিসেবে শিটে জমা থাকবে (পেইজ রিফ্রেশে শিট থেকে ডেটা দেখাবে না)।'
+                          : 'Exact one-way copy of all Firebase data saved strictly for backup (never read back on page refresh).'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Google Sign-in Connect Prompt (Official GSI Style) */}
+                {!isConnected ? (
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs space-y-0.5">
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        {isBn ? 'গুগল অ্যাকাউন্ট সংযুক্ত করুন' : 'Connect Google Account'}
+                      </p>
+                      <p className="text-slate-500 dark:text-slate-400">
+                        {isBn
+                          ? 'আপনার অনুমতি নিয়ে শিট তৈরি ও অটো-ব্যাকআপ আপডেট করতে Sign in with Google করুন।'
+                          : 'Sign in with Google to grant permission to create and auto-update your backup sheet.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleConnectDrive}
+                      disabled={isAuthLoading}
+                      className="inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 font-bold text-xs shadow-xs hover:bg-slate-50 dark:hover:bg-slate-900 active:scale-[0.99] transition-all cursor-pointer shrink-0 disabled:opacity-60"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                      </svg>
+                      <span>{isAuthLoading ? (isBn ? 'সংযুক্ত হচ্ছে...' : 'Signing in...') : 'Sign in with Google'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 p-3 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                        {googleUser?.email || (isBn ? 'Google অ্যাকাউন্ট সংযুক্ত' : 'Google Account Connected')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleConnectDrive}
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
+                    >
+                      {isBn ? 'অ্যাকাউন্ট বদল' : 'Switch'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Linked Sheet Status Summary */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                      {isBn ? 'সংযুক্ত শিটের অবস্থা' : 'Linked Sheet Status'}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                        sheetMeta?.archiveId && sheetMeta.lastSyncStatus === 'success'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : sheetMeta?.archiveId && sheetMeta.lastSyncStatus === 'error'
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                            : sheetMeta?.archiveId
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          sheetMeta?.archiveId && sheetMeta.lastSyncStatus === 'success'
+                            ? 'bg-emerald-500'
+                            : sheetMeta?.archiveId && sheetMeta.lastSyncStatus === 'error'
+                              ? 'bg-rose-500'
+                              : sheetMeta?.archiveId
+                                ? 'bg-sky-500'
+                                : 'bg-amber-500'
+                        }`}
+                      />
+                      <span>
+                        {sheetMeta?.archiveId
+                          ? sheetMeta.lastSyncStatus === 'success'
+                            ? isBn
+                              ? 'সিঙ্ক সক্রিয়'
+                              : 'Synced'
+                            : sheetMeta.lastSyncStatus === 'error'
+                              ? isBn
+                                ? 'সিঙ্ক ত্রুটি'
+                                : 'Sync Error'
+                              : isBn
+                                ? 'সংযুক্ত (সিঙ্ক অপেক্ষমাণ)'
+                                : 'Linked (Pending)'
+                          : isBn
+                            ? 'কোনো শিট যুক্ত নেই'
+                            : 'Not Linked'}
+                      </span>
+                    </span>
+                  </div>
+
+                  {sheetMeta?.archiveId ? (
+                    <div className="space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">{isBn ? 'শিটের নাম:' : 'Sheet Title:'}</span>
+                        <span className="font-bold text-slate-900 dark:text-white truncate max-w-[220px]">
+                          {sheetMeta.title || 'Protyasha Archive'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">{isBn ? 'সর্বশেষ অটো-ব্যাকআপ:' : 'Last Auto-Backup:'}</span>
+                        <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                          {formatLastBackupLabel(sheetMeta.lastSyncedAt, isBn)}
+                        </span>
+                      </div>
+                      {typeof sheetMeta.totalRowsSynced === 'number' && sheetMeta.totalRowsSynced > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">{isBn ? 'মোট সংরক্ষিত সারি:' : 'Total Rows Saved:'}</span>
+                          <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                            {isBn ? `${toBengaliNumber(sheetMeta.totalRowsSynced)} টি` : sheetMeta.totalRowsSynced}
+                          </span>
+                        </div>
+                      )}
+                      {sheetMeta.lastSyncError && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl p-2">
+                          {sheetMeta.lastSyncError}
+                        </p>
+                      )}
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <a
+                          href={sheetMeta.sheetUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 font-bold text-xs hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>{isBn ? 'Google Sheet খুলুন' : 'Open Google Sheet'}</span>
+                        </a>
+                        {isConnected && (
+                          <button
+                            type="button"
+                            onClick={handleSyncSheetNow}
+                            disabled={isSheetBusy}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isSheetBusy ? 'animate-spin' : ''}`} />
+                            <span>{isBn ? 'এখনই শিটে ব্যাকআপ নিন' : 'Sync Sheet Now'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? 'এখনো কোনো ব্যাকআপ Google Sheet যুক্ত করা হয়নি। নিচে অ্যাডমিন অপশন থেকে নতুন শিট তৈরি করুন অথবা লিংক যোগ করুন।'
+                        : 'No backup Google Sheet is linked yet. Create a new sheet or paste a link below.'}
+                    </p>
+                  )}
+                </div>
+
+                {/* Admin-Only Sheet Link Management */}
+                {isAdmin ? (
+                  <div className="space-y-4 pt-1">
+                    {/* Auto-backup toggle */}
+                    <div className="flex items-center justify-between gap-3 py-2 border-y border-slate-100 dark:border-slate-800">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {isBn ? 'গুগল শিট অটো-ব্যাকআপ' : 'Automatic Sheet Backup'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {isBn
+                            ? 'Firebase-এ যেকোনো ডেটা যোগ/পরিবর্তন হলেই স্বয়ংক্রিয়ভাবে শিটে হুবহু কপি হবে'
+                            : 'Automatically mirrors every Firebase change into the linked sheet'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={sheetMeta?.autoSyncEnabled !== false}
+                        onClick={() => handleToggleSheetAutoSync(!(sheetMeta?.autoSyncEnabled !== false))}
+                        className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                          sheetMeta?.autoSyncEnabled !== false ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                            sheetMeta?.autoSyncEnabled !== false ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* 1-Click Auto Create & Link New Sheet */}
+                    <button
+                      type="button"
+                      onClick={handleCreateAndLinkSheet}
+                      disabled={isSheetBusy || !isConnected}
+                      className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 cursor-pointer disabled:opacity-50"
+                    >
+                      <PlusCircle className="w-4.5 h-4.5" />
+                      <span>
+                        {isSheetBusy
+                          ? isBn
+                            ? 'প্রসেস হচ্ছে...'
+                            : 'Processing...'
+                          : isBn
+                            ? 'নতুন Google Sheet বানিয়ে অটো-ব্যাকআপ যুক্ত করুন'
+                            : 'Create New Google Sheet & Link Auto-Backup'}
+                      </span>
+                    </button>
+
+                    {/* Change / Paste Custom Sheet Link */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {isBn ? 'শিট লিংক পরিবর্তন বা যোগ করুন (শুধু অ্যাডমিন)' : 'Change or Add Sheet Link (Admin Only)'}
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="url"
+                            value={sheetLinkInput}
+                            onChange={(e) => setSheetLinkInput(e.target.value)}
+                            placeholder="https://docs.google.com/spreadsheets/d/..."
+                            className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSaveCustomSheetLink}
+                          disabled={isSheetBusy || !sheetLinkInput.trim()}
+                          className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-xs cursor-pointer hover:opacity-90 disabled:opacity-50 shrink-0"
+                        >
+                          {isBn ? 'লিংক সেভ করুন' : 'Save Link'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Delete / Unlink Sheet Link Button */}
+                    {sheetMeta?.archiveId && (
+                      <button
+                        type="button"
+                        onClick={handlePromptUnlinkSheet}
+                        disabled={isSheetBusy}
+                        className="w-full py-2.5 px-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Unlink className="w-4 h-4" />
+                        <span>{isBn ? 'শিট লিংক ডিলিট করুন (আনলিঙ্ক)' : 'Remove Sheet Link'}</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 flex items-center gap-2.5 text-xs text-amber-800 dark:text-amber-200">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span className="font-semibold">
+                      {isBn
+                        ? 'Google Sheet ব্যাকআপ লিংক তৈরি, পরিবর্তন বা ডিলিট করার অনুমতি শুধু প্রধান অ্যাডমিনের আছে।'
+                        : 'Only the primary admin can create, change, or remove the backup Google Sheet link.'}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right Column: Exact 17-Tab Mirror Info */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 shadow-sm space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <Database className="w-5 h-5 text-emerald-600" />
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isBn ? `যে ${toBengaliNumber(ARCHIVE_TAB_LABELS.length)}টি পেজে হুবহু কপি জমা হয়` : `${ARCHIVE_TAB_LABELS.length} Mirrored Sheet Tabs`}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {isBn
+                    ? 'Firebase-এর প্রতিটি কালেকশন আলাদা ট্যাবে সাজানো থাকে এবং শেষ ট্যাবটিতে (ফায়ারবেস মিরর) প্রতিটি ডকুমেন্টের হুবহু JSON কপি সংরক্ষিত থাকে।'
+                    : 'Every Firestore collection is written to its own organized tab, plus a complete raw JSON mirror tab.'}
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  {ARCHIVE_TAB_LABELS.map((label) => (
+                    <div
+                      key={label}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/60 dark:border-slate-700/60 text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate"
+                    >
+                      {label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 p-4 text-xs text-sky-900 dark:text-sky-200 space-y-1">
+                <p className="font-extrabold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span>{isBn ? 'একমুখী ব্যাকআপ নিশ্চয়তা' : 'Strict One-Way Backup'}</span>
+                </p>
+                <p className="leading-relaxed opacity-90">
+                  {isBn
+                    ? 'সাইট বা অ্যাপ রিফ্রেশ করলে কখনোই Google Sheet থেকে ডেটা লোড হবে না। লাইভ অ্যাপ চলে Firebase থেকে, আর Google Sheet-এ শুধু হুবহু ব্যাকআপ জমা থাকবে।'
+                    : 'Refreshing the app never reads data from Google Sheets. Live data comes strictly from Firebase while Google Sheets acts purely as a backup mirror.'}
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -1473,7 +2034,7 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
-                disabled={isRestoring}
+                disabled={isRestoring || isSheetBusy}
                 className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs cursor-pointer"
               >
                 {isBn ? 'বাতিল' : 'Cancel'}
@@ -1481,17 +2042,25 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
               <button
                 type="button"
                 onClick={handleConfirmAction}
-                disabled={isRestoring}
+                disabled={isRestoring || isSheetBusy}
                 className={`flex-1 py-2.5 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
                   confirmDialog.actionType === 'restore'
                     ? 'bg-emerald-600 hover:bg-emerald-700'
                     : 'bg-rose-600 hover:bg-rose-700'
                 }`}
               >
-                {isRestoring ? (
+                {isRestoring || isSheetBusy ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>{isBn ? 'রিস্টোর হচ্ছে...' : 'Processing...'}</span>
+                    <span>
+                      {confirmDialog.actionType === 'unlink_sheet'
+                        ? isBn
+                          ? 'ডিলিট হচ্ছে...'
+                          : 'Removing...'
+                        : isBn
+                          ? 'রিস্টোর হচ্ছে...'
+                          : 'Processing...'}
+                    </span>
                   </>
                 ) : (
                   <span>
@@ -1499,9 +2068,13 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
                       ? isBn
                         ? 'হ্যাঁ, ফিরিয়ে আনুন'
                         : 'Confirm Restore'
-                      : isBn
-                        ? 'হ্যাঁ, মুছে ফেলুন'
-                        : 'Confirm Delete'}
+                      : confirmDialog.actionType === 'unlink_sheet'
+                        ? isBn
+                          ? 'হ্যাঁ, লিংক ডিলিট করুন'
+                          : 'Remove Link'
+                        : isBn
+                          ? 'হ্যাঁ, মুছে ফেলুন'
+                          : 'Confirm Delete'}
                   </span>
                 )}
               </button>
