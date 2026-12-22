@@ -400,8 +400,30 @@ function notifyCloudMutation(path: string | null) {
 }
 
 let isFlushingOfflineQueue = false;
+let flushStartedAtMs = 0;
+
+function withWriteTimeout<T>(promise: Promise<T>, timeoutMs = 8000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error('Offline sync write timed out');
+      (err as any).code = 'unavailable';
+      reject(err);
+    }, timeoutMs);
+    promise.then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function flushOfflineSyncQueue(): Promise<OfflineFlushResult> {
-  if (isFlushingOfflineQueue) {
+  if (isFlushingOfflineQueue && Date.now() - flushStartedAtMs < 25000) {
     return {
       flushedCount: 0,
       remainingCount: getOfflineQueueCount(),
@@ -427,20 +449,22 @@ export async function flushOfflineSyncQueue(): Promise<OfflineFlushResult> {
   }
 
   isFlushingOfflineQueue = true;
+  flushStartedAtMs = Date.now();
   try {
+    await ensureFirestoreNetworkEnabled(true);
     const result = await flushOfflineQueueWithExecutor(
       async (item: OfflineQueuedMutation) => {
         const targetDb = item.useStaffDb ? staffDb : db;
         const [first, ...rest] = item.segments;
         const targetRef = doc(targetDb, first, ...rest);
         if (item.op === 'delete') {
-          await deleteDoc(targetRef);
+          await withWriteTimeout(deleteDoc(targetRef), 8000);
         } else {
           const cleanPayload = stripUndefined(item.data ?? {});
           if (item.merge) {
-            await setDoc(targetRef, cleanPayload, { merge: true });
+            await withWriteTimeout(setDoc(targetRef, cleanPayload, { merge: true }), 8000);
           } else {
-            await setDoc(targetRef, cleanPayload);
+            await withWriteTimeout(setDoc(targetRef, cleanPayload), 8000);
           }
         }
         if (isFirestoreQuotaExceeded()) {
@@ -466,6 +490,7 @@ export async function flushOfflineSyncQueue(): Promise<OfflineFlushResult> {
     return result;
   } finally {
     isFlushingOfflineQueue = false;
+    flushStartedAtMs = 0;
   }
 }
 

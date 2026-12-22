@@ -2,12 +2,15 @@
 const SW_STATE_CACHE = 'pcn_fcm_state_v1';
 const SW_STATE_KEY = '/__pcn_sw_state__.json';
 const LIVE_BAR_TAG = 'pcn-sehri-iftar-live-bar';
-const OFFLINE_SHELL_CACHE = 'pcn_offline_shell_v1';
+const OFFLINE_SHELL_CACHE = 'pcn_offline_shell_v2';
 const OFFLINE_FONTS_CACHE = 'pcn_offline_fonts_v1';
 const CORE_SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/apple-touch-icon.png',
   '/bill-manager-logo.jpg',
   '/version.json',
 ];
@@ -107,8 +110,8 @@ async function updateLiveFastingBarFromPayload(payload) {
   const isUrgent = Boolean(payload.isUrgent || payload.isExactMoment);
   const options = {
     body: payload.body || '',
-    icon: '/bill-manager-logo.jpg',
-    badge: '/bill-manager-logo.jpg',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     tag: LIVE_BAR_TAG,
     renotify: isUrgent,
     silent: !isUrgent,
@@ -224,8 +227,8 @@ self.addEventListener('message', (event) => {
               if (triggerAt > nowMs + 5000 && triggerAt <= nowMs + 36 * 3600 * 1000) {
                 await self.registration.showNotification(card.title || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক', {
                   body: card.body || 'সময়সূচী অ্যালার্ট',
-                  icon: '/bill-manager-logo.jpg',
-                  badge: '/bill-manager-logo.jpg',
+                  icon: '/icon-192.png',
+                  badge: '/icon-192.png',
                   tag: card.id,
                   renotify: true,
                   requireInteraction: Boolean(card.urgent),
@@ -305,8 +308,8 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body,
-    icon: notif.icon || '/bill-manager-logo.jpg',
-    badge: notif.badge || '/bill-manager-logo.jpg',
+    icon: notif.icon || '/icon-192.png',
+    badge: notif.badge || '/icon-192.png',
     ...(image ? { image } : {}),
     tag,
     renotify: true,
@@ -350,8 +353,8 @@ async function runBackgroundScheduleAndFeedCheck() {
       const isUrgent = Boolean(card.urgent);
       await self.registration.showNotification(card.title || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক', {
         body: card.body || 'নতুন সময়সূচী বার্তা',
-        icon: '/bill-manager-logo.jpg',
-        badge: '/bill-manager-logo.jpg',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         ...(card.imageUrl ? { image: card.imageUrl } : {}),
         tag: card.id,
         renotify: true,
@@ -396,8 +399,8 @@ async function runBackgroundScheduleAndFeedCheck() {
         }
         await self.registration.showNotification(item.title || 'প্রত্যাশা ক্যাবল নেটওয়ার্ক', {
           body: item.body || 'নতুন বার্তা এসেছে',
-          icon: '/bill-manager-logo.jpg',
-          badge: '/bill-manager-logo.jpg',
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
           ...(item.imageUrl ? { image: item.imageUrl } : {}),
           tag: id,
           renotify: true,
@@ -508,6 +511,10 @@ function isGoogleFontUrl(url) {
 function isCacheableStaticPath(pathname) {
   return (
     pathname === '/manifest.json' ||
+    pathname === '/icon-192.png' ||
+    pathname === '/icon-512.png' ||
+    pathname === '/icon-maskable-512.png' ||
+    pathname === '/apple-touch-icon.png' ||
     pathname === '/bill-manager-logo.jpg' ||
     pathname === '/favicon.ico' ||
     pathname.startsWith('/assets/') ||

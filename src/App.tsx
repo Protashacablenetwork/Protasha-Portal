@@ -68,6 +68,7 @@ import {
 import { buildCardPayloadFromNotificationItem } from './utils/notificationCardRenderer';
 import { ArrowLeft, ExternalLink, Lock, RefreshCw, ShieldAlert, Trash2, Wifi, WifiOff, Zap } from 'lucide-react';
 import {
+  clearOfflineSyncQueue,
   getOfflineQueueCount,
   isDeviceEffectivelyOffline,
   mergePendingCollectionDocs,
@@ -716,6 +717,7 @@ export default function App() {
   const [isDeviceOnline, setIsDeviceOnline] = useState<boolean>(() => !isDeviceEffectivelyOffline());
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => getOfflineQueueCount());
   const [isManualSyncingQueue, setIsManualSyncingQueue] = useState<boolean>(false);
+  const [pendingSyncStalled, setPendingSyncStalled] = useState<boolean>(false);
   const [isProbingReconnect, setIsProbingReconnect] = useState<boolean>(false);
   const [justReconnectedStrip, setJustReconnectedStrip] = useState<boolean>(false);
 
@@ -2896,7 +2898,12 @@ export default function App() {
 
       try {
         const fb = await loadFirebase();
-        await fb.reconnectAppOnline();
+        const flushRes = await fb.reconnectAppOnline();
+        if (flushRes && flushRes.remainingCount > 0) {
+          setPendingSyncStalled(true);
+        } else if (flushRes && flushRes.remainingCount === 0) {
+          setPendingSyncStalled(false);
+        }
       } catch {
         try {
           window.dispatchEvent(new CustomEvent('protyasha-realtime-sync-resume'));
@@ -2956,6 +2963,7 @@ export default function App() {
 
     const unsubQueue = subscribeOfflineQueue((count) => {
       setPendingOfflineCount(count);
+      if (count === 0) setPendingSyncStalled(false);
     });
 
     const handleOffline = () => {
@@ -3041,7 +3049,9 @@ export default function App() {
             .then(async (m) => {
               const ok = await m.testFirestoreConnection();
               if (pending > 0) {
-                await m.flushOfflineSyncQueue();
+                const flushRes = await m.flushOfflineSyncQueue();
+                setPendingOfflineCount(flushRes.remainingCount);
+                setPendingSyncStalled(flushRes.remainingCount > 0);
               }
               if (ok) {
                 wasOnlineRef.current = true;
@@ -7001,9 +7011,17 @@ export default function App() {
                   ? `অফলাইন মোড • অ্যাপ কাজ করছে ও ডেটা নিরাপদ আছে${pendingOfflineCount > 0 ? ` (${pendingOfflineCount} টি অপেক্ষমাণ)` : ''}`
                   : `Offline mode • App works & saves locally${pendingOfflineCount > 0 ? ` (${pendingOfflineCount} pending)` : ''}`
                 : pendingOfflineCount > 0
-                  ? lang === 'bn'
-                    ? `নেটওয়ার্ক ফিরেছে • ${pendingOfflineCount} টি ডেটা সার্ভারে সেভ হচ্ছে...`
-                    : `Online • Syncing ${pendingOfflineCount} pending entries...`
+                  ? isManualSyncingQueue
+                    ? lang === 'bn'
+                      ? `সিঙ্ক হচ্ছে • ${pendingOfflineCount} টি ডেটা সার্ভারে সেভ হচ্ছে...`
+                      : `Syncing • Uploading ${pendingOfflineCount} pending entries...`
+                    : pendingSyncStalled
+                      ? lang === 'bn'
+                        ? `${pendingOfflineCount} টি পুরোনো ডেটা সিঙ্ক হয়নি — আবার চেষ্টা বা বাদ দিন`
+                        : `${pendingOfflineCount} pending entries couldn't sync — retry or clear`
+                      : lang === 'bn'
+                        ? `নেটওয়ার্ক ফিরেছে • ${pendingOfflineCount} টি ডেটা সার্ভারে সেভ হচ্ছে...`
+                        : `Online • Syncing ${pendingOfflineCount} pending entries...`
                   : lang === 'bn'
                     ? 'অনলাইন হয়েছে • পুরো অ্যাপ এখন সার্ভারের সাথে সিঙ্ক!'
                     : 'Online • Whole app is synced with server!'}
@@ -7020,19 +7038,76 @@ export default function App() {
               <span>{lang === 'bn' ? 'আবার চেষ্টা' : 'Retry'}</span>
             </button>
           ) : pendingOfflineCount > 0 ? (
-            <button
-              type="button"
-              disabled={isManualSyncingQueue}
-              onClick={() => {
-                setIsManualSyncingQueue(true);
-                void loadFirebase()
-                  .then((m) => m.flushOfflineSyncQueue())
-                  .finally(() => setIsManualSyncingQueue(false));
-              }}
-              className="shrink-0 px-2.5 py-0.5 rounded-lg bg-white text-teal-700 font-black text-[10px] hover:bg-teal-50 active:scale-95 transition-all disabled:opacity-60"
-            >
-              {lang === 'bn' ? 'এখনই সিঙ্ক' : 'Sync Now'}
-            </button>
+            <div className="shrink-0 flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isManualSyncingQueue}
+                onClick={() => {
+                  setIsManualSyncingQueue(true);
+                  void loadFirebase()
+                    .then(async (m) => {
+                      await m.ensureFirestoreNetworkEnabled(true);
+                      const res = await m.flushOfflineSyncQueue();
+                      setPendingOfflineCount(res.remainingCount);
+                      if (res.remainingCount === 0) {
+                        setPendingSyncStalled(false);
+                        sounds.playSuccess();
+                        showAppToast(
+                          lang === 'bn' ? 'সব ডেটা সিঙ্ক সম্পন্ন!' : 'All Entries Synced!',
+                          lang === 'bn'
+                            ? 'অপেক্ষমাণ সব ডেটা সার্ভারে সফলভাবে আপলোড হয়েছে।'
+                            : 'All pending entries have been synced.',
+                          'emerald',
+                          3500
+                        );
+                      } else {
+                        setPendingSyncStalled(true);
+                        showAppToast(
+                          lang === 'bn' ? 'সিঙ্ক এখনও সম্পন্ন হয়নি' : 'Sync Incomplete',
+                          res.hadQuotaError
+                            ? lang === 'bn'
+                              ? 'সার্ভারের দৈনিক কোটা পূর্ণ হয়েছে — পরে আবার চেষ্টা করুন বা তালিকা বাদ দিন।'
+                              : 'Daily server quota reached — retry later or clear pending list.'
+                            : lang === 'bn'
+                              ? `${res.remainingCount} টি ডেটা সার্ভারে পাঠানো যায়নি। আবার চেষ্টা করুন অথবা বাদ দিন।`
+                              : `${res.remainingCount} entries could not be uploaded. Retry or clear them.`,
+                          'amber',
+                          4500
+                        );
+                      }
+                    })
+                    .catch(() => setPendingSyncStalled(true))
+                    .finally(() => setIsManualSyncingQueue(false));
+                }}
+                className="px-2.5 py-0.5 rounded-lg bg-white text-teal-700 font-black text-[10px] hover:bg-teal-50 active:scale-95 transition-all disabled:opacity-60"
+              >
+                {isManualSyncingQueue
+                  ? (lang === 'bn' ? 'সিঙ্ক...' : 'Sync...')
+                  : (lang === 'bn' ? 'এখনই সিঙ্ক' : 'Sync Now')}
+              </button>
+              <button
+                type="button"
+                disabled={isManualSyncingQueue}
+                title={lang === 'bn' ? 'আটকে থাকা তালিকা বাদ দিন' : 'Clear stuck queue'}
+                onClick={() => {
+                  clearOfflineSyncQueue();
+                  setPendingOfflineCount(0);
+                  setPendingSyncStalled(false);
+                  showAppToast(
+                    lang === 'bn' ? 'অপেক্ষমাণ তালিকা পরিষ্কার করা হয়েছে' : 'Pending Queue Cleared',
+                    lang === 'bn'
+                      ? 'পুরোনো আটকে থাকা সিঙ্ক তালিকা সরানো হয়েছে।'
+                      : 'Stuck offline queue entries were cleared.',
+                    'emerald',
+                    3500
+                  );
+                }}
+                className="px-2 py-0.5 rounded-lg bg-white/20 hover:bg-white/30 text-white font-black text-[10px] active:scale-95 transition-all flex items-center gap-0.5 disabled:opacity-50"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>{lang === 'bn' ? 'বাদ দিন' : 'Clear'}</span>
+              </button>
+            </div>
           ) : null}
         </div>
       )}
@@ -8160,7 +8235,9 @@ export default function App() {
             onSelectNotification={(notif) => {
               handleMarkNotificationAsRead(notif.id);
               setSelectedNotificationDetail(notif);
-              pushHistoryStep();
+              try {
+                window.history.pushState({ appOverlay: true, notifDetail: true, time: Date.now() }, '');
+              } catch {}
             }}
             onMarkAllAsRead={handleMarkAllAsRead}
             onSendNotification={handleSendNotification}
@@ -8187,26 +8264,53 @@ export default function App() {
             onMarkAsRead={handleMarkNotificationAsRead}
             onOpenWeather={() => {
               sounds.playTap();
+              setSelectedNotificationDetail(null);
               setIsWeatherOpen(true);
-              pushHistoryStep();
+              try {
+                if (window.history.state?.notifDetail) {
+                  window.history.replaceState({ appOverlay: true, time: Date.now() }, '');
+                } else {
+                  pushHistoryStep();
+                }
+              } catch {}
             }}
             onOpenPrayerTimes={() => {
               sounds.playTap();
+              setSelectedNotificationDetail(null);
               setPrayerInitialView('daily');
               setIsPrayerTimesOpen(true);
-              pushHistoryStep();
+              try {
+                if (window.history.state?.notifDetail) {
+                  window.history.replaceState({ appOverlay: true, time: Date.now() }, '');
+                } else {
+                  pushHistoryStep();
+                }
+              } catch {}
             }}
             onOpenRamadanSchedule={() => {
               sounds.playTap();
+              setSelectedNotificationDetail(null);
               setPrayerInitialView('ramadan');
               setIsPrayerTimesOpen(true);
-              pushHistoryStep();
+              try {
+                if (window.history.state?.notifDetail) {
+                  window.history.replaceState({ appOverlay: true, time: Date.now() }, '');
+                } else {
+                  pushHistoryStep();
+                }
+              } catch {}
             }}
             onEdit={(notif) => {
               setSelectedNotificationDetail(null);
               setEditingNotification(notif);
               setIsNotificationsOpen(true);
-              pushHistoryStep();
+              try {
+                if (window.history.state?.notifDetail) {
+                  window.history.replaceState({ appOverlay: true, time: Date.now() }, '');
+                } else {
+                  pushHistoryStep();
+                }
+              } catch {}
             }}
           />
         )}

@@ -80,6 +80,10 @@ export function getOfflineQueueCount(): number {
   return readQueue().length;
 }
 
+export function clearOfflineSyncQueue(): void {
+  writeQueue([]);
+}
+
 export function enqueueOfflineWrite(params: {
   op: 'set' | 'delete';
   path: string;
@@ -233,8 +237,8 @@ export async function flushOfflineQueueWithExecutor(
         hadQuotaError = true;
         break;
       }
-      // Drop permanently rejected malformed mutations after 3 attempts so they don't block the queue forever
-      if (item.attempts >= 2) {
+      // Drop permanently rejected/malformed mutations after 3 online attempts so they don't block the queue forever
+      if (item.attempts >= 2 && !isDeviceEffectivelyOffline()) {
         succeededKeys.add(item.key);
         succeededTimestamps.set(item.key, item.createdAt);
       }
@@ -243,6 +247,7 @@ export async function flushOfflineQueueWithExecutor(
 
   // Re-read queue in case new mutations arrived during async flush
   const latest = readQueue();
+  const deviceOfflineNow = isDeviceEffectivelyOffline();
   const remaining = latest
     .filter((item) => {
       if (!succeededKeys.has(item.key)) return true;
@@ -250,7 +255,7 @@ export async function flushOfflineQueueWithExecutor(
       return item.createdAt > flushedTs;
     })
     .map((item) =>
-      stoppedOffline || hadQuotaError ? item : { ...item, attempts: item.attempts + 1 }
+      hadQuotaError || deviceOfflineNow ? item : { ...item, attempts: item.attempts + 1 }
     );
 
   writeQueue(remaining);

@@ -147,17 +147,19 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
     skipUpdateVersion(updateResult);
     markUpdateNotified(updateResult);
 
-    try {
-      // If an APK is provided and user clicked the main download, trigger APK download too
-      if (hasApk) {
-        void downloadApkFile({
-          url: updateResult.releaseInfo.apkUrl,
-          fileName: updateResult.releaseInfo.apkFileName || `Protyasha_v${updateResult.latestVersion}.apk`
-        });
-      }
+    // Hard fail-safe so the UI can NEVER stay frozen on Android WebView if reload is delayed
+    const safetyTimer = window.setTimeout(() => {
+      setIsApplying(false);
+      onLater();
+    }, 5000);
 
-      await applyAppUpdateAndReload();
+    try {
+      await Promise.race([
+        applyAppUpdateAndReload(),
+        new Promise<void>((resolve) => setTimeout(resolve, 4200))
+      ]);
     } catch {
+      window.clearTimeout(safetyTimer);
       setIsApplying(false);
       showToast(
         isBn ? 'আপডেট করতে সমস্যা হয়েছে, আবার চেষ্টা করুন' : 'Update failed, please try again',
@@ -225,7 +227,7 @@ export const InAppUpdatePopup: React.FC<InAppUpdatePopupProps> = ({
 
           <svg
             viewBox="0 0 64 64"
-            className={`pcn-rocket-svg w-13 h-13 drop-shadow-xs ${isApplying ? 'launching' : ''}`}
+            className="pcn-rocket-svg w-12 h-12 drop-shadow-xs"
             fill="none"
             xmlns="http://www.w3.org/2000/svg"
             aria-hidden="true"

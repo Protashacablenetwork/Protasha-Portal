@@ -7,7 +7,15 @@ let lastWarmAtMs = 0;
 function collectAppStaticUrls(): string[] {
   if (typeof window === 'undefined') return [];
   const origin = window.location.origin;
-  const urls = new Set<string>(['/', '/index.html', '/manifest.json', '/bill-manager-logo.jpg']);
+  const urls = new Set<string>([
+    '/',
+    '/index.html',
+    '/manifest.json',
+    '/icon-192.png',
+    '/icon-512.png',
+    '/apple-touch-icon.png',
+    '/bill-manager-logo.jpg',
+  ]);
 
   const addIfEligible = (raw: string | null | undefined) => {
     if (!raw || urls.size >= MAX_WARM_URLS) return;

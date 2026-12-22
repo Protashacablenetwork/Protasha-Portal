@@ -444,35 +444,79 @@ export function buildUpdateNotificationItem(result: UpdateCheckResult): Notifica
   };
 }
 
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      });
+  });
+}
+
 export async function applyAppUpdateAndReload(): Promise<void> {
+  const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
   try {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      for (const reg of regs) {
-        const sw = reg.active || reg.waiting || reg.installing;
-        const scriptUrl = sw?.scriptURL || '';
-        if (scriptUrl.includes('firebase-messaging-sw.js')) {
-          await reg.update().catch(() => {});
-          continue;
-        }
-        if (reg.waiting) {
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        }
-        await reg.unregister().catch(() => {});
-      }
-    }
-    if (typeof window !== 'undefined' && 'caches' in window) {
-      const keys = await window.caches.keys();
+      const regs = await runWithTimeout(navigator.serviceWorker.getRegistrations(), 1800, []);
       await Promise.all(
-        keys
-          .filter((k) => !k.startsWith('pcn_fcm_'))
-          .map((k) => window.caches.delete(k).catch(() => {}))
+        regs.map(async (reg) => {
+          const sw = reg.active || reg.waiting || reg.installing;
+          const scriptUrl = sw?.scriptURL || '';
+          if (scriptUrl.includes('firebase-messaging-sw.js')) {
+            if (isOnlineNow) {
+              await runWithTimeout(reg.update(), 1500, undefined);
+            }
+            return;
+          }
+          if (reg.waiting) {
+            try {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            } catch {}
+          }
+          await runWithTimeout(reg.unregister(), 1200, false);
+        })
+      );
+    }
+    if (isOnlineNow && typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await runWithTimeout(window.caches.keys(), 1500, []);
+      await runWithTimeout(
+        Promise.all(
+          keys
+            .filter((k) => !k.startsWith('pcn_fcm_'))
+            .map((k) => runWithTimeout(window.caches.delete(k), 1000, false))
+        ),
+        1800,
+        []
       );
     }
   } catch {}
 
   if (typeof window !== 'undefined') {
-    window.location.reload();
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_upd', String(Date.now()));
+      window.location.replace(url.toString());
+    } catch {
+      window.location.reload();
+    }
   }
 }
 

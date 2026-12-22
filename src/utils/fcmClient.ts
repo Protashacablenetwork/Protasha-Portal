@@ -179,8 +179,8 @@ export async function syncLiveFastingBarNotification(
       const isUrgent = Boolean(payload.isUrgent || payload.isExactMoment);
       await reg.showNotification(payload.title, {
         body: payload.body,
-        icon: '/bill-manager-logo.jpg',
-        badge: '/bill-manager-logo.jpg',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         tag: 'pcn-sehri-iftar-live-bar',
         silent: !isUrgent,
         renotify: isUrgent,
@@ -302,8 +302,8 @@ export async function showDeviceBarNotification(
         actions?: Array<{ action: string; title: string }>;
       } = {
         body: cleanBody,
-        icon: '/bill-manager-logo.jpg',
-        badge: '/bill-manager-logo.jpg',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
         ...(resolvedImage ? { image: resolvedImage } : {}),
         tag,
         renotify: true,
@@ -326,7 +326,7 @@ export async function showDeviceBarNotification(
   try {
     const fallbackOptions: NotificationOptions & { image?: string } = {
       body: cleanBody,
-      icon: '/bill-manager-logo.jpg',
+      icon: '/icon-192.png',
       ...(resolvedImage ? { image: resolvedImage } : {}),
       tag,
     };

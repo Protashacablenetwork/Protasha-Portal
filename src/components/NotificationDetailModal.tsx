@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   ArrowLeft, 
   Check, 
@@ -44,8 +44,26 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
 }) => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const showDeleteConfirmRef = useRef(showDeleteConfirm);
+  showDeleteConfirmRef.current = showDeleteConfirm;
 
   const isFasting = Boolean(notification?.sehriIftarData || notification?.isFastingAlert);
+
+  const openDeleteConfirm = useCallback(() => {
+    setShowDeleteConfirm(true);
+    try {
+      window.history.pushState({ appSubView: 'notif-delete-confirm', time: Date.now() }, '');
+    } catch {}
+  }, []);
+
+  const closeDeleteConfirm = useCallback(() => {
+    setShowDeleteConfirm(false);
+    try {
+      if (window.history.state?.appSubView === 'notif-delete-confirm') {
+        window.history.back();
+      }
+    } catch {}
+  }, []);
 
   useEffect(() => {
     if (!notification || !isFasting) return;
@@ -53,6 +71,36 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, [notification, isFasting]);
+
+  useEffect(() => {
+    if (!notification) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (showDeleteConfirmRef.current) {
+          closeDeleteConfirm();
+        } else {
+          sounds.playTap();
+          onClose();
+        }
+      }
+    };
+
+    const handleCapturePopState = (e: PopStateEvent) => {
+      if (showDeleteConfirmRef.current) {
+        e.stopImmediatePropagation();
+        setShowDeleteConfirm(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('popstate', handleCapturePopState, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('popstate', handleCapturePopState, true);
+    };
+  }, [notification, onClose, closeDeleteConfirm]);
 
   const liveFastingSnapshot = useMemo(() => {
     if (!notification || !isFasting) return null;
@@ -130,8 +178,19 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
 
   return (
     <>
-      <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex flex-col justify-end sm:justify-center items-center select-none animate-in fade-in duration-200">
-        <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200">
+      <div
+        onClick={() => {
+          sounds.playTap();
+          onClose();
+        }}
+        className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex flex-col justify-end sm:justify-center items-center select-none animate-in fade-in duration-200 cursor-pointer"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-200 cursor-default"
+        >
           
           {/* Top Header */}
           <div className="sticky top-0 z-10 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-100 dark:border-slate-800 px-4 h-14 flex items-center justify-between">
@@ -157,7 +216,7 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
               <button
                 onClick={() => {
                   sounds.playTap();
-                  setShowDeleteConfirm(true);
+                  openDeleteConfirm();
                 }}
                 className="w-11 h-11 rounded-full text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
                 title={isBn ? 'মুছে ফেলুন' : 'Delete'}
@@ -330,7 +389,6 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
                       type="button"
                       onClick={() => {
                         sounds.playTap();
-                        onClose();
                         onOpenRamadanSchedule();
                       }}
                       className="w-full min-h-[46px] py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 hover:brightness-110 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-900/20 active:scale-[0.98] transition-all cursor-pointer"
@@ -344,7 +402,6 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
                       type="button"
                       onClick={() => {
                         sounds.playTap();
-                        onClose();
                         onOpenPrayerTimes();
                       }}
                       className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 active:scale-[0.98] transition-all cursor-pointer"
@@ -362,7 +419,6 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
                   <button
                     onClick={() => {
                       sounds.playTap();
-                      onClose();
                       onOpenWeather!();
                     }}
                     className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-gradient-to-r from-sky-600 via-indigo-600 to-purple-600 hover:from-sky-500 hover:to-purple-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-sky-600/20 active:scale-98 transition-all cursor-pointer"
@@ -378,7 +434,6 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
                   <button
                     onClick={() => {
                       sounds.playTap();
-                      onClose();
                       onOpenPrayerTimes();
                     }}
                     className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-amber-600 hover:from-emerald-500 hover:to-amber-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 active:scale-98 transition-all cursor-pointer"
@@ -429,7 +484,7 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
       {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <div
-          onClick={() => setShowDeleteConfirm(false)}
+          onClick={closeDeleteConfirm}
           className="fixed inset-0 z-[100] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-150"
         >
           <div
@@ -450,7 +505,7 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
             <div className="flex gap-2.5">
               <button
                 type="button"
-                onClick={() => setShowDeleteConfirm(false)}
+                onClick={closeDeleteConfirm}
                 className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm cursor-pointer transition-colors"
               >
                 {isBn ? 'বাতিল' : 'Cancel'}
@@ -458,6 +513,12 @@ export const NotificationDetailModal: React.FC<NotificationDetailModalProps> = (
               <button
                 type="button"
                 onClick={() => {
+                  setShowDeleteConfirm(false);
+                  try {
+                    if (window.history.state?.appSubView === 'notif-delete-confirm') {
+                      window.history.replaceState({ appOverlay: true, notifDetail: true, time: Date.now() }, '');
+                    }
+                  } catch {}
                   if (onDelete) onDelete(notification.id);
                   onClose();
                 }}
