@@ -404,17 +404,24 @@ let flushStartedAtMs = 0;
 
 function withWriteTimeout<T>(promise: Promise<T>, timeoutMs = 8000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let settled = false;
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
       const err = new Error('Offline sync write timed out');
       (err as any).code = 'unavailable';
       reject(err);
     }, timeoutMs);
     promise.then(
       (res) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         resolve(res);
       },
       (err) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         reject(err);
       }
@@ -494,8 +501,11 @@ export async function flushOfflineSyncQueue(): Promise<OfflineFlushResult> {
   }
 }
 
+export type CloudWriteOutcome = 'synced' | 'queued';
+
 export interface SafeWriteOptions {
   critical?: boolean;
+  timeoutMs?: number;
 }
 
 // Safe Firestore write helper that strips undefined, queues offline writes durably, and reports structured errors
@@ -504,9 +514,10 @@ export async function safeSetDoc(
   data: any,
   options?: SetOptions,
   writeOptions?: SafeWriteOptions
-): Promise<void> {
+): Promise<CloudWriteOutcome> {
   const cleanData = stripUndefined(data);
   const isCritical = Boolean(writeOptions?.critical);
+  const timeoutMs = writeOptions?.timeoutMs ?? 10000;
   const docPath = docRef?.path || '';
   const useStaffDb = (docRef as any)?.firestore === staffDb && staffDb !== db;
   const isMerge = Boolean(options && 'merge' in options && (options as { merge?: boolean }).merge);
@@ -515,25 +526,32 @@ export async function safeSetDoc(
   if (isDeviceEffectivelyOffline()) {
     enqueueOfflineWrite({ op: 'set', path: docPath, useStaffDb, data: cleanData, merge: isMerge });
     notifyCloudMutation(docPath || null);
-    return;
+    return 'queued';
   }
 
   // For non-critical background writes, bypass network request during quota backoff to avoid retry floods.
-  // For critical user writes (attendance, transactions, restore), still attempt cloud write and throw on quota failure.
+  // For critical user writes (attendance, service controls, system lock, restore), still attempt cloud write and throw on quota failure.
   if (!isCritical && isFirestoreQuotaExceeded()) {
     notifyCloudMutation(docPath || null);
-    return;
+    return 'queued';
   }
+
+  if (isCritical) {
+    await ensureFirestoreNetworkEnabled(true);
+  }
+
   try {
-    if (options) {
-      await setDoc(docRef, cleanData, options);
+    const writePromise = options ? setDoc(docRef, cleanData, options) : setDoc(docRef, cleanData);
+    if (isCritical) {
+      await withWriteTimeout(writePromise, timeoutMs);
     } else {
-      await setDoc(docRef, cleanData);
+      await writePromise;
     }
     if (isFirestoreQuotaExceeded()) {
       clearFirestoreQuotaExceeded();
     }
     notifyCloudMutation(docPath || null);
+    return 'synced';
   } catch (err: any) {
     const wasQuota = handleFirestoreError(err, OperationType.WRITE, docPath || null);
     if (wasQuota) {
@@ -541,12 +559,12 @@ export async function safeSetDoc(
         throw new CloudQuotaExceededError();
       }
       notifyCloudMutation(docPath || null);
-      return;
+      return 'queued';
     }
     if (isOfflineFirestoreError(err) || isDeviceEffectivelyOffline()) {
       enqueueOfflineWrite({ op: 'set', path: docPath, useStaffDb, data: cleanData, merge: isMerge });
       notifyCloudMutation(docPath || null);
-      return;
+      return 'queued';
     }
     throw err;
   }

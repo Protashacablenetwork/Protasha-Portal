@@ -19,8 +19,8 @@ interface ServiceManagerModalProps {
   systemLock?: SystemLockConfig;
   lang: Language;
   onClose: () => void;
-  onSaveServiceStatuses: (updated: Record<string, ServiceStatusConfig>) => void;
-  onSaveSystemLock?: (updated: SystemLockConfig) => void;
+  onSaveServiceStatuses: (updated: Record<string, ServiceStatusConfig>) => Promise<'synced' | 'queued' | false | void> | void;
+  onSaveSystemLock?: (updated: SystemLockConfig) => Promise<'synced' | 'queued' | false | void> | void;
   onSubViewChange?: (isSubView: boolean) => void;
 }
 
@@ -70,6 +70,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
   const [customMsg, setCustomMsg] = useState('');
   const [customLogoUrl, setCustomLogoUrl] = useState('');
   const [isCompressingLogo, setIsCompressingLogo] = useState(false);
+  const [isSavingControl, setIsSavingControl] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Sync statuses & systemLock state with incoming props
@@ -146,16 +147,38 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
     setTimeout(() => setToast(null), 3000);
   };
 
-  const handleToggleActive = (serviceId: string) => {
+  const handleToggleActive = async (serviceId: string) => {
+    if (isSavingControl) return;
     sounds.playTap();
+    const prevStatuses = statuses;
     const current = statuses[serviceId] || { isActive: true, customMessage: '', title: '', logoUrl: '' };
+    const nextIsActive = !(current.isActive !== false && String(current.isActive) !== 'false');
     const updated = {
       ...statuses,
-      [serviceId]: { ...current, isActive: !current.isActive }
+      [serviceId]: { ...current, isActive: nextIsActive }
     };
     setStatuses(updated);
-    onSaveServiceStatuses(updated);
-    showToast(isBn ? 'সেবার স্ট্যাটাস পরিবর্তন করা হয়েছে' : 'Service status updated');
+    setIsSavingControl(true);
+    try {
+      const outcome = await onSaveServiceStatuses(updated);
+      if (outcome === false) {
+        setStatuses(prevStatuses);
+        showToast(isBn ? 'সার্ভারে সেভ হয়নি — পুনরায় চেষ্টা করুন!' : 'Failed to save to server!');
+      } else if (outcome === 'queued') {
+        showToast(isBn ? 'অফলাইনে সংরক্ষিত — নেট পেলেই সবার অ্যাপে আপডেট হবে' : 'Saved offline — will sync when online');
+      } else {
+        showToast(
+          nextIsActive
+            ? (isBn ? 'সেবাটি চালু করা হয়েছে ও সার্ভারে সেভ হয়েছে' : 'Service enabled & saved to server')
+            : (isBn ? 'সেবাটি বন্ধ করা হয়েছে ও সবার জন্য কার্যকর' : 'Service disabled for non-admin users')
+        );
+      }
+    } catch {
+      setStatuses(prevStatuses);
+      showToast(isBn ? 'সার্ভারে সেভ হয়নি — ইন্টারনেট যাচাই করুন!' : 'Failed to sync service status!');
+    } finally {
+      setIsSavingControl(false);
+    }
   };
 
   const handleOpenEdit = (serviceId: string) => {
@@ -209,11 +232,12 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
     showToast(isBn ? 'লগো সরানো হয়েছে' : 'Logo removed');
   };
 
-  const handleSaveCustomNotice = (e: React.FormEvent) => {
+  const handleSaveCustomNotice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingServiceId) return;
-    sounds.playSuccess();
+    if (!editingServiceId || isSavingControl) return;
+    sounds.playTap();
 
+    const prevStatuses = statuses;
     const current = statuses[editingServiceId] || { isActive: true };
     const updated = {
       ...statuses,
@@ -225,17 +249,33 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
       }
     };
     setStatuses(updated);
-    onSaveServiceStatuses(updated);
-    
-    // Save to permanent IndexedDB
-    if (customLogoUrl) {
-      savePersistentImage(`service_logo_${editingServiceId}`, customLogoUrl);
-    } else {
-      deletePersistentImage(`service_logo_${editingServiceId}`);
+    setIsSavingControl(true);
+    try {
+      const outcome = await onSaveServiceStatuses(updated);
+      if (outcome === false) {
+        setStatuses(prevStatuses);
+        showToast(isBn ? 'সার্ভারে নোটিশ সেভ হয়নি!' : 'Failed to save notice to server!');
+        return;
+      }
+      // Save to permanent IndexedDB
+      if (customLogoUrl) {
+        savePersistentImage(`service_logo_${editingServiceId}`, customLogoUrl);
+      } else {
+        deletePersistentImage(`service_logo_${editingServiceId}`);
+      }
+      sounds.playSuccess();
+      setEditingServiceId(null);
+      showToast(
+        outcome === 'queued'
+          ? (isBn ? 'নোটিশ অফলাইনে সংরক্ষিত — নেট পেলেই সিঙ্ক হবে' : 'Notice saved offline — will sync when online')
+          : (isBn ? 'সেবার নোটিশ ও লগো সার্ভারে সংরক্ষিত হয়েছে' : 'Service notice & logo saved successfully')
+      );
+    } catch {
+      setStatuses(prevStatuses);
+      showToast(isBn ? 'সার্ভারে নোটিশ সেভ হয়নি!' : 'Failed to save notice!');
+    } finally {
+      setIsSavingControl(false);
     }
-
-    setEditingServiceId(null);
-    showToast(isBn ? 'সেবার নোটিশ ও লগো সফলভাবে সংরক্ষিত হয়েছে' : 'Service notice & logo saved successfully');
   };
 
   return (
@@ -387,27 +427,45 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={isSavingControl}
+                  onClick={async () => {
+                    if (isSavingControl) return;
                     sounds.playTap();
+                    const prevLock = lockDraft;
                     const next = { ...lockDraft, isLocked: !lockDraft.isLocked, updatedAt: new Date().toISOString() };
                     setLockDraft(next);
-                    onSaveSystemLock?.(next);
-                    showToast(
-                      next.isLocked
-                        ? isBn
-                          ? 'পুরো অ্যাপ সাময়িকভাবে লক করা হয়েছে!'
-                          : 'Full App Lock enabled!'
-                        : isBn
-                        ? 'পুরো অ্যাপ পুনরায় সবার জন্য চালু হয়েছে!'
-                        : 'App unlocked for all users!'
-                    );
+                    setIsSavingControl(true);
+                    try {
+                      const outcome = await onSaveSystemLock?.(next);
+                      if (outcome === false) {
+                        setLockDraft(prevLock);
+                        showToast(isBn ? 'সার্ভারে অ্যাপ লক সেভ হয়নি — পুনরায় চেষ্টা করুন!' : 'Failed to save app lock to server!');
+                      } else if (outcome === 'queued') {
+                        showToast(isBn ? 'অফলাইনে সংরক্ষিত — নেট পেলেই সবার অ্যাপে কার্যকর হবে' : 'Saved offline — will apply when online');
+                      } else {
+                        showToast(
+                          next.isLocked
+                            ? isBn
+                              ? 'পুরো অ্যাপ লক করে সার্ভারে সেভ করা হয়েছে!'
+                              : 'Full App Lock enabled & saved!'
+                            : isBn
+                            ? 'পুরো অ্যাপ পুনরায় সবার জন্য চালু হয়েছে!'
+                            : 'App unlocked for all users!'
+                        );
+                      }
+                    } catch {
+                      setLockDraft(prevLock);
+                      showToast(isBn ? 'সার্ভারে অ্যাপ লক সেভ হয়নি!' : 'Failed to save app lock!');
+                    } finally {
+                      setIsSavingControl(false);
+                    }
                   }}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 text-white shadow-sm cursor-pointer active:scale-95 transition-all ${
+                  className={`h-9 px-3.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 text-white shadow-sm cursor-pointer active:scale-95 transition-all disabled:opacity-60 ${
                     lockDraft.isLocked ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
                   }`}
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>{lockDraft.isLocked ? (isBn ? 'অ্যাপ চালু করুন' : 'Unlock Now') : (isBn ? 'এখনই বন্ধ করুন' : 'Lock App')}</span>
+                  <span>{isSavingControl ? (isBn ? 'সেভ হচ্ছে...' : 'Saving...') : lockDraft.isLocked ? (isBn ? 'অ্যাপ চালু করুন' : 'Unlock Now') : (isBn ? 'এখনই বন্ধ করুন' : 'Lock App')}</span>
                 </button>
               </div>
             </div>
@@ -710,29 +768,48 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    sounds.playSuccess();
+                  disabled={isSavingControl}
+                  onClick={async () => {
+                    if (isSavingControl) return;
                     const saved: SystemLockConfig = {
                       ...lockDraft,
                       updatedAt: new Date().toISOString()
                     };
                     setLockDraft(saved);
-                    onSaveSystemLock?.(saved);
-                    showToast(
-                      saved.isLocked
-                        ? isBn
-                          ? 'ডিজাইন সংরক্ষিত ও পুরো অ্যাপে প্রদর্শিত হয়েছে!'
-                          : 'System notice saved & active app-wide!'
-                        : isBn
-                        ? 'সিস্টেম নোটিশ টেমপ্লেট সংরক্ষিত হয়েছে (বর্তমানে আনলক মোডে)'
-                        : 'Notice template saved (currently unlocked)'
-                    );
+                    setIsSavingControl(true);
+                    try {
+                      const outcome = await onSaveSystemLock?.(saved);
+                      if (outcome === false) {
+                        showToast(isBn ? 'সার্ভারে সেভ হয়নি — পুনরায় চেষ্টা করুন!' : 'Failed to save to server!');
+                      } else if (outcome === 'queued') {
+                        showToast(isBn ? 'অফলাইনে সংরক্ষিত — নেট পেলেই সিঙ্ক হবে' : 'Saved offline — will sync when online');
+                      } else {
+                        sounds.playSuccess();
+                        showToast(
+                          saved.isLocked
+                            ? isBn
+                              ? 'ডিজাইন সার্ভারে সংরক্ষিত ও পুরো অ্যাপে কার্যকর হয়েছে!'
+                              : 'System notice saved & active app-wide!'
+                            : isBn
+                            ? 'সিস্টেম নোটিশ টেমপ্লেট সংরক্ষিত হয়েছে (বর্তমানে আনলক মোডে)'
+                            : 'Notice template saved (currently unlocked)'
+                        );
+                      }
+                    } catch {
+                      showToast(isBn ? 'সার্ভারে সেভ হয়নি!' : 'Failed to save!');
+                    } finally {
+                      setIsSavingControl(false);
+                    }
                   }}
-                  className="flex-1 h-10 rounded-xl bg-gradient-to-r from-indigo-600 to-rose-600 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                  className="flex-1 h-10 rounded-xl bg-gradient-to-r from-indigo-600 to-rose-600 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer disabled:opacity-60"
                 >
                   <Check className="w-4 h-4" />
                   <span>
-                    {lockDraft.isLocked
+                    {isSavingControl
+                      ? isBn
+                        ? 'সার্ভারে সেভ হচ্ছে...'
+                        : 'Saving...'
+                      : lockDraft.isLocked
                       ? isBn
                         ? 'সেভ করুন ও লক পপ-আপ আপডেট করুন'
                         : 'Save & Update Live Lock Popup'
@@ -868,7 +945,13 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
             </button>
           </form>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          <div className="space-y-3">
+            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/60 px-3.5 py-2 rounded-2xl">
+              {isBn
+                ? 'কোনো সেবা বন্ধ করলে অ্যাডমিন বাদে সকল সাধারণ ইউজার, স্টাফ, সাব-অ্যাডমিন ও ভিজিটরের জন্য তা তাৎক্ষণিক বন্ধ হয়ে নোটিশ দেখাবে।'
+                : 'Disabling a service immediately blocks all non-admin users (members, staff, sub-admins & visitors) with a notice screen.'}
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             {AVAILABLE_SERVICES.map(svc => {
               const status = statuses[svc.id] || { isActive: true, customMessage: '', title: '' };
               const isActive = status.isActive !== false;
@@ -934,8 +1017,9 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
                     </button>
 
                     <button
-                      onClick={() => handleToggleActive(svc.id)}
-                      className={`h-8 sm:h-9 px-3 sm:px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all shadow-xs cursor-pointer ${
+                      disabled={isSavingControl}
+                      onClick={() => { void handleToggleActive(svc.id); }}
+                      className={`h-8 sm:h-9 px-3 sm:px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all shadow-xs cursor-pointer disabled:opacity-60 ${
                         isActive
                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/20'
                           : 'bg-rose-600 hover:bg-rose-700 text-white shadow-rose-600/20'
@@ -948,6 +1032,7 @@ export const ServiceManagerModal: React.FC<ServiceManagerModalProps> = ({
                 </div>
               );
             })}
+            </div>
           </div>
         )}
 

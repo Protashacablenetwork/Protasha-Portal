@@ -21,6 +21,7 @@ import { sounds } from '../utils/audio';
 import { compressImage } from '../utils/imageCompressor';
 import { saveStoredUser, findStoredUserByPhone } from '../utils/userStorage';
 import { normalizePhoneNumber } from '../utils/permissions';
+import { toEnglishNumber } from '../utils/formatters';
 import { loadStaffLinksFromCloud, readCachedStaffAccounts, readCachedStaffLinks, resolveStaffForLoginUser } from '../utils/staffSync';
 import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
@@ -63,6 +64,35 @@ interface LoginViewProps {
   isVisitorModeEnabled?: boolean;
   visitorDisabledTitle?: string;
   visitorDisabledMessage?: string;
+  initialPageMode?: LoginPageMode;
+}
+
+function withLoginTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      }
+    );
+  });
 }
 
 function resolveInitialPageMode(cfg: LoginThemeConfig): LoginPageMode {
@@ -87,7 +117,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onClearExternalSuccessMsg,
   isVisitorModeEnabled = true,
   visitorDisabledTitle,
-  visitorDisabledMessage
+  visitorDisabledMessage,
+  initialPageMode
 }) => {
   const isBn = lang === 'bn';
   const effectiveThemeConfig = loginThemeConfig
@@ -96,7 +127,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   // Mode: 'welcome' | 'login' | 'register'
   const [pageMode, setPageMode] = useState<LoginPageMode>(() =>
-    resolveInitialPageMode(effectiveThemeConfig)
+    initialPageMode || resolveInitialPageMode(effectiveThemeConfig)
   );
   const lastThemeKeyRef = useRef<string>(
     `${effectiveThemeConfig.templateId}:${effectiveThemeConfig.startPage}`
@@ -106,9 +137,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     const nextKey = `${effectiveThemeConfig.templateId}:${effectiveThemeConfig.startPage}`;
     if (nextKey !== lastThemeKeyRef.current) {
       lastThemeKeyRef.current = nextKey;
-      setPageMode(resolveInitialPageMode(effectiveThemeConfig));
+      if (!initialPageMode) {
+        setPageMode(resolveInitialPageMode(effectiveThemeConfig));
+      }
     }
-  }, [effectiveThemeConfig.templateId, effectiveThemeConfig.startPage]);
+  }, [effectiveThemeConfig.templateId, effectiveThemeConfig.startPage, initialPageMode]);
 
   // Login Form States (Remember last logged in phone number)
   const [accountNumber, setAccountNumber] = useState(() => {
@@ -121,7 +154,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [activeModal, setActiveModal] = useState<'store' | 'offer' | 'help' | 'visitor_blocked' | null>(null);
   const [isResetPageOpen, setIsResetPageOpen] = useState(false);
 
-  const pageDepth = pageMode !== 'welcome' ? 1 : 0;
+  const pageDepth = !initialPageMode && pageMode !== 'welcome' ? 1 : 0;
   const modalDepth = activeModal || isResetPageOpen ? 1 : 0;
   const subViewDepth = pageDepth + modalDepth;
   useSubViewBack(
@@ -132,7 +165,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setActiveModal(null);
       } else if (isResetPageOpen) {
         setIsResetPageOpen(false);
-      } else if (pageMode !== 'welcome') {
+      } else if (!initialPageMode && pageMode !== 'welcome') {
         setPageMode('welcome');
         setErrorMsg('');
         setCanForceAdminLogin(false);
@@ -247,7 +280,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   ) => {
     const rawId = (overrideCredentials ? overrideCredentials.accountId : accountNumber).trim();
     const cleanId = rawId.toLowerCase();
-    const cleanPin = (overrideCredentials ? overrideCredentials.pin : pin).trim();
+    const normInputPhoneId = normalizePhoneNumber(rawId);
+    const cleanPin = toEnglishNumber(overrideCredentials ? overrideCredentials.pin : pin).trim();
 
     // Cyber/Bot Firewall 1: Honeypot trap check
     if (honeypotTrap.trim() !== '') {
@@ -373,33 +407,49 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const [{ db, staffDb }, { collection, query, where, getDocs, doc, getDoc }, { claimDeviceSession }] =
         await Promise.all([loadFirebase(), loadFirestore(), loadDeviceSession()]);
 
-      // 1. Master Admin Check (only for explicit master admin IDs: 'admin' or '01777877207')
+      // 1. Master Admin Check (handles 'admin', '01777877207', '+8801777877207', Bengali digits, 'admin-master', 'admin-primary')
       const isMasterAdminId =
         cleanId === 'admin' ||
         cleanId === '01777877207' ||
         cleanId === 'admin-master' ||
-        cleanId === 'admin-primary';
+        cleanId === 'admin-primary' ||
+        normInputPhoneId === '01777877207';
 
       let effectiveAdminPin = safeStorage.getItem('protyasha_admin_pin') || '12588';
-      if (isMasterAdminId && cleanPin !== effectiveAdminPin) {
+      let adminPinMatched = isMasterAdminId && cleanPin === effectiveAdminPin;
+
+      if (isMasterAdminId && !adminPinMatched) {
         try {
-          const secSnap = await getDoc(doc(db, 'settings', 'admin_security'));
-          if (secSnap.exists() && secSnap.data()?.pin) {
-            effectiveAdminPin = String(secSnap.data().pin);
-            safeStorage.setItem('protyasha_admin_pin', effectiveAdminPin);
+          const [secSnap, primarySnap] = await Promise.all([
+            withLoginTimeout(getDoc(doc(db, 'settings', 'admin_security')).catch(() => null), 4000, null),
+            withLoginTimeout(getDoc(doc(db, 'users', 'admin-primary')).catch(() => null), 4000, null)
+          ]);
+          const secPin = secSnap?.exists() && secSnap.data()?.pin ? toEnglishNumber(String(secSnap.data().pin)).trim() : '';
+          const primaryPin = primarySnap?.exists() && primarySnap.data()?.pin ? toEnglishNumber(String(primarySnap.data().pin)).trim() : '';
+          if (secPin && cleanPin === secPin) {
+            effectiveAdminPin = secPin;
+            adminPinMatched = true;
+            safeStorage.setItem('protyasha_admin_pin', secPin);
+          } else if (primaryPin && cleanPin === primaryPin) {
+            effectiveAdminPin = primaryPin;
+            adminPinMatched = true;
+            safeStorage.setItem('protyasha_admin_pin', primaryPin);
+          } else if (secPin) {
+            effectiveAdminPin = secPin;
+            safeStorage.setItem('protyasha_admin_pin', secPin);
           }
         } catch {}
       }
 
-      if (isMasterAdminId && cleanPin === effectiveAdminPin) {
+      if (isMasterAdminId && adminPinMatched) {
         let serverAdminName = isBn ? 'প্রত্যাশা অ্যাডমিন' : 'Protyasha Admin';
         let serverAdminPhone = '01777877207';
         let serverAdminAvatar = adminAvatar || safeStorage.getItem('protyasha_admin_avatar') || '';
 
         try {
           const [adminProfileSnap, adminUserSnap] = await Promise.all([
-            getDoc(doc(db, 'settings', 'admin_profile')).catch(() => null),
-            getDoc(doc(db, 'users', 'admin-master')).catch(() => null)
+            withLoginTimeout(getDoc(doc(db, 'settings', 'admin_profile')).catch(() => null), 3500, null),
+            withLoginTimeout(getDoc(doc(db, 'users', 'admin-master')).catch(() => null), 3500, null)
           ]);
           const apData = adminProfileSnap?.exists() ? adminProfileSnap.data() : null;
           const auData = adminUserSnap?.exists() ? adminUserSnap.data() : null;
@@ -436,7 +486,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           return;
         }
 
-        safeStorage.setItem('protyasha_last_phone', rawId);
+        safeStorage.setItem('protyasha_last_phone', serverAdminPhone || rawId);
         const adminSession: UserSession = {
           id: 'admin-master',
           email: 'admin@protyasha.com',
@@ -449,6 +499,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
           profitPreference: false
         };
         clearFailedAuthAttempts(rawId);
+        if (normInputPhoneId) clearFailedAuthAttempts(normInputPhoneId);
+        clearFailedAuthAttempts('01777877207');
         await maybeEnrollFingerprint(adminSession);
         setIsLoading(false);
         sounds.playSuccess();
@@ -462,30 +514,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       try {
         const usersRef = collection(db, 'users');
-        const lookupPhone = cleanId === 'admin' ? '01777877207' : rawId;
+        const lookupPhone = cleanId === 'admin' ? '01777877207' : (normInputPhoneId.length >= 10 ? normInputPhoneId : rawId);
         const q = query(usersRef, where('phone', '==', lookupPhone));
-        const querySnapshot = await getDocs(q);
-        if (!querySnapshot.empty) {
+        const querySnapshot = await withLoginTimeout<Awaited<ReturnType<typeof getDocs>> | null>(getDocs(q), 5000, null);
+        if (querySnapshot && !querySnapshot.empty) {
           const matchedDoc =
-            querySnapshot.docs.find(d => d.data()?.pin === cleanPin && d.data()?.avatarUrl) ||
-            querySnapshot.docs.find(d => d.data()?.pin === cleanPin) ||
-            querySnapshot.docs.find(d => d.data()?.avatarUrl) ||
+            querySnapshot.docs.find((d) => (d.data() as any)?.pin === cleanPin && (d.data() as any)?.avatarUrl) ||
+            querySnapshot.docs.find((d) => (d.data() as any)?.pin === cleanPin) ||
+            querySnapshot.docs.find((d) => (d.data() as any)?.avatarUrl) ||
             querySnapshot.docs[0];
           userData = matchedDoc.data();
           userId = matchedDoc.id;
           saveStoredUser({ ...userData, id: userId });
-        } else {
+        } else if (querySnapshot) {
           // Normalized phone lookup fallback (e.g., +88017... vs 017...)
           const normInput = normalizePhoneNumber(lookupPhone);
           if (normInput.length >= 6) {
-            const allUsersSnap = await getDocs(usersRef);
-            const normMatches = allUsersSnap.docs.filter(
-              (d) => normalizePhoneNumber(d.data()?.phone) === normInput
-            );
+            const allUsersSnap = await withLoginTimeout(getDocs(usersRef), 4500, null as any);
+            const normMatches = allUsersSnap
+              ? allUsersSnap.docs.filter((d: any) => normalizePhoneNumber(d.data()?.phone) === normInput)
+              : [];
             if (normMatches.length > 0) {
               const matchedDoc =
-                normMatches.find(d => d.data()?.pin === cleanPin && d.data()?.avatarUrl) ||
-                normMatches.find(d => d.data()?.pin === cleanPin) ||
+                normMatches.find((d: any) => d.data()?.pin === cleanPin && d.data()?.avatarUrl) ||
+                normMatches.find((d: any) => d.data()?.pin === cleanPin) ||
                 normMatches[0];
               userData = matchedDoc.data();
               userId = matchedDoc.id;
@@ -1084,7 +1136,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         }}
         pin={pin}
         onPinChange={(val) => {
-          const cleanVal = val.replace(/[^0-9]/g, '');
+          const cleanVal = toEnglishNumber(val).replace(/[^0-9]/g, '');
           setPin(cleanVal);
           if (bioNotice) setBioNotice('');
         }}

@@ -3,6 +3,7 @@ import {
   cloudDelete,
   CloudOperationType,
   cloudSet,
+  type CloudWriteOutcome,
   loadDeviceSession,
   loadFirebase,
   loadFirestore,
@@ -251,7 +252,6 @@ import {
   isTransactionOwner,
   isLoggedInSession,
   isSupportTicketOwner,
-  isStaffSessionActive,
   normalizePhoneNumber
 } from './utils/permissions';
 import { saveStoredUser, getStoredUsers } from './utils/userStorage';
@@ -1995,6 +1995,7 @@ export default function App() {
         ownerSnap,
         notifSnap,
         serviceSnap,
+        systemLockSnap,
         footerSnap,
         adminSnap,
         auditSnap,
@@ -2012,6 +2013,7 @@ export default function App() {
         getDocs(collection(db, 'quick_hisab_owners')),
         getDoc(doc(db, 'settings', 'broadcast_notifications')),
         getDoc(doc(db, 'settings', 'service_control')),
+        getDoc(doc(db, 'settings', 'system_lock')).catch(() => null),
         getDoc(doc(db, 'settings', 'footer_config')),
         getDoc(doc(db, 'settings', 'admin_profile')),
         getDoc(doc(db, 'settings', 'audit_logs')),
@@ -2113,7 +2115,31 @@ export default function App() {
         }
       }
       if (serviceSnap.exists() && serviceSnap.data()?.statuses) {
-        setServiceStatuses(prev => ({ ...prev, ...serviceSnap.data().statuses }));
+        const incomingStatuses = serviceSnap.data().statuses as Record<string, ServiceStatusConfig>;
+        setServiceStatuses(prev => {
+          const merged: Record<string, ServiceStatusConfig> = { ...prev };
+          Object.keys(incomingStatuses).forEach(key => {
+            const incoming = incomingStatuses[key];
+            const isActiveNormalized = incoming?.isActive !== false && String(incoming?.isActive) !== 'false';
+            merged[key] = { ...merged[key], ...incoming, isActive: isActiveNormalized };
+          });
+          try {
+            safeStorage.setItem('protyasha_service_statuses', JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      }
+      if (systemLockSnap && systemLockSnap.exists() && systemLockSnap.data()?.config) {
+        const rawLock = systemLockSnap.data()!.config;
+        const mergedLock: SystemLockConfig = {
+          ...DEFAULT_SYSTEM_LOCK_CONFIG,
+          ...rawLock,
+          isLocked: rawLock.isLocked === true || String(rawLock.isLocked) === 'true'
+        };
+        setSystemLock(mergedLock);
+        try {
+          safeStorage.setItem('protyasha_system_lock', JSON.stringify(mergedLock));
+        } catch {}
       }
       if (footerSnap.exists() && footerSnap.data()?.config) {
         setFooterConfig(footerSnap.data().config);
@@ -2542,7 +2568,7 @@ export default function App() {
     };
 
     if (isStaffAttendanceOpen) {
-      refreshAttendanceNow(false);
+      refreshAttendanceNow(true);
     }
 
     const handleResumeSync = () => refreshAttendanceNow(false);
@@ -3805,18 +3831,12 @@ export default function App() {
   useEffect(() => {
     // Helper to check if a service is explicitly deactivated
     const isDeactivated = (svcId: string) => {
-      if (
-        user?.role === 'staff' ||
-        user?.role === 'admin' ||
-        user?.role === 'sub-admin' ||
-        isStaffSessionActive(user)
-      ) {
+      if (user?.role === 'admin') {
         return false;
       }
       const s = serviceStatuses[svcId];
       if (!s) return false;
-      const locked = s.isActive === false || String(s.isActive) === 'false';
-      return locked;
+      return s.isActive === false || String(s.isActive) === 'false';
     };
 
     // Force check all entry points
@@ -4491,9 +4511,11 @@ export default function App() {
                       const incoming = data.statuses[key];
                       const fallbackLogo = key === 'ayByay' ? 'https://i.ibb.co/0jZfwH1s/file-0000000079b4821185e81949d65e68d5.png' : key === 'billManager' ? './bill-manager-logo.jpg' : '';
                       const incomingLogo = incoming?.logoUrl && !String(incoming.logoUrl).includes('bill-manager.ai.studio') ? incoming.logoUrl : '';
+                      const isActiveNormalized = incoming?.isActive !== false && String(incoming?.isActive) !== 'false';
                       merged[key] = {
                         ...merged[key],
                         ...incoming,
+                        isActive: isActiveNormalized,
                         logoUrl: incomingLogo || merged[key]?.logoUrl || fallbackLogo
                       };
                     });
@@ -4519,7 +4541,8 @@ export default function App() {
                 if (data && data.config && typeof data.config === 'object') {
                   const merged: SystemLockConfig = {
                     ...DEFAULT_SYSTEM_LOCK_CONFIG,
-                    ...data.config
+                    ...data.config,
+                    isLocked: data.config.isLocked === true || String(data.config.isLocked) === 'true'
                   };
                   setSystemLock(merged);
                   try {
@@ -4684,8 +4707,61 @@ export default function App() {
       })
       .catch(() => {});
 
+    let lastControlFetchAt = 0;
+    const refreshControlsFromServer = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (safeStorage.getItem('protyasha_offline_mode') === 'true') return;
+      const now = Date.now();
+      if (now - lastControlFetchAt < 3000) return;
+      lastControlFetchAt = now;
+      Promise.all([loadFirebase(), loadFirestore()])
+        .then(async ([{ db, isFirestoreQuotaExceeded }, { doc, getDocFromServer }]) => {
+          if (!active || isFirestoreQuotaExceeded()) return;
+          const [svcSnap, lockSnap] = await Promise.all([
+            getDocFromServer(doc(db, 'settings', 'service_control')).catch(() => null),
+            getDocFromServer(doc(db, 'settings', 'system_lock')).catch(() => null)
+          ]);
+          if (!active) return;
+          if (svcSnap && svcSnap.exists() && svcSnap.data()?.statuses) {
+            const incomingStatuses = svcSnap.data()!.statuses as Record<string, ServiceStatusConfig>;
+            setServiceStatuses(prev => {
+              const merged: Record<string, ServiceStatusConfig> = { ...prev };
+              Object.keys(incomingStatuses).forEach(key => {
+                const incoming = incomingStatuses[key];
+                merged[key] = {
+                  ...merged[key],
+                  ...incoming,
+                  isActive: incoming?.isActive !== false && String(incoming?.isActive) !== 'false'
+                };
+              });
+              try {
+                safeStorage.setItem('protyasha_service_statuses', JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
+          }
+          if (lockSnap && lockSnap.exists() && lockSnap.data()?.config) {
+            const rawLock = lockSnap.data()!.config;
+            const mergedLock: SystemLockConfig = {
+              ...DEFAULT_SYSTEM_LOCK_CONFIG,
+              ...rawLock,
+              isLocked: rawLock.isLocked === true || String(rawLock.isLocked) === 'true'
+            };
+            setSystemLock(mergedLock);
+            try {
+              safeStorage.setItem('protyasha_system_lock', JSON.stringify(mergedLock));
+            } catch {}
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('protyasha-realtime-sync-resume', refreshControlsFromServer);
+    window.addEventListener('online', refreshControlsFromServer);
+
     return () => {
       active = false;
+      window.removeEventListener('protyasha-realtime-sync-resume', refreshControlsFromServer);
+      window.removeEventListener('online', refreshControlsFromServer);
       if (unsubServices) unsubServices();
       if (unsubSystemLock) unsubSystemLock();
       if (unsubFooter) unsubFooter();
@@ -4955,29 +5031,83 @@ export default function App() {
     }).catch(() => {});
   };
 
-  const handleSaveServiceStatuses = (updated: Record<string, ServiceStatusConfig>) => {
-    setServiceStatuses(updated);
-    try {
-      safeStorage.setItem('protyasha_service_statuses', JSON.stringify(updated));
-    } catch {}
+  const handleSaveServiceStatuses = async (
+    updated: Record<string, ServiceStatusConfig>
+  ): Promise<CloudWriteOutcome | false> => {
+    const prevStatuses = serviceStatuses;
+    const normalizedLocal: Record<string, ServiceStatusConfig> = {};
+    const cloudPayload: Record<string, ServiceStatusConfig> = {};
 
-    Object.keys(updated).forEach(svcId => {
-      if (updated[svcId]?.logoUrl) {
-        savePersistentImage(`service_logo_${svcId}`, updated[svcId].logoUrl!);
+    Object.keys(updated).forEach((svcId) => {
+      const entry = updated[svcId] || { isActive: true };
+      const isActive = entry.isActive !== false && String(entry.isActive) !== 'false';
+      const logoUrl = entry.logoUrl || '';
+      normalizedLocal[svcId] = { ...entry, isActive };
+      // Prevent oversized inline base64 logos from exceeding Firestore's 1MB document limit
+      const safeCloudLogo =
+        logoUrl.startsWith('data:image/') && logoUrl.length > 120000 ? '' : logoUrl;
+      cloudPayload[svcId] = {
+        ...entry,
+        isActive,
+        ...(safeCloudLogo ? { logoUrl: safeCloudLogo } : { logoUrl: '' })
+      };
+      if (logoUrl) {
+        savePersistentImage(`service_logo_${svcId}`, logoUrl);
       }
     });
 
-    cloudSet(['settings', 'service_control'], {
-      id: 'service_control',
-      statuses: updated,
-      updatedAt: new Date().toISOString()
-    }).catch(err => console.error('Service control sync error:', err));
+    setServiceStatuses(normalizedLocal);
+    try {
+      safeStorage.setItem('protyasha_service_statuses', JSON.stringify(normalizedLocal));
+    } catch {}
+
+    try {
+      const outcome = await cloudSet(
+        ['settings', 'service_control'],
+        {
+          id: 'service_control',
+          statuses: cloudPayload,
+          updatedAt: new Date().toISOString()
+        },
+        undefined,
+        false,
+        true
+      );
+      if (outcome === 'queued') {
+        showAppToast(
+          lang === 'bn' ? 'অফলাইনে সংরক্ষিত' : 'Saved Offline',
+          lang === 'bn'
+            ? 'নেটওয়ার্ক চালু হলেই এই সেবা কন্ট্রোল সার্ভারে আপডেট হবে।'
+            : 'Service control will sync to server once online.',
+          'amber'
+        );
+      }
+      return outcome;
+    } catch (err) {
+      setServiceStatuses(prevStatuses);
+      try {
+        safeStorage.setItem('protyasha_service_statuses', JSON.stringify(prevStatuses));
+      } catch {}
+      showAppToast(
+        lang === 'bn' ? 'সার্ভারে সেভ হয়নি' : 'Cloud Save Failed',
+        lang === 'bn'
+          ? 'সেবা স্ট্যাটাস সার্ভারে সংরক্ষণ করা যায়নি। কোটা বা ইন্টারনেট যাচাই করে পুনরায় চেষ্টা করুন।'
+          : 'Could not save service controls to server. Please check connection/quota.',
+        'amber'
+      );
+      void reportCloudError(err, CloudOperationType.WRITE, 'settings/service_control');
+      return false;
+    }
   };
 
-  const handleSaveSystemLock = (nextLock: SystemLockConfig) => {
+  const handleSaveSystemLock = async (
+    nextLock: SystemLockConfig
+  ): Promise<CloudWriteOutcome | false> => {
+    const prevLock = systemLock;
     const normalized: SystemLockConfig = {
       ...DEFAULT_SYSTEM_LOCK_CONFIG,
       ...nextLock,
+      isLocked: nextLock.isLocked === true || String(nextLock.isLocked) === 'true',
       updatedAt: new Date().toISOString(),
       updatedBy: user?.name || 'Admin'
     };
@@ -4985,20 +5115,49 @@ export default function App() {
     try {
       safeStorage.setItem('protyasha_system_lock', JSON.stringify(normalized));
     } catch {}
-    cloudSet(['settings', 'system_lock'], {
-      id: 'system_lock',
-      config: normalized,
-      updatedAt: normalized.updatedAt
-    }).catch(err => console.error('System lock sync error:', err));
+
+    try {
+      const outcome = await cloudSet(
+        ['settings', 'system_lock'],
+        {
+          id: 'system_lock',
+          config: normalized,
+          updatedAt: normalized.updatedAt
+        },
+        undefined,
+        false,
+        true
+      );
+      if (outcome === 'queued') {
+        showAppToast(
+          lang === 'bn' ? 'অফলাইনে সংরক্ষিত' : 'Saved Offline',
+          lang === 'bn'
+            ? 'নেটওয়ার্ক চালু হলেই অ্যাপ লক সবার জন্য সার্ভারে আপডেট হবে।'
+            : 'App lock will apply server-wide once online.',
+          'amber'
+        );
+      }
+      return outcome;
+    } catch (err) {
+      setSystemLock(prevLock);
+      try {
+        safeStorage.setItem('protyasha_system_lock', JSON.stringify(prevLock));
+      } catch {}
+      showAppToast(
+        lang === 'bn' ? 'অ্যাপ লক সেভ হয়নি' : 'System Lock Save Failed',
+        lang === 'bn'
+          ? 'সার্ভারে পুরো অ্যাপ লক সংরক্ষণ করা যায়নি। কোটা বা ইন্টারনেট যাচাই করে পুনরায় চেষ্টা করুন।'
+          : 'Could not save system lock to server. Please check connection/quota.',
+        'amber'
+      );
+      void reportCloudError(err, CloudOperationType.WRITE, 'settings/system_lock');
+      return false;
+    }
   };
 
   const checkServiceAccess = (serviceId: string, displayName: string): boolean => {
-    if (
-      user?.role === 'staff' ||
-      user?.role === 'admin' ||
-      user?.role === 'sub-admin' ||
-      isStaffSessionActive(user)
-    ) {
+    // Only main Admin bypasses Admin Panel service shutdown controls
+    if (user?.role === 'admin') {
       return true;
     }
 
@@ -5756,6 +5915,8 @@ export default function App() {
     setSelectedNotificationDetail(null);
     setIsPopupNoticeManagerOpen(false);
     setPreviewPopupNotice(null);
+    setIsServiceManagerOpen(false);
+    setIsAdminUnlockLoginOpen(false);
     setIsLoginOpen(true);
     // Push fresh history state so back button cannot navigate back to visitor mode
     window.history.pushState({ screen: 'login' }, '', window.location.pathname);
@@ -6317,7 +6478,7 @@ export default function App() {
   };
 
   // Staff Attendance & Leave Handlers (Firestore 'staff_attendance')
-  const handleSaveAttendance = async (record: StaffAttendanceRecord) => {
+  const handleSaveAttendance = async (record: StaffAttendanceRecord): Promise<CloudWriteOutcome | void> => {
     const existing = attendanceRecords.find((r) => r.id === record.id);
     const nowIso = new Date().toISOString();
     const actor = getActorStamp(user);
@@ -6366,8 +6527,9 @@ export default function App() {
       return next;
     });
 
+    let outcome: CloudWriteOutcome = 'synced';
     try {
-      await cloudSet(['staff_attendance', String(recordToSave.id)], recordToSave, undefined, false, true);
+      outcome = await cloudSet(['staff_attendance', String(recordToSave.id)], recordToSave, undefined, false, true);
     } catch (err) {
       setAttendanceRecords(prevRecordsSnapshot);
       try {
@@ -6375,15 +6537,20 @@ export default function App() {
       } catch {}
       const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
       const isQuota = isCloudQuotaError(err);
+      const errCode = String((err as any)?.code || '').toLowerCase();
       showAppToast(
         lang === 'bn' ? 'হাজিরা ক্লাউডে সেভ হয়নি' : 'Attendance Cloud Sync Failed',
         isQuota
           ? (lang === 'bn'
               ? 'ফায়ারবেসের দৈনিক ফ্রি রাইট কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (তাই অন্য ইউজার দেখতে পাবেন না)। কোটা রিসেট হলে বা প্ল্যান আপগ্রেড করে আবার দিন।'
               : 'Daily Firestore write quota exceeded — attendance was not saved to cloud.')
-          : (lang === 'bn'
-              ? 'ইন্টারনেট বা সার্ভার সমস্যার কারণে হাজিরা ক্লাউডে সেভ হয়নি। পুনরায় চেষ্টা করুন।'
-              : 'Network or server error — attendance could not be saved to cloud.'),
+          : errCode === 'permission-denied'
+            ? (lang === 'bn'
+                ? 'সার্ভার পার্মিশন ত্রুটির কারণে হাজিরা সেভ হয়নি।'
+                : 'Server permission denied — attendance could not be saved.')
+            : (lang === 'bn'
+                ? 'ইন্টারনেট বা সার্ভার সমস্যার কারণে হাজিরা ক্লাউডে সেভ হয়নি। পুনরায় চেষ্টা করুন।'
+                : 'Network or server error — attendance could not be saved to cloud.'),
         'amber'
       );
       void reportCloudError(err, CloudOperationType.WRITE, `staff_attendance/${recordToSave.id}`);
@@ -6395,9 +6562,10 @@ export default function App() {
       'স্টাফ হাজিরা আপডেট',
       `${recordToSave.staffName} • ${recordToSave.date} (${recordToSave.status})`
     );
+    return outcome;
   };
 
-  const handleSaveBulkAttendance = async (records: StaffAttendanceRecord[]) => {
+  const handleSaveBulkAttendance = async (records: StaffAttendanceRecord[]): Promise<CloudWriteOutcome | void> => {
     if (!records.length) return;
     const nowIso = new Date().toISOString();
     const actor = getActorStamp(user);
@@ -6456,8 +6624,9 @@ export default function App() {
       return next;
     });
 
+    let outcomes: CloudWriteOutcome[] = [];
     try {
-      await Promise.all(
+      outcomes = await Promise.all(
         stampedRecords.map((rec) =>
           cloudSet(['staff_attendance', String(rec.id)], rec, undefined, false, true)
         )
@@ -6489,6 +6658,7 @@ export default function App() {
       'স্টাফ হাজিরা/ছুটি সংরক্ষণ',
       `${stampedRecords.length}টি এন্ট্রি আপডেট করা হয়েছে`
     );
+    return outcomes.includes('queued') ? 'queued' : 'synced';
   };
 
   const handleDeleteAttendance = async (recordId: string) => {
@@ -6894,7 +7064,7 @@ export default function App() {
     if (isAdminUnlockLoginOpen) {
       return (
         <div className="min-h-screen bg-white dark:bg-slate-900 app-theme-shell relative">
-          <div className="fixed top-3 right-3 z-[250]">
+          <div className="fixed top-3 left-3 z-[250]">
             <button
               type="button"
               onClick={() => closeOverlayViaBack(() => setIsAdminUnlockLoginOpen(false))}
@@ -6917,6 +7087,7 @@ export default function App() {
               banners={banners}
               adminAvatar={adminAvatar}
               loginThemeConfig={loginThemeConfig}
+              initialPageMode="login"
               sessionNotice={
                 lang === 'bn'
                   ? 'অ্যাপ সাময়িকভাবে লক অবস্থায় আছে। শুধুমাত্র অ্যাডমিন প্রবেশ করে আনলক করতে পারবেন।'
@@ -6931,6 +7102,15 @@ export default function App() {
               onLoginSuccess={(loggedInUser) => {
                 handleLoginSuccess(loggedInUser);
                 setIsAdminUnlockLoginOpen(false);
+                if (loggedInUser.role !== 'admin') {
+                  showAppToast(
+                    lang === 'bn' ? 'অ্যাপ লক চালু আছে' : 'System Lock Active',
+                    lang === 'bn'
+                      ? 'শুধুমাত্র অ্যাডমিন অ্যাকাউন্ট দিয়ে লক থাকা অবস্থায় প্রবেশ ও আনলক করা যাবে।'
+                      : 'Only an Admin account can sign in while System Lock is active.',
+                    'amber'
+                  );
+                }
               }}
               onClose={() => closeOverlayViaBack(() => setIsAdminUnlockLoginOpen(false))}
             />
@@ -7928,6 +8108,7 @@ export default function App() {
               }
             }}
             onOpenSupportTickets={() => {
+              if (!checkServiceAccess('supportTickets', 'সাপোর্ট টিকেট ও কমপ্লেইন')) return;
               setIsSupportTicketsOpen(true);
               pushHistoryStep();
             }}
@@ -8103,17 +8284,23 @@ export default function App() {
             onSubViewChange={(isSubView) => {
               isServiceManagerSubViewActiveRef.current = isSubView;
             }}
-            onSaveServiceStatuses={(updated) => {
-              handleSaveServiceStatuses(updated);
-              logAction('Updated Services', 'সেবা স্ট্যাটাস পরিবর্তন', 'সেবা সক্রিয়/নিষ্ক্রিয় ও নোটিশ আপডেট');
+            onSaveServiceStatuses={async (updated) => {
+              const outcome = await handleSaveServiceStatuses(updated);
+              if (outcome !== false) {
+                logAction('Updated Services', 'সেবা স্ট্যাটাস পরিবর্তন', 'সেবা সক্রিয়/নিষ্ক্রিয় ও নোটিশ আপডেট');
+              }
+              return outcome;
             }}
-            onSaveSystemLock={(updated) => {
-              handleSaveSystemLock(updated);
-              logAction(
-                'Updated System Lock',
-                updated.isLocked ? 'পুরো অ্যাপ সাময়িক লক চালু' : 'পুরো অ্যাপ আনলক',
-                `টেমপ্লেট: ${updated.templateId}`
-              );
+            onSaveSystemLock={async (updated) => {
+              const outcome = await handleSaveSystemLock(updated);
+              if (outcome !== false) {
+                logAction(
+                  'Updated System Lock',
+                  updated.isLocked ? 'পুরো অ্যাপ সাময়িক লক চালু' : 'পুরো অ্যাপ আনলক',
+                  `টেমপ্লেট: ${updated.templateId}`
+                );
+              }
+              return outcome;
             }}
           />
         )}
@@ -8689,10 +8876,16 @@ export default function App() {
             onClose={() => closeOverlayViaBack(() => setIsChangePinOpen(false))}
             onPinChanged={(newPin) => {
               safeStorage.setItem('protyasha_admin_pin', newPin);
-              cloudSet(['settings', 'admin_security'], {
-                pin: newPin,
-                updatedAt: new Date().toISOString()
-              }).catch(() => {});
+              cloudSet(
+                ['settings', 'admin_security'],
+                {
+                  pin: newPin,
+                  updatedAt: new Date().toISOString()
+                },
+                undefined,
+                false,
+                true
+              ).catch(() => {});
               logAction('Changed PIN', 'পিন পরিবর্তন', 'Security PIN successfully updated');
             }}
           />

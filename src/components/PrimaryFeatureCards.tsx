@@ -37,12 +37,12 @@ export const PrimaryFeatureCards: React.FC<PrimaryFeatureCardsProps> = ({
   const isBn = lang === 'bn';
 
   const isStaff = isStaffSessionActive(user);
-  const canViewAll = isStaff || user?.role === 'admin' || user?.role === 'sub-admin';
+  const canViewAll = user?.role === 'admin';
   const isRoleBlocked = (_key: SubAdminPermissionKey) => false;
 
-  const isBillRestricted = !canViewAll && isRoleBlocked('billManager');
-  const isAyByayRestricted = !canViewAll && isRoleBlocked('ayByay');
-  const isQuickHisabRestricted = !canViewAll && isRoleBlocked('quickHisab');
+  const isBillRestricted = !canViewAll && !isStaff && isRoleBlocked('billManager');
+  const isAyByayRestricted = !canViewAll && !isStaff && isRoleBlocked('ayByay');
+  const isQuickHisabRestricted = !canViewAll && !isStaff && isRoleBlocked('quickHisab');
 
   const isBillLocked =
     !canViewAll &&
@@ -896,8 +896,7 @@ export const OperationsHubCards: React.FC<OperationsHubCardsProps> = ({
   if (!onOpenSupportTickets && !onOpenStaffAttendance) return null;
 
   const isBn = lang === 'bn';
-  const isStaff = isStaffSessionActive(user);
-  const canViewAll = isStaff || user?.role === 'admin' || user?.role === 'sub-admin';
+  const canViewAll = user?.role === 'admin';
 
   const isTicketsLocked =
     !canViewAll &&

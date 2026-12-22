@@ -68,8 +68,9 @@ export const QuickChannels: React.FC<QuickChannelsProps> = ({
   const { designId, meta } = useUiDesign();
   const isBn = lang === 'bn';
   const isStaff = isStaffSessionActive(user);
-  const canViewAll = isStaff || user?.role === 'admin' || user?.role === 'sub-admin';
+  const canViewAll = user?.role === 'admin';
   const canAddTrx = canAddTransactions(user);
+  void isStaff;
 
   const isTrxLocked =
     !canViewAll &&

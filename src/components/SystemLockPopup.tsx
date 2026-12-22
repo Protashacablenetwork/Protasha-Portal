@@ -173,12 +173,12 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
     (isBn ? 'সমাধান হলে আপনাদের জানানো হবে। অনুগ্রহ করে ধৈর্য ধরুন।' : 'We will be back online shortly. Thank you for your patience.');
 
   const AdminFooterControls = () => (
-    <div className="mt-4 flex items-center justify-center gap-3 flex-wrap">
+    <div className="mt-5 mb-2 flex items-center justify-center gap-3 flex-wrap shrink-0">
       {previewMode && onClosePreview && (
         <button
           type="button"
           onClick={onClosePreview}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold backdrop-blur-md border border-white/25 cursor-pointer active:scale-95 transition-all"
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-bold backdrop-blur-md border border-white/35 shadow-lg cursor-pointer active:scale-95 transition-all"
         >
           <X className="w-3.5 h-3.5" />
           <span>{isBn ? 'প্রিভিউ বন্ধ করুন' : 'Close Preview'}</span>
@@ -188,10 +188,10 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
         <button
           type="button"
           onClick={onAdminLoginClick}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white/80 hover:text-white text-[11px] font-semibold backdrop-blur-sm border border-white/15 cursor-pointer transition-all"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/20 hover:bg-white/30 text-white text-xs font-extrabold backdrop-blur-md border border-white/40 shadow-lg cursor-pointer active:scale-95 transition-all"
         >
-          <Lock className="w-3 h-3" />
-          <span>{isBn ? 'অ্যাডমিন প্রবেশ' : 'Admin Access'}</span>
+          <Lock className="w-3.5 h-3.5" />
+          <span>{isBn ? 'অ্যাডমিন প্রবেশ / লগইন' : 'Admin Access / Login'}</span>
         </button>
       )}
     </div>
@@ -203,7 +203,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   if (tpl === 'emergency_govt') {
     return (
       <div
-        className="fixed inset-0 z-[250] flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+        className="fixed inset-0 z-[250] flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
         style={{
           background: 'radial-gradient(circle at top, #12336d 0%, #091d42 52%, #051128 100%)'
         }}
@@ -309,7 +309,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   if (tpl === 'cyber_shield') {
     return (
       <div
-        className="fixed inset-0 z-[250] bg-[#050b14] text-white flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+        className="fixed inset-0 z-[250] bg-[#050b14] text-white flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
         style={{
           backgroundImage:
             'linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px)',
@@ -388,7 +388,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   if (tpl === 'software_update') {
     return (
       <div
-        className="fixed inset-0 z-[250] flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+        className="fixed inset-0 z-[250] flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
         style={{
           background: 'linear-gradient(145deg, #1e1b4b 0%, #312e81 50%, #0f172a 100%)'
         }}
@@ -465,7 +465,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   // =========================================================================
   if (tpl === 'minimal_luxury') {
     return (
-      <div className="fixed inset-0 z-[250] bg-black text-white flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200">
+      <div className="fixed inset-0 z-[250] bg-black text-white flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200">
         <div className="w-full max-w-[460px] rounded-[28px] bg-[#0B0B0E] border border-amber-500/40 shadow-[0_25px_80px_-20px_rgba(245,158,11,0.28)] overflow-hidden">
           <div className="px-6 py-4 border-b border-amber-500/25 bg-gradient-to-r from-amber-500/15 via-transparent to-amber-500/15 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
@@ -526,7 +526,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   if (tpl === 'amber_warning') {
     return (
       <div
-        className="fixed inset-0 z-[250] flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+        className="fixed inset-0 z-[250] flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
         style={{
           background: 'linear-gradient(155deg, #431407 0%, #1c1917 65%, #0c0a09 100%)'
         }}
@@ -589,7 +589,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   if (tpl === 'emerald_safe') {
     return (
       <div
-        className="fixed inset-0 z-[250] flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+        className="fixed inset-0 z-[250] flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
         style={{
           background: 'linear-gradient(155deg, #022c22 0%, #064e3b 50%, #0f172a 100%)'
         }}
@@ -651,7 +651,7 @@ export const SystemLockPopup: React.FC<SystemLockPopupProps> = ({
   // =========================================================================
   return (
     <div
-      className="fixed inset-0 z-[250] flex flex-col items-center justify-center p-4 sm:p-6 overflow-y-auto select-none animate-in fade-in duration-200"
+      className="fixed inset-0 z-[250] flex flex-col items-center justify-start sm:justify-center p-4 sm:p-6 py-8 overflow-y-auto select-none animate-in fade-in duration-200"
       style={{
         background: 'radial-gradient(circle at top, #7f1d1d 0%, #450a0a 55%, #09090b 100%)'
       }}

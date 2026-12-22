@@ -322,6 +322,39 @@ function isOfflineNetworkError(err: unknown): boolean {
   );
 }
 
+function withSessionTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`${label}_timeout`));
+      }
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    );
+  });
+}
+
+function isTimeoutError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+  return msg.includes('_timeout') || msg.includes('timed out') || msg.includes('deadline-exceeded');
+}
+
 /**
  * Atomically claims the single-device session lock for an account.
  * Rejects login if another device already holds an active session for the same account.
@@ -344,6 +377,7 @@ export async function claimDeviceSession(params: {
   const sessionRef = doc(db, 'settings', docId);
   const sessionToken = generateSessionToken();
   const claimNowMs = Date.now();
+  const isAdmin = params.role === 'admin';
 
   // If daily write quota is already marked as reached, allow login locally and mark pendingVerify
   // so verifyOnServer won't falsely kick out the user while write quota is exhausted.
@@ -356,56 +390,73 @@ export async function claimDeviceSession(params: {
     };
   }
 
+  // If browser reports offline and this is Admin, allow immediate local login with pendingVerify
+  // so Admin can always unlock the app even without internet access.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && isAdmin) {
+    persistLocalClaimState(accountKey, sessionToken, claimNowMs, myDeviceId, true);
+    return {
+      allowed: true,
+      sessionToken,
+      accountKey
+    };
+  }
+
   // If browser is online, make sure Firestore network isn't paused from a prior offline toggle
-  await ensureFirestoreNetworkEnabled();
+  try {
+    await withSessionTimeout(ensureFirestoreNetworkEnabled(isAdmin), 2500, 'enable_network');
+  } catch {}
 
   try {
     let writtenLoginAt = claimNowMs;
-    const txResult = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(sessionRef);
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
+    const txResult = await withSessionTimeout(
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(sessionRef);
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
 
-      if (snap.exists() && !params.forceTakeover) {
-        const existing = snap.data() as Partial<DeviceSessionRecord>;
-        const lastSeenMs = Number(existing.lastActiveAt || existing.loginAt || 0);
-        const isStillAlive = lastSeenMs > 0 && (nowMs - lastSeenMs) <= STALE_SESSION_MS;
+        if (snap.exists() && !params.forceTakeover) {
+          const existing = snap.data() as Partial<DeviceSessionRecord>;
+          const lastSeenMs = Number(existing.lastActiveAt || existing.loginAt || 0);
+          const isStillAlive = lastSeenMs > 0 && (nowMs - lastSeenMs) <= STALE_SESSION_MS;
 
-        if (
-          existing.isActive === true &&
-          existing.deviceId &&
-          existing.deviceId !== myDeviceId &&
-          isStillAlive
-        ) {
-          return {
-            allowed: false,
-            activeDeviceLabel: existing.deviceLabel || 'অন্য ডিভাইস',
-            loginAt: existing.loginAt
-          };
+          if (
+            existing.isActive === true &&
+            existing.deviceId &&
+            existing.deviceId !== myDeviceId &&
+            isStillAlive
+          ) {
+            return {
+              allowed: false,
+              activeDeviceLabel: existing.deviceLabel || 'অন্য ডিভাইস',
+              loginAt: existing.loginAt
+            };
+          }
         }
-      }
 
-      writtenLoginAt = nowMs;
-      const payload = {
-        accountKey,
-        userId: params.id || accountKey,
-        phone: params.phone,
-        role: params.role,
-        name: params.name || '',
-        deviceId: myDeviceId,
-        deviceLabel,
-        sessionToken,
-        isActive: true,
-        forcedLogout: false,
-        loginAt: nowMs,
-        lastActiveAt: nowMs,
-        serverLastActiveAt: serverTimestamp(),
-        updatedAt: nowIso
-      };
+        writtenLoginAt = nowMs;
+        const payload = {
+          accountKey,
+          userId: params.id || accountKey,
+          phone: params.phone,
+          role: params.role,
+          name: params.name || '',
+          deviceId: myDeviceId,
+          deviceLabel,
+          sessionToken,
+          isActive: true,
+          forcedLogout: false,
+          loginAt: nowMs,
+          lastActiveAt: nowMs,
+          serverLastActiveAt: serverTimestamp(),
+          updatedAt: nowIso
+        };
 
-      tx.set(sessionRef, payload);
-      return { allowed: true };
-    });
+        tx.set(sessionRef, payload);
+        return { allowed: true };
+      }),
+      6000,
+      'claim_session'
+    );
 
     if (txResult.allowed && isFirestoreQuotaExceeded()) {
       clearFirestoreQuotaExceeded();
@@ -413,7 +464,7 @@ export async function claimDeviceSession(params: {
 
     if (!txResult.allowed) {
       const devName = txResult.activeDeviceLabel || 'অন্য ডিভাইস';
-      const canForce = params.role === 'admin';
+      const canForce = isAdmin;
       return {
         allowed: false,
         reason: 'already_active_other_device',
@@ -449,7 +500,18 @@ export async function claimDeviceSession(params: {
       };
     }
 
-    if (isOfflineNetworkError(err)) {
+    // Never lock out the master Admin due to offline mode, slow network, or transient transaction failure.
+    // Once connected, verifyOnServer / real-time listener will reconcile the active session automatically.
+    if (isAdmin) {
+      persistLocalClaimState(accountKey, sessionToken, claimNowMs, myDeviceId, true);
+      return {
+        allowed: true,
+        sessionToken,
+        accountKey
+      };
+    }
+
+    if (isOfflineNetworkError(err) || isTimeoutError(err)) {
       const isOfflineModeOn = safeStorage.getItem('protyasha_offline_mode') === 'true';
       const lastVerifiedKey = readSafeSessionItem(VERIFIED_ACCOUNT_KEY);
       if (isOfflineModeOn && lastVerifiedKey === accountKey) {
@@ -492,28 +554,32 @@ export async function releaseDeviceSession(user: UserSession | null): Promise<vo
   clearLocalClaimState(accountKey);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(sessionRef);
-      if (!snap.exists()) return;
-      const existing = snap.data() as Partial<DeviceSessionRecord>;
-      if (existing.deviceId === myDeviceId || !existing.deviceId) {
-        tx.set(sessionRef, {
-          accountKey,
-          userId: user.id || accountKey,
-          phone: user.phone || '',
-          role: user.role,
-          name: user.name || '',
-          deviceId: '',
-          deviceLabel: '',
-          sessionToken: '',
-          isActive: false,
-          forcedLogout: false,
-          loginAt: existing.loginAt || Date.now(),
-          lastActiveAt: Date.now(),
-          updatedAt: new Date().toISOString()
-        });
-      }
-    });
+    await withSessionTimeout(
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(sessionRef);
+        if (!snap.exists()) return;
+        const existing = snap.data() as Partial<DeviceSessionRecord>;
+        if (existing.deviceId === myDeviceId || !existing.deviceId) {
+          tx.set(sessionRef, {
+            accountKey,
+            userId: user.id || accountKey,
+            phone: user.phone || '',
+            role: user.role,
+            name: user.name || '',
+            deviceId: '',
+            deviceLabel: '',
+            sessionToken: '',
+            isActive: false,
+            forcedLogout: false,
+            loginAt: existing.loginAt || Date.now(),
+            lastActiveAt: Date.now(),
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }),
+      2500,
+      'release_session'
+    );
   } catch (err) {
     console.warn('[DeviceSession] Release notice:', err);
   }

@@ -86,8 +86,8 @@ interface StaffAttendanceModalProps {
   lang: Language;
   user: UserSession | null;
   onClose: () => void;
-  onSaveAttendance: (record: StaffAttendanceRecord) => Promise<void>;
-  onSaveBulkAttendance: (records: StaffAttendanceRecord[]) => Promise<void>;
+  onSaveAttendance: (record: StaffAttendanceRecord) => Promise<'synced' | 'queued' | void>;
+  onSaveBulkAttendance: (records: StaffAttendanceRecord[]) => Promise<'synced' | 'queued' | void>;
   onDeleteAttendance: (id: string) => Promise<void>;
   onSaveStaffAccounts?: (updated: StaffAccount[]) => void;
   onAttendanceRecordsUpdated?: (updated: StaffAttendanceRecord[]) => void;
@@ -215,6 +215,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [selectedDetailStaffId, setSelectedDetailStaffId] = useState<string | null>(null);
   const [printPreviewStaffId, setPrintPreviewStaffId] = useState<string | null>(null);
   const [isDeletingDailyId, setIsDeletingDailyId] = useState<string | null>(null);
+  const [savingStaffId, setSavingStaffId] = useState<string | null>(null);
   const [dailyFeedback, setDailyFeedback] = useState<{
     type: 'success' | 'info' | 'error';
     text: string;
@@ -1423,27 +1424,45 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
       createdAt: existing?.createdAt || existing?.updatedAt || nowIso,
       updatedAt: nowIso
     };
+    if (savingStaffId === staff.id) return;
+    setSavingStaffId(staff.id);
     try {
-      await onSaveAttendance(record);
+      const outcome = await onSaveAttendance(record);
       sounds.playSuccess();
-      setDailyFeedback({
-        type: 'success',
-        text: isBn
-          ? `${staff.name}-এর হাজিরা সেভ ও সবার সাথে সিঙ্ক হয়েছে।`
-          : `Attendance saved and synced for ${staff.name}.`
-      });
+      setDailyFeedback(
+        outcome === 'queued'
+          ? {
+              type: 'info',
+              text: isBn
+                ? `${staff.name}-এর হাজিরা অফলাইনে সংরক্ষিত হয়েছে — নেট পেলেই সার্ভারে সেভ হবে।`
+                : `Attendance saved offline for ${staff.name} — will sync when online.`
+            }
+          : {
+              type: 'success',
+              text: isBn
+                ? `${staff.name}-এর হাজিরা সার্ভারে সেভ ও সবার সাথে সিঙ্ক হয়েছে।`
+                : `Attendance saved and synced for ${staff.name}.`
+            }
+      );
     } catch (err) {
+      const errCode = String((err as any)?.code || '').toLowerCase();
       setDailyFeedback({
         type: 'error',
         text: isCloudQuotaError(err)
           ? isBn
             ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (অন্য ইউজার দেখতে পাবেন না)।'
             : 'Firestore daily write quota exceeded — attendance not saved to cloud.'
-          : isBn
-            ? 'সার্ভারে হাজিরা সেভ হয়নি — ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
-            : 'Failed to save attendance to cloud. Please check connection and retry.'
+          : errCode === 'permission-denied'
+            ? isBn
+              ? 'সার্ভার পার্মিশন ত্রুটির কারণে হাজিরা সেভ হয়নি।'
+              : 'Server permission denied — attendance not saved.'
+            : isBn
+              ? 'সার্ভারে হাজিরা সেভ হয়নি — ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
+              : 'Failed to save attendance to cloud. Please check connection and retry.'
       });
       throw err;
+    } finally {
+      setSavingStaffId((prev) => (prev === staff.id ? null : prev));
     }
   };
 
@@ -1528,14 +1547,23 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         }));
 
       if (recordsToWrite.length > 0) {
-        await onSaveBulkAttendance(recordsToWrite);
+        const outcome = await onSaveBulkAttendance(recordsToWrite);
         sounds.playSuccess();
-        setDailyFeedback({
-          type: 'success',
-          text: isBn
-            ? `${toBengaliNumber(recordsToWrite.length)} জন স্টাফের হাজিরা সেভ হয়েছে।`
-            : `Saved attendance for ${recordsToWrite.length} staff.`
-        });
+        setDailyFeedback(
+          outcome === 'queued'
+            ? {
+                type: 'info',
+                text: isBn
+                  ? `${toBengaliNumber(recordsToWrite.length)} জন স্টাফের হাজিরা অফলাইনে সংরক্ষিত হয়েছে — নেট পেলেই সার্ভারে সেভ হবে।`
+                  : `Saved ${recordsToWrite.length} attendance record(s) offline — will sync when online.`
+              }
+            : {
+                type: 'success',
+                text: isBn
+                  ? `${toBengaliNumber(recordsToWrite.length)} জন স্টাফের হাজিরা সার্ভারে সেভ হয়েছে।`
+                  : `Saved attendance for ${recordsToWrite.length} staff.`
+              }
+        );
       }
     } catch (err) {
       setDailyFeedback({
@@ -1619,13 +1647,17 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         };
       });
 
-      await onSaveBulkAttendance(records);
+      const outcome = await onSaveBulkAttendance(records);
       sounds.playSuccess();
       setLeaveNote('');
       setLeaveFeedback(
-        isBn
-          ? `${staff.name}-এর ${toBengaliNumber(dates.length)} দিনের ছুটি সেভ হয়েছে!`
-          : `Saved ${dates.length} leave day(s) for ${staff.name}!`
+        outcome === 'queued'
+          ? isBn
+            ? `${staff.name}-এর ${toBengaliNumber(dates.length)} দিনের ছুটি অফলাইনে সংরক্ষিত হয়েছে — নেট পেলেই সার্ভারে সেভ হবে।`
+            : `Saved ${dates.length} leave day(s) offline for ${staff.name} — will sync when online.`
+          : isBn
+            ? `${staff.name}-এর ${toBengaliNumber(dates.length)} দিনের ছুটি সার্ভারে সেভ হয়েছে!`
+            : `Saved ${dates.length} leave day(s) for ${staff.name}!`
       );
       // Sync monthly view to leave's month
       const [ly, lm] = leaveFromDate.split('-').map(Number);
@@ -2445,14 +2477,16 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                             <button
                               key={st.id}
                               type="button"
-                              disabled={!canEditThisStaff}
-                              onClick={() => handleMarkStatus(staff, st.id)}
+                              disabled={!canEditThisStaff || savingStaffId === staff.id}
+                              onClick={() => {
+                                void handleMarkStatus(staff, st.id).catch(() => {});
+                              }}
                               className={`h-9 rounded-xl text-[10px] sm:text-[11px] font-bold border transition-all whitespace-nowrap ${
                                 isActive
                                   ? `${st.activeClass} shadow-xs`
                                   : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                               } ${
-                                canEditThisStaff
+                                canEditThisStaff && savingStaffId !== staff.id
                                   ? 'cursor-pointer hover:brightness-95 active:scale-95'
                                   : 'opacity-45 cursor-not-allowed'
                               }`}
@@ -2516,7 +2550,10 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                             <button
                               key={lt.id}
                               type="button"
-                              onClick={() => handleMarkStatus(staff, 'leave', lt.id)}
+                              disabled={savingStaffId === staff.id}
+                              onClick={() => {
+                                void handleMarkStatus(staff, 'leave', lt.id).catch(() => {});
+                              }}
                               className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
                                 (rec.leaveType || 'casual') === lt.id
                                   ? 'bg-indigo-600 text-white border-indigo-600'

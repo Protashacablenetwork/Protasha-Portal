@@ -25,13 +25,15 @@ export function warmCloudCore(): void {
   void loadFirestore();
 }
 
+export type CloudWriteOutcome = 'synced' | 'queued';
+
 export async function cloudSet(
   pathSegments: [string, ...string[]],
   data: any,
   options?: SetOptions,
   useStaffDb = false,
   critical = false
-): Promise<void> {
+): Promise<CloudWriteOutcome> {
   const [{ db, staffDb, safeSetDoc }, { doc }] = await Promise.all([loadFirebase(), loadFirestore()]);
   const targetDb = useStaffDb ? staffDb : db;
   const [first, ...rest] = pathSegments;

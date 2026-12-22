@@ -1379,9 +1379,11 @@ export async function syncAccountProfileEverywhere(params: {
           savePersistentImage(`avatar_user_${uId}`, nextAvatar);
         }
         userUpdates.push(
-          safeSetDoc(doc(db, 'users', docSnap.id), nextUserDoc).catch((err) => {
-            void reportCloudError(err, CloudOperationType.WRITE, `users/${docSnap.id}`);
-          })
+          safeSetDoc(doc(db, 'users', docSnap.id), nextUserDoc)
+            .then(() => undefined)
+            .catch((err) => {
+              void reportCloudError(err, CloudOperationType.WRITE, `users/${docSnap.id}`);
+            })
         );
       }
     });
@@ -1597,9 +1599,11 @@ export async function syncAccountProfileEverywhere(params: {
       if (changed) {
         ownersChanged = true;
         ownerUpdates.push(
-          safeSetDoc(doc(db, 'quick_hisab_owners', oId), nextOwner).catch((err) => {
-            void reportCloudError(err, CloudOperationType.WRITE, `quick_hisab_owners/${oId}`);
-          })
+          safeSetDoc(doc(db, 'quick_hisab_owners', oId), nextOwner)
+            .then(() => undefined)
+            .catch((err) => {
+              void reportCloudError(err, CloudOperationType.WRITE, `quick_hisab_owners/${oId}`);
+            })
         );
       }
       return nextOwner;
@@ -1782,9 +1786,11 @@ export async function syncStaffPinEverywhere(params: {
           updatedAt: nowIso
         };
         updates.push(
-          safeSetDoc(doc(db, 'users', docSnap.id), nextDoc).catch((err) => {
-            void reportCloudError(err, CloudOperationType.WRITE, `users/${docSnap.id}`);
-          })
+          safeSetDoc(doc(db, 'users', docSnap.id), nextDoc)
+            .then(() => undefined)
+            .catch((err) => {
+              void reportCloudError(err, CloudOperationType.WRITE, `users/${docSnap.id}`);
+            })
         );
       }
     });
