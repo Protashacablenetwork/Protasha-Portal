@@ -11,7 +11,7 @@
     <meta property="og:image" content="/icon-512.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="/icon-512.png" />
-    <meta name="theme-color" content="#04362c" />
+    <meta name="theme-color" content="#E52E2E" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -29,6 +29,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <noscript><link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet"></noscript>
     <style>
+      html, body { background-color: #ffffff; }
+      html.dark, html.dark body { background-color: #0f172a; }
       #app-splash {
         position: fixed;
         top: 0;
@@ -380,8 +382,8 @@
                   var ct = ((r.headers && r.headers.get('content-type')) || '').toLowerCase();
                   var isJs = ct.indexOf('javascript') !== -1 || ct.indexOf('ecmascript') !== -1;
 
-                  // Transient restart / Vite dep optimize (502/503/504) or server already healthy (200 JS)
-                  if (r.status === 502 || r.status === 503 || r.status === 504 || (r.ok && isJs)) {
+                  // Transient restart / Vite dep optimize (5xx) or server already healthy (200 JS)
+                  if (r.status >= 500 || (r.ok && isJs)) {
                     if (scheduleScriptRetry(cleanSrc)) return;
                   }
 
@@ -395,8 +397,7 @@
                       // Preload static-runtime.js immediately so zero wait if no current prebuilt folder exists
                       try {
                         var pre = document.createElement('link');
-                        pre.rel = 'preload';
-                        pre.as = 'script';
+                        pre.rel = 'modulepreload';
                         pre.href = './static-runtime.js?v=296';
                         document.head.appendChild(pre);
                       } catch (e) {}
@@ -406,6 +407,7 @@
                         window.__PCN_STATIC_RUNTIME_LOADED__ = true;
                         var loadRuntime = function (rtUrl, nextUrl) {
                           var rtScript = document.createElement('script');
+                          rtScript.type = 'module';
                           rtScript.src = rtUrl;
                           rtScript.onerror = function () {
                             if (nextUrl) {

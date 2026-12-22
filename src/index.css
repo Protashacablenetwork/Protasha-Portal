@@ -20,6 +20,16 @@
     --brand-nav-bg: #ffffff;
   }
 
+  html,
+  body {
+    background-color: var(--brand-page-bg, #ffffff);
+  }
+
+  html.dark:not(.theme-oled-black),
+  html.dark:not(.theme-oled-black) body {
+    background-color: #0f172a;
+  }
+
   body {
     font-family: 'Hind Siliguri', 'Plus Jakarta Sans', 'Poppins', sans-serif;
     -webkit-tap-highlight-color: transparent;
@@ -43,6 +53,60 @@
 
 .animate-pulse-subtle {
   animation: pulseSubtle 3s ease-in-out infinite;
+}
+
+/* Compositor-thread scroll-driven animations (zero JS lag while scrolling on Android WebView / Chrome) */
+@keyframes pcnHeaderBackdropReveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pcnHeroCoverGlide {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: translate3d(0, -115px, 0) scale(1.03);
+    opacity: 0.25;
+  }
+}
+
+@keyframes pcnHeroEditFade {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -40px, 0);
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .pcn-scroll-header-backdrop {
+    animation-name: pcnHeaderBackdropReveal;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(root block);
+    animation-range: 0px 140px;
+  }
+
+  .pcn-scroll-hero-img {
+    animation-name: pcnHeroCoverGlide;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(root block);
+    animation-range: 0px 200px;
+  }
+
+  .pcn-scroll-hero-edit {
+    animation-name: pcnHeroEditFade;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-timeline: scroll(root block);
+    animation-range: 0px 70px;
+  }
 }
 
 /* Hide scrollbar for tabs */
@@ -2259,7 +2323,6 @@ html.theme-wallpaper-tint.theme-oled-black body {
     rgba(var(--brand-ring-rgb), 0.16) 0%,
     #000000 58%
   );
-  background-attachment: fixed;
 }
 
 /* Brand theme utility helpers */

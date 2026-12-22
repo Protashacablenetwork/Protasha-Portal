@@ -1324,6 +1324,13 @@ if (typeof (fastingSchedulerInterval as any).unref === 'function') {
 
 // Vite integration
 if (!isProd) {
+    app.get('/static-runtime.js', (_req: express.Request, res: express.Response, next: express.NextFunction) => {
+        const runtimePath = path.join(__dirname, 'static-runtime.js');
+        if (!fs.existsSync(runtimePath)) return next();
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.sendFile(runtimePath);
+    });
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
     if (isHmrDisabled) {
         app.get('/@vite/client', (_req: express.Request, res: express.Response) => {

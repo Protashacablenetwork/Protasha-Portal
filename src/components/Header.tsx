@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Bell, Camera, ShieldCheck, Sun, Moon, CloudMoon, CloudRain, Cloud, CloudLightning, Sparkles } from 'lucide-react';
 import { Language, UserSession } from '../types';
 import { getGreeting, toBengaliNumber } from '../utils/formatters';
@@ -61,8 +61,9 @@ export const HeaderTopBar: React.FC<HeaderProps> = ({
   const displayAvatar = rawAvatar ? String(rawAvatar).trim() : '';
 
   const [internalWeather, setInternalWeather] = useState<WeatherData | null>(null);
-  const [scrollProgress, setScrollProgress] = useState(0);
+  const [isInkScrolled, setIsInkScrolled] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const headerBackdropRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -77,42 +78,63 @@ export const HeaderTopBar: React.FC<HeaderProps> = ({
       .catch(() => {});
   };
 
+  const hasDarkHeroBehind = config.showHeroBanner && DARK_HERO_DESIGNS.has(designId);
+
   useEffect(() => {
     const initialWeatherTimer = propWeatherData ? undefined : setTimeout(loadWeather, 4500);
     const interval = setInterval(loadWeather, 10 * 60 * 1000);
 
-    let rafId = 0;
+    const supportsScrollTimeline =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('animation-timeline', 'scroll()');
+    const isAlwaysSolidHeader = !hasDarkHeroBehind && designId === 'minimal_nordic';
+
+    let lastScrolledState = false;
     const updateScroll = () => {
-      rafId = 0;
       const y = window.scrollY || document.documentElement.scrollTop || 0;
-      const next = Math.min(1, Math.max(0, y / 56));
-      setScrollProgress((prev) => (Math.abs(prev - next) >= 0.04 || next === 0 || next === 1 ? next : prev));
+      const next = Math.min(1, Math.max(0, y / 140));
+
+      // Fallback only when CSS scroll-driven animation is unavailable; update synchronously so it shows while dragging
+      if (!supportsScrollTimeline && headerBackdropRef.current) {
+        headerBackdropRef.current.style.opacity = isAlwaysSolidHeader ? '1' : next.toFixed(3);
+      }
+
+      if (hasDarkHeroBehind) {
+        const nextScrolled = next > 0.35;
+        if (nextScrolled !== lastScrolledState) {
+          lastScrolledState = nextScrolled;
+          setIsInkScrolled(nextScrolled);
+        }
+      }
     };
 
-    const handleScroll = () => {
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(updateScroll);
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        updateScroll();
       }
     };
 
     updateScroll();
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('scroll', updateScroll, { passive: true });
+    if (!supportsScrollTimeline) {
+      window.addEventListener('touchmove', updateScroll, { passive: true });
+    }
+    window.addEventListener('pageshow', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
 
     return () => {
       clearTimeout(initialWeatherTimer);
       clearInterval(interval);
-      window.removeEventListener('scroll', handleScroll);
-      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', updateScroll);
+      window.removeEventListener('touchmove', updateScroll);
+      window.removeEventListener('pageshow', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [propWeatherData]);
+  }, [propWeatherData, hasDarkHeroBehind, designId]);
 
   const weatherData = propWeatherData || internalWeather;
-  const isScrolled = scrollProgress > 0.08;
-  const hasDarkHeroBehind = config.showHeroBanner && DARK_HERO_DESIGNS.has(designId);
-  const useLightInkOverHero = hasDarkHeroBehind && !isScrolled;
-
-  const blurPx = isScrolled ? Number((scrollProgress * 20).toFixed(1)) : 0;
-  const saturatePct = isScrolled ? Math.round(115 + scrollProgress * 65) : 100;
+  const useLightInkOverHero = hasDarkHeroBehind && !isInkScrolled;
   const roleLabel = isAdmin
     ? lang === 'bn'
       ? 'এডমিন'
@@ -133,50 +155,45 @@ export const HeaderTopBar: React.FC<HeaderProps> = ({
             ? 'ভিজিটর'
             : 'Visitor';
 
-  const getHeaderSurfaceClass = () => {
-    if (isScrolled) {
-      if (designId === 'pastel_bento') {
-        return 'bg-[#F5F4FB]/88 dark:bg-[#0E0C1D]/90 border-violet-200/70 dark:border-violet-800/50 shadow-[0_10px_30px_-10px_rgba(109,40,217,0.16)] py-2';
-      }
-      if (designId === 'sky_glass') {
-        return 'bg-sky-100/75 dark:bg-[#07172A]/82 border-white/70 dark:border-sky-800/50 shadow-[0_10px_30px_-10px_rgba(14,165,233,0.18)] py-2';
-      }
-      if (designId === 'minimal_nordic') {
-        return 'bg-[#FAFAFA]/92 dark:bg-[#09090B]/92 border-zinc-200 dark:border-zinc-800 shadow-none py-2';
-      }
-      return 'bg-white/82 dark:bg-slate-900/85 border-slate-200/75 dark:border-slate-700/70 shadow-[0_10px_30px_-10px_rgba(15,23,42,0.14)] py-2';
+  const getHeaderBackdropClass = () => {
+    if (designId === 'pastel_bento') {
+      return 'bg-[#F5F4FB] dark:bg-[#0E0C1D] border-violet-200/80 dark:border-violet-800/50 rounded-b-[20px] shadow-[0_8px_22px_-12px_rgba(109,40,217,0.2)]';
     }
-    if (!hasDarkHeroBehind) {
-      if (designId === 'minimal_nordic') {
-        return 'bg-[#FAFAFA]/95 dark:bg-[#09090B]/95 border-zinc-200/80 dark:border-zinc-800 py-2.5';
-      }
-      return 'bg-transparent border-transparent shadow-none py-2.5';
+    if (designId === 'sky_glass') {
+      return 'bg-[#F0F9FF] dark:bg-[#07172A] border-sky-200/80 dark:border-sky-800/50 rounded-b-[20px] shadow-[0_8px_22px_-12px_rgba(14,165,233,0.2)]';
     }
-    return 'bg-transparent border-transparent shadow-none py-2.5';
+    if (designId === 'minimal_nordic') {
+      return 'bg-[#FAFAFA] dark:bg-[#09090B] border-zinc-200 dark:border-zinc-800';
+    }
+    return 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-700/75 rounded-b-[20px] shadow-[0_8px_22px_-12px_rgba(15,23,42,0.18)] dark:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.55)]';
   };
 
   return (
     <header className="fixed top-0 left-0 right-0 z-50 pointer-events-none select-none">
-      <div
-        style={
-          blurPx > 0
-            ? {
-                backdropFilter: `blur(${blurPx}px) saturate(${saturatePct}%)`,
-                WebkitBackdropFilter: `blur(${blurPx}px) saturate(${saturatePct}%)`
-              }
-            : !hasDarkHeroBehind && designId === 'sky_glass'
-              ? { backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)' }
-              : undefined
-        }
-        className={`pointer-events-auto w-full transition-all duration-300 ease-out border-b ${getHeaderSurfaceClass()}`}
-      >
+      <div className="pointer-events-auto relative w-full py-2.5">
+        {/* Live compositor-thread Nagad-style tinted backing — grows gently 0→1 across 0→140px scroll */}
         <div
-          className={`pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/90 to-transparent dark:via-white/20 transition-opacity duration-300 ${
-            isScrolled ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
+          ref={headerBackdropRef}
+          aria-hidden="true"
+          style={{
+            opacity: !hasDarkHeroBehind && designId === 'minimal_nordic' ? 1 : 0,
+            transform: 'translateZ(0)'
+          }}
+          className={`pointer-events-none absolute inset-0 border-b ${
+            !hasDarkHeroBehind && designId === 'minimal_nordic' ? '' : 'pcn-scroll-header-backdrop'
+          } ${getHeaderBackdropClass()}`}
+        >
+          {/* Subtle top highlight & soft brand tint */}
+          <div
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(255,255,255,0.45) 0%, rgba(var(--brand-ring-rgb), 0.055) 100%)'
+            }}
+            className="absolute inset-0 dark:opacity-20 rounded-b-[inherit]"
+          />
+        </div>
 
-        <div className="flex items-center justify-between gap-2 px-3 sm:px-6 lg:px-8">
+        <div className="relative z-10 flex items-center justify-between gap-2 px-3 sm:px-6 lg:px-8">
           <button
             type="button"
             onClick={onOpenProfile}
@@ -375,10 +392,88 @@ export const ScenicLandscapeBanner: React.FC<{
   const { config, designId, meta } = useUiDesign();
   const cleanCustomUrl = (customImageUrl || '').trim();
   const [imgFailed, setImgFailed] = useState(false);
+  const coverImgRef = useRef<HTMLImageElement | null>(null);
+  const coverScrimRef = useRef<HTMLDivElement | null>(null);
+  const editBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setImgFailed(false);
   }, [cleanCustomUrl]);
+
+  // Smooth 60fps cover-first scroll: banner scrolls straight up behind the pinned header
+  // (no sticky pinning that freezes the photo on screen), while the inner image glides
+  // slightly faster upward with zero bottom gap and the edit button fades away early.
+  useEffect(() => {
+    if (designId !== 'classic_protyasha' || !config.showHeroBanner) return;
+    if (typeof window === 'undefined') return;
+
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const supportsScrollTimeline =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('animation-timeline', 'scroll()');
+
+    // When CSS scroll-driven animation is available, compositor thread handles glide at native fps;
+    // only toggle edit-button pointer-events at the fade threshold.
+    const applyScroll = () => {
+      const y = window.scrollY || document.documentElement.scrollTop || 0;
+      const maxRange = 200;
+      const p = Math.min(1, Math.max(0, y) / maxRange);
+
+      if (!supportsScrollTimeline) {
+        if (coverImgRef.current) {
+          if (prefersReducedMotion || y <= 0) {
+            coverImgRef.current.style.transform = '';
+            coverImgRef.current.style.opacity = '1';
+          } else {
+            // Total upward travel ≈ 1.57x faster than cards (1x scroll + 0.57x extra glide)
+            const extraShiftY = -Math.round(Math.min(y, maxRange) * 0.575);
+            const scale = (1 + p * 0.03).toFixed(4);
+            coverImgRef.current.style.transform = `translate3d(0, ${extraShiftY}px, 0) scale(${scale})`;
+            coverImgRef.current.style.opacity = Math.max(0.25, 1 - p * 0.75).toFixed(3);
+          }
+        }
+
+        if (editBtnRef.current) {
+          if (y <= 0) {
+            editBtnRef.current.style.opacity = '1';
+            editBtnRef.current.style.transform = '';
+          } else {
+            editBtnRef.current.style.opacity = Math.max(0, 1 - p * 3.0).toFixed(3);
+            editBtnRef.current.style.transform = prefersReducedMotion
+              ? ''
+              : `translate3d(0, ${-Math.round(Math.min(y, 70) * 0.57)}px, 0)`;
+          }
+        }
+      }
+
+      if (editBtnRef.current) {
+        editBtnRef.current.style.pointerEvents = p > 0.28 ? 'none' : 'auto';
+      }
+    };
+
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        applyScroll();
+      }
+    };
+
+    applyScroll();
+    window.addEventListener('scroll', applyScroll, { passive: true });
+    if (!supportsScrollTimeline) {
+      window.addEventListener('touchmove', applyScroll, { passive: true });
+    }
+    window.addEventListener('pageshow', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      window.removeEventListener('scroll', applyScroll);
+      window.removeEventListener('touchmove', applyScroll);
+      window.removeEventListener('pageshow', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [designId, config.showHeroBanner]);
 
   const effectiveSrc = !imgFailed && cleanCustomUrl ? cleanCustomUrl : scenicLandscape;
 
@@ -488,20 +583,21 @@ export const ScenicLandscapeBanner: React.FC<{
     );
   }
 
-  // Classic Protasha Scenic Landscape Hero
+  // Classic Protasha Scenic Landscape Hero (scrolls upward immediately behind pinned header)
   return (
-    <div className="relative w-full overflow-hidden select-none">
-      <div className="relative h-56 sm:h-64 w-full">
+    <div className="relative z-10 w-full overflow-hidden select-none bg-[var(--brand-page-bg)]">
+      <div className="relative h-56 sm:h-64 w-full overflow-hidden">
         <img
+          ref={coverImgRef}
           src={effectiveSrc}
           alt="Scenic Bangladeshi Landscape"
-          decoding="async"
+          decoding="sync"
           fetchPriority="high"
           referrerPolicy="no-referrer"
           onError={() => {
             if (cleanCustomUrl) setImgFailed(true);
           }}
-          className="w-full h-full object-cover object-center"
+          className="pcn-scroll-hero-img absolute inset-x-0 top-0 w-full h-[146%] object-cover object-center origin-center"
         />
 
         <div
@@ -512,15 +608,25 @@ export const ScenicLandscapeBanner: React.FC<{
           }`}
         />
 
+        {/* Progressive header-tuck scrim controlled gently with scroll */}
+        <div
+          ref={coverScrimRef}
+          style={{ opacity: 0 }}
+          className="absolute inset-0 bg-gradient-to-b from-slate-950/70 via-slate-950/45 to-slate-950/30 pointer-events-none"
+        />
+
+        {/* Soft white/page-bg bottom veil so cover and balance card blend seamlessly without a hard seam */}
         <div
           style={{
-            background: 'linear-gradient(to top, var(--brand-page-bg) 10%, transparent 100%)'
+            background:
+              'linear-gradient(to top, var(--brand-page-bg) 0%, var(--brand-page-bg) 16%, transparent 100%)'
           }}
-          className="absolute inset-x-0 bottom-0 h-24 pointer-events-none"
+          className="absolute inset-x-0 bottom-0 h-28 sm:h-32 pointer-events-none"
         />
 
         {canEditCover && onEditCover && (
           <button
+            ref={editBtnRef}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -528,7 +634,7 @@ export const ScenicLandscapeBanner: React.FC<{
               onEditCover();
             }}
             aria-label={lang === 'bn' ? 'মেইন পেইজের কভার ছবি পরিবর্তন' : 'Edit Home Cover Banner'}
-            className="absolute bottom-8 right-3 sm:bottom-9 sm:right-6 z-10 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-950/70 hover:bg-slate-950/85 text-white border border-white/25 backdrop-blur-md shadow-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+            className="pcn-scroll-hero-edit absolute bottom-8 right-3 sm:bottom-9 sm:right-6 z-10 min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-950/82 hover:bg-slate-950/92 text-white border border-white/25 shadow-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
           >
             <Camera className="w-3.5 h-3.5 text-amber-300 shrink-0" />
             <span>{lang === 'bn' ? 'ছবি পরিবর্তন' : 'Edit Cover'}</span>

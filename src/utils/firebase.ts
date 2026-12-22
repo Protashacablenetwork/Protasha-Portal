@@ -664,6 +664,7 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER_
     void disableNetwork(db).catch(() => {});
   }
   let hiddenAtMs = 0;
+  let resumeTimerId: ReturnType<typeof setTimeout> | null = null;
   window.addEventListener('online', () => {
     if (!isUserOfflineModeEnabled()) {
       void reconnectAppOnline();
@@ -673,9 +674,19 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER_
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
         hiddenAtMs = Date.now();
+        if (resumeTimerId) {
+          clearTimeout(resumeTimerId);
+          resumeTimerId = null;
+        }
       } else if (document.visibilityState === 'visible' && !isUserOfflineModeEnabled()) {
         if (getOfflineQueueCount() > 0 || hiddenAtMs === 0 || Date.now() - hiddenAtMs > 8000) {
-          void reconnectAppOnline();
+          if (resumeTimerId) clearTimeout(resumeTimerId);
+          resumeTimerId = setTimeout(() => {
+            resumeTimerId = null;
+            if (document.visibilityState === 'visible' && !isUserOfflineModeEnabled()) {
+              void reconnectAppOnline();
+            }
+          }, 350);
         }
       }
     });

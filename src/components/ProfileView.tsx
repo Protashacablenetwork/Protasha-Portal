@@ -112,6 +112,7 @@ interface ProfileViewProps {
   onOpenLogin?: () => void;
   onOpenFooterSettings?: () => void;
   onOpenLoginThemeManager?: () => void;
+  onOpenHeroCoverManager?: () => void;
   onOpenUiDesignManager?: () => void;
   onOpenAppReport?: () => void;
   onUpdateChecked?: (result: UpdateCheckResult) => void;
@@ -155,6 +156,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenLogin,
   onOpenFooterSettings,
   onOpenLoginThemeManager,
+  onOpenHeroCoverManager,
   onOpenUiDesignManager,
   onOpenAppReport,
   onUpdateChecked,
@@ -1495,6 +1497,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   </div>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400" />
+              </button>
+
+              {/* Home Hero Cover Photo, Templates & History Manager Row (Admin Only) */}
+              <button
+                onClick={() => {
+                  sounds.playTap();
+                  onOpenHeroCoverManager?.();
+                }}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <Camera className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'মেইন পেইজের কভার ছবি ও টেমপ্লেট' : 'Home Cover Photo & Templates'}</span>
+                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                        {isBn ? '৯টি টেমপ্লেট' : '9 Templates'}
+                      </span>
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn
+                        ? 'নতুন ছবি আপলোড, ৯টি টেমপ্লেট ও পুরনো ছবি তালিকা'
+                        : 'Upload cover, 9 presets & saved cover history'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
               </button>
 
               {/* Full-App UI Design & Card Layout Studio Row (Admin Only) */}

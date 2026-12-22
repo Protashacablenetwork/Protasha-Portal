@@ -7426,6 +7426,8 @@ export default function App() {
                   }}
                 />
 
+                {/* Seamless wrapper so Balance Card blends smoothly with the soft white cover fade */}
+                <div className="relative z-20">
                 {/* Tap to Check Balance Card */}
                 <BalanceCard balance={totalBalance} lang={lang} />
 
@@ -7680,6 +7682,7 @@ export default function App() {
                     pushHistoryStep();
                   }}
                 />
+                </div>
                 </PullToRefresh>
               </div>
             )}
@@ -7815,6 +7818,14 @@ export default function App() {
                   onOpenLoginThemeManager={() => {
                     if (user?.role === 'admin') {
                       setIsLoginThemeManagerOpen(true);
+                      pushHistoryStep();
+                    } else {
+                      openLoginView();
+                    }
+                  }}
+                  onOpenHeroCoverManager={() => {
+                    if (user?.role === 'admin') {
+                      setIsHeroCoverEditorOpen(true);
                       pushHistoryStep();
                     } else {
                       openLoginView();
@@ -8139,6 +8150,7 @@ export default function App() {
             isOpen={isHeroCoverEditorOpen}
             lang={lang}
             currentImageUrl={heroCoverUrl}
+            updatedByName={user?.name || 'Admin'}
             onClose={() => closeOverlayViaBack(() => setIsHeroCoverEditorOpen(false))}
             onSave={async (nextUrl) => {
               if (user?.role !== 'admin') return;
@@ -8569,6 +8581,14 @@ export default function App() {
             onOpenLoginThemeManager={() => {
               if (user?.role === 'admin') {
                 setIsLoginThemeManagerOpen(true);
+                pushHistoryStep();
+              } else {
+                openLoginView();
+              }
+            }}
+            onOpenHeroCoverManager={() => {
+              if (user?.role === 'admin') {
+                setIsHeroCoverEditorOpen(true);
                 pushHistoryStep();
               } else {
                 openLoginView();
