@@ -52,7 +52,7 @@ function mirrorDistToHtdocs() {
   };
 }
 
-const BUILD_CACHE_TAG = '296';
+const BUILD_CACHE_TAG = '298';
 
 function cacheBustBuiltIndexHtml() {
   return {

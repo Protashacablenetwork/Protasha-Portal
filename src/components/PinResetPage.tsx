@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -28,6 +28,7 @@ import {
   requestPinResetOtp,
   verifyPinResetOtp
 } from '../utils/pinResetOtp';
+import { normalizeOtpDigits, useWebOtpAutoRead } from '../utils/useWebOtpAutoRead';
 
 interface PinResetPageProps {
   lang: Language;
@@ -64,6 +65,19 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
   const [blockStatus, setBlockStatus] = useState<OtpDeviceBlockStatus | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
   const [blockRemainingMs, setBlockRemainingMs] = useState(0);
+
+  const [otpStatus, setOtpStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
+  const [otpListenKey, setOtpListenKey] = useState(0);
+  const lastAutoSubmittedOtpRef = useRef('');
+  const advanceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
@@ -155,6 +169,9 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
       setActiveRequest(res.request);
       setPhone(res.request.phone);
       setOtpInput('');
+      setOtpStatus('idle');
+      lastAutoSubmittedOtpRef.current = '';
+      setOtpListenKey((k) => k + 1);
       setStep('verify_otp');
       setInfoMsg(isBn ? res.messageBn : res.messageEn);
     } catch {
@@ -168,34 +185,87 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
     }
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isBusy || !activeRequest || blockRemainingMs > 0) return;
+  const runVerifyOtp = useCallback(async (rawOtp: string) => {
+    const code = normalizeOtpDigits(rawOtp, 6);
+    if (!activeRequest || isBusy || blockRemainingMs > 0 || otpStatus === 'success') return;
+    if (code.length < 4) return;
 
     sounds.playTap();
     setIsBusy(true);
+    setOtpStatus('verifying');
     setErrorMsg('');
     setInfoMsg('');
 
     try {
-      const res = await verifyPinResetOtp(activeRequest.id, otpInput);
+      const res = await verifyPinResetOtp(activeRequest.id, code);
       applyBlockStatus(res.blockStatus);
 
       if (!res.success || !res.request) {
+        setOtpStatus('error');
         setErrorMsg(isBn ? res.messageBn : res.messageEn);
+        setOtpListenKey((k) => k + 1);
         return;
       }
 
       sounds.playSuccess();
+      setOtpStatus('success');
       setActiveRequest(res.request);
-      setStep('set_pin');
-      setInfoMsg(isBn ? res.messageBn : res.messageEn);
+      setInfoMsg(
+        isBn
+          ? 'সঠিক OTP! সফলভাবে যাচাই হয়েছে। নতুন পিন সেট করুন...'
+          : 'Correct OTP! Verified successfully. Proceeding to new PIN...'
+      );
+      if (advanceTimerRef.current !== null) {
+        window.clearTimeout(advanceTimerRef.current);
+      }
+      advanceTimerRef.current = window.setTimeout(() => {
+        setStep('set_pin');
+      }, 750);
     } catch {
+      setOtpStatus('error');
       setErrorMsg(isBn ? 'OTP যাচাই ব্যর্থ হয়েছে। আবার চেষ্টা করুন।' : 'OTP verification failed.');
+      setOtpListenKey((k) => k + 1);
     } finally {
       setIsBusy(false);
     }
+  }, [activeRequest, blockRemainingMs, isBn, isBusy, otpStatus]);
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    lastAutoSubmittedOtpRef.current = normalizeOtpDigits(otpInput, 6);
+    await runVerifyOtp(otpInput);
   };
+
+  const handleOtpValueChange = useCallback((rawValue: string) => {
+    const digits = normalizeOtpDigits(rawValue, 6);
+    setOtpInput(digits);
+    if (otpStatus === 'error') {
+      setOtpStatus('idle');
+    }
+    if (errorMsg) setErrorMsg('');
+    if (digits.length < 6) {
+      lastAutoSubmittedOtpRef.current = '';
+      return;
+    }
+    if (digits !== lastAutoSubmittedOtpRef.current) {
+      lastAutoSubmittedOtpRef.current = digits;
+      void runVerifyOtp(digits);
+    }
+  }, [errorMsg, otpStatus, runVerifyOtp]);
+
+  const isAutoReadActive =
+    step === 'verify_otp' &&
+    Boolean(activeRequest) &&
+    !(blockStatus?.isBlocked && blockRemainingMs > 0) &&
+    otpStatus !== 'success';
+
+  const { isSupported: isWebOtpCapable, isListening: isWebOtpListening } = useWebOtpAutoRead({
+    enabled: isAutoReadActive,
+    resetKey: otpListenKey,
+    onCodeReceived: (code) => {
+      handleOtpValueChange(code);
+    }
+  });
 
   const handleSaveNewPin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,35 +340,37 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
 
       {/* Main Content Container */}
       <div className="flex-1 w-full max-w-lg mx-auto px-4 py-5 flex flex-col gap-4">
-        {/* Bold Tap-to-Call Helpline Banner (Always visible) */}
-        <a
-          href={`tel:${OTP_HELPLINE_PHONE}`}
-          onClick={() => sounds.playTap()}
-          className="block rounded-2xl bg-gradient-to-r from-[#E52E2E] to-rose-600 text-white p-4 shadow-lg shadow-rose-600/25 border border-rose-400/40 active:scale-[0.98] transition-all cursor-pointer"
-        >
+        {/* Direct SMS OTP Info Banner */}
+        <div className="rounded-2xl bg-gradient-to-r from-[#E52E2E] to-rose-600 text-white p-4 shadow-lg shadow-rose-600/20 border border-rose-400/40">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-11 h-11 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
-                <PhoneCall className="w-6 h-6 text-white animate-pulse" />
+                <Smartphone className="w-6 h-6 text-white" />
               </div>
               <div className="min-w-0">
-                <p className="text-base sm:text-lg font-black tracking-tight leading-snug">
+                <p className="text-sm sm:text-base font-black tracking-tight leading-snug">
                   {isBn
-                    ? `OTP পেতে কল করুন ${OTP_HELPLINE_PHONE}`
-                    : `Call ${OTP_HELPLINE_PHONE} to get OTP`}
+                    ? 'সরাসরি আপনার ফোনে SMS-এ OTP যাবে'
+                    : 'OTP sent directly via SMS'}
                 </p>
                 <p className="text-[11px] font-semibold text-rose-100 mt-0.5">
                   {isBn
-                    ? 'নাম্বারে চাপ দিলেই সরাসরি কল চলে যাবে (অ্যাডমিন হেল্পলাইন)'
-                    : 'Tap here to call Admin Helpline directly'}
+                    ? 'অ্যাডমিনকে কল দিতে হবে না — SMS কোড দিয়ে নিজেই পিন রিসেট করুন'
+                    : 'No need to call admin — reset your PIN directly with SMS OTP'}
                 </p>
               </div>
             </div>
-            <span className="shrink-0 px-3 py-1.5 rounded-xl bg-white text-[#E52E2E] text-xs font-black shadow-xs">
-              {isBn ? 'কল দিন' : 'Call'}
-            </span>
+            <a
+              href={`tel:${OTP_HELPLINE_PHONE}`}
+              onClick={() => sounds.playTap()}
+              className="shrink-0 px-2.5 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold flex items-center gap-1 transition-all"
+              title={OTP_HELPLINE_PHONE}
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              <span>{isBn ? 'সহায়তা' : 'Help'}</span>
+            </a>
           </div>
-        </a>
+        </div>
 
         {/* Step Progress Strip */}
         {!isDeviceBlocked && (
@@ -359,12 +431,12 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
         </div>
 
         {/* Feedback Banners */}
-        {errorMsg && (
+        {errorMsg && !(step === 'verify_otp' && otpStatus === 'error') && (
           <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-bold leading-relaxed">
             {errorMsg}
           </div>
         )}
-        {infoMsg && !errorMsg && (
+        {infoMsg && !errorMsg && !(step === 'verify_otp' && otpStatus === 'success') && (
           <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-xs font-bold leading-relaxed flex items-start gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <span>{infoMsg}</span>
@@ -426,8 +498,8 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                 {isBn
-                  ? 'OTP পাঠালে অ্যাডমিন প্যানেলে রেনডম ৬ সংখ্যার OTP তৈরি হবে। অ্যাডমিনের কাছ থেকে OTP নিয়ে নতুন পিন সেট করতে পারবেন।'
-                  : 'Requesting generates a random 6-digit OTP in the Admin Panel. Enter that OTP to set a new PIN.'}
+                  ? 'আপনার নিবন্ধিত মোবাইল নাম্বারে সরাসরি SMS-এর মাধ্যমে ৬ সংখ্যার OTP পাঠানো হবে। সেটি বসিয়েই নতুন পিন সেট করতে পারবেন।'
+                  : 'A 6-digit OTP will be sent directly via SMS to your registered mobile number to set a new PIN.'}
               </p>
             </div>
 
@@ -519,41 +591,93 @@ export const PinResetPage: React.FC<PinResetPageProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                {isBn ? 'অ্যাডমিন থেকে প্রাপ্ত ৬ সংখ্যার OTP লিখুন' : 'Enter 6-Digit OTP from Admin'} *
+                {isBn ? 'ফোনে প্রাপ্ত ৬ সংখ্যার OTP (অটো-ভেরিফাই)' : '6-Digit SMS OTP (Auto-Verify)'} *
               </label>
               <input
                 type="tel"
+                name="one-time-code"
                 inputMode="numeric"
                 pattern="[0-9]*"
                 maxLength={6}
                 autoComplete="one-time-code"
+                disabled={otpStatus === 'success'}
                 value={otpInput}
-                onChange={(e) => {
-                  setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6));
-                  if (errorMsg) setErrorMsg('');
+                onChange={(e) => handleOtpValueChange(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (pasted) {
+                    e.preventDefault();
+                    handleOtpValueChange(pasted);
+                  }
                 }}
                 placeholder="• • • • • •"
                 required
-                className="w-full h-14 px-4 text-center tracking-[0.45em] text-2xl font-black bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white rounded-2xl border-2 border-slate-200 dark:border-slate-700 focus:outline-none focus:border-[#E52E2E]"
+                className={`w-full h-14 px-4 text-center tracking-[0.45em] text-2xl font-black bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white rounded-2xl border-2 focus:outline-none transition-colors ${
+                  otpStatus === 'success'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : otpStatus === 'error'
+                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                    : otpStatus === 'verifying'
+                    ? 'border-amber-400 focus:border-amber-500'
+                    : 'border-slate-200 dark:border-slate-700 focus:border-[#E52E2E]'
+                }`}
               />
+
+              {/* Live Auto-Read / Auto-Verify Status Strip */}
+              <div className="mt-2 min-h-[20px]">
+                {otpStatus === 'verifying' ? (
+                  <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center justify-center gap-1.5">
+                    <span className="w-3 h-3 rounded-full border-2 border-amber-500/30 border-t-amber-600 animate-spin" />
+                    <span>{isBn ? 'OTP স্বয়ংক্রিয়ভাবে যাচাই করা হচ্ছে...' : 'Auto-verifying OTP...'}</span>
+                  </p>
+                ) : otpStatus === 'success' ? (
+                  <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isBn ? 'সঠিক OTP! সফলভাবে যাচাই হয়েছে।' : 'Correct OTP! Verified successfully.'}</span>
+                  </p>
+                ) : otpStatus === 'error' && errorMsg ? (
+                  <p className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 text-center">
+                    {errorMsg}
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5 text-center">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${isWebOtpListening ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                    <span>
+                      {isBn
+                        ? isWebOtpCapable && isWebOtpListening
+                          ? 'SMS এলেই OTP অটো-টাইপ হয়ে নিজে থেকেই যাচাই হবে...'
+                          : 'SMS নোটিফিকেশন থেকে OTP অটো-ফিল হলেই যাচাই হবে'
+                        : isWebOtpCapable && isWebOtpListening
+                        ? 'Listening for SMS — OTP will auto-fill & verify...'
+                        : 'OTP auto-verifies as soon as 6 digits fill in'}
+                    </span>
+                  </p>
+                )}
+              </div>
             </div>
 
             <button
               type="submit"
-              disabled={isBusy || otpInput.length < 4}
+              disabled={isBusy || otpInput.length < 4 || otpStatus === 'success'}
               style={{
-                background: 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))',
+                background:
+                  otpStatus === 'success'
+                    ? 'linear-gradient(135deg, #059669, #0d9488)'
+                    : 'linear-gradient(135deg, var(--brand-primary-dark), var(--brand-primary))',
                 color: 'var(--brand-on-primary, #ffffff)'
               }}
-              className="w-full h-12 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer"
+              className="w-full h-12 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md active:scale-[0.98] transition-all disabled:opacity-70 cursor-pointer"
             >
-              {isBusy
-                ? isBn
-                  ? 'যাচাই হচ্ছে...'
-                  : 'Verifying...'
-                : isBn
-                ? 'OTP যাচাই করুন'
-                : 'Verify OTP'}
+              {otpStatus === 'success' ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isBn ? 'সঠিক OTP — যাচাই সফল!' : 'Verified!'}</span>
+                </>
+              ) : isBusy ? (
+                <span>{isBn ? 'যাচাই হচ্ছে...' : 'Verifying...'}</span>
+              ) : (
+                <span>{isBn ? 'OTP যাচাই করুন' : 'Verify OTP'}</span>
+              )}
             </button>
 
             {/* 30-Second Live Countdown + Resend New Random OTP */}

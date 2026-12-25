@@ -5,6 +5,7 @@ import compression from 'compression';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import crypto from 'crypto';
 import dotenv from 'dotenv';
 import { initializeApp as initializeAdminApp, getApps as getAdminApps, getApp as getAdminApp, cert as adminCert } from 'firebase-admin/app';
 import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
@@ -1058,6 +1059,390 @@ app.post('/api/fcm/send', async (req: express.Request, res: express.Response) =>
         console.error('FCM send error:', err);
         return res.status(500).json({ success: false, message: err?.message || 'Failed to send push notification' });
     }
+});
+
+// ============================================================
+// MRAM BANGLADESH SMS OTP GATEWAY (SERVER-SIDE ONLY)
+// ============================================================
+type OtpPurpose = 'signup' | 'reset' | 'device';
+
+interface ServerOtpSession {
+    purpose: OtpPurpose;
+    phone880: string;
+    deviceId: string;
+    salt: string;
+    otpHash: string;
+    expiresAt: number;
+    cooldownUntil: number;
+    wrongAttempts: number;
+    verified: boolean;
+    verifiedTokenHash: string | null;
+    tokenConsumed: boolean;
+}
+
+const serverOtpSessions = new Map<string, ServerOtpSession>();
+const smsPhoneRateMap = new Map<string, number[]>();
+const smsIpRateMap = new Map<string, number[]>();
+const SMS_COOLDOWN_MS = 30 * 1000;
+const SMS_HOUR_MS = 60 * 60 * 1000;
+const SMS_MAX_PER_PHONE_HOUR = 5;
+const SMS_MAX_PER_IP_HOUR = 15;
+const SMS_MAX_WRONG_VERIFY = 5;
+
+const getMramConfig = () => ({
+    apiKey: String(process.env.MRAM_SMS_API_KEY || '').trim(),
+    senderId: String(process.env.MRAM_SMS_SENDER_ID || '').trim().replace(/^\*/, ''),
+});
+
+const isMramSmsConfigured = () => {
+    const cfg = getMramConfig();
+    return Boolean(cfg.apiKey && cfg.senderId);
+};
+
+const normalizeBdPhone880 = (raw: unknown): string | null => {
+    const bnMap: Record<string, string> = { '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9' };
+    const ascii = String(raw ?? '').replace(/[০-৯]/g, (d) => bnMap[d] ?? d);
+    const digits = ascii.replace(/\D/g, '');
+    let candidate = digits;
+    if (/^01[3-9]\d{8}$/.test(digits)) {
+        candidate = `88${digits}`;
+    } else if (/^1[3-9]\d{8}$/.test(digits)) {
+        candidate = `880${digits}`;
+    }
+    return /^8801[3-9]\d{8}$/.test(candidate) ? candidate : null;
+};
+
+const maskBdPhone = (phone880: string): string => {
+    const local = phone880.startsWith('88') ? phone880.slice(2) : phone880;
+    if (local.length !== 11) return local;
+    return `${local.slice(0, 3)}****${local.slice(-4)}`;
+};
+
+const hashOtpValue = (value: string, salt: string): string =>
+    crypto.createHash('sha256').update(`${salt}:${value}`).digest('hex');
+
+const safeHexEqual = (aHex: string, bHex: string): boolean => {
+    if (!aHex || !bHex || aHex.length !== bHex.length) return false;
+    try {
+        return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
+    } catch {
+        return false;
+    }
+};
+
+const pruneRateWindow = (map: Map<string, number[]>, key: string, now: number, windowMs: number): number[] => {
+    const active = (map.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (active.length > 0) map.set(key, active);
+    else map.delete(key);
+    return active;
+};
+
+const sanitizeDeviceKey = (raw: unknown): string => {
+    const cleaned = String(raw ?? '').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+    return cleaned || 'unknown_device';
+};
+
+const cleanupExpiredOtpSessions = (now: number) => {
+    if (serverOtpSessions.size < 200) return;
+    serverOtpSessions.forEach((s, k) => {
+        if (s.expiresAt < now || s.tokenConsumed) {
+            serverOtpSessions.delete(k);
+        }
+    });
+};
+
+const sendMramSms = async (phone880: string, message: string): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string }> => {
+    const { apiKey, senderId } = getMramConfig();
+    if (!apiKey || !senderId) {
+        return { ok: false, errorCode: 'sms_not_configured', errorMessage: 'SMS gateway is not configured on the server.' };
+    }
+
+    const params = new URLSearchParams({
+        api_key: apiKey,
+        type: 'text',
+        contacts: phone880,
+        senderid: senderId,
+        msg: message,
+    });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+        const resp = await fetch('https://sms.mram.com.bd/smsapi', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                Accept: 'text/plain, application/json, */*',
+            },
+            body: params.toString(),
+            signal: controller.signal,
+        });
+        const text = (await resp.text()).trim();
+        if (!resp.ok) {
+            return { ok: false, errorCode: 'sms_provider_http_error', errorMessage: `SMS provider returned HTTP ${resp.status}.` };
+        }
+        const upper = text.toUpperCase();
+        // MRAM returns numeric error codes like 1002..1016 on failure, and "SMS SUBMITTED: ID - ..." on success
+        if (upper.includes('SMS SUBMITTED') || upper.includes('SUCCESS')) {
+            return { ok: true };
+        }
+        const codeMatch = text.match(/^(10\d{2})\b/);
+        if (codeMatch) {
+            const code = codeMatch[1];
+            const errMap: Record<string, string> = {
+                '1002': 'Invalid or unapproved Sender ID.',
+                '1003': 'Unsupported message type.',
+                '1004': 'Message blocked by spam filter.',
+                '1005': 'SMS gateway internal error.',
+                '1006': 'Invalid SMS API key.',
+                '1007': 'Insufficient SMS balance.',
+                '1008': 'Empty SMS message.',
+                '1009': 'Message exceeds maximum length.',
+                '1010': 'SMS daily limit reached.',
+                '1011': 'SMS user account not found.',
+                '1012': 'Invalid recipient mobile number.',
+                '1013': 'SMS account has expired.',
+                '1014': 'Server IP is not whitelisted in SMS panel.',
+                '1015': 'Sender ID is not assigned to this account.',
+            };
+            return { ok: false, errorCode: `mram_${code}`, errorMessage: errMap[code] || `SMS error code ${code}.` };
+        }
+        if (upper.includes('ERROR') || upper.includes('INVALID') || upper.includes('FAIL') || upper.includes('BALANCE')) {
+            return { ok: false, errorCode: 'sms_provider_rejected', errorMessage: 'SMS gateway rejected the request.' };
+        }
+        // Fallback: non-error 200 response from MRAM (e.g., bare message ID)
+        if (text.length > 0 && text.length <= 160 && !text.includes('<html')) {
+            return { ok: true };
+        }
+        return { ok: false, errorCode: 'sms_unexpected_response', errorMessage: 'Unexpected response from SMS gateway.' };
+    } catch (err: any) {
+        const isAbort = err?.name === 'AbortError';
+        return {
+            ok: false,
+            errorCode: isAbort ? 'sms_timeout' : 'sms_network_error',
+            errorMessage: isAbort ? 'SMS gateway timed out.' : 'Unable to reach SMS gateway.',
+        };
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
+app.get('/api/sms/status', (_req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.json({ success: true, configured: isMramSmsConfigured() });
+});
+
+app.post('/api/sms/send-otp', async (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawPurpose = req.body?.purpose;
+    const purpose: OtpPurpose | null =
+        rawPurpose === 'signup' || rawPurpose === 'reset' || rawPurpose === 'device' ? rawPurpose : null;
+    if (!purpose) {
+        return res.status(400).json({ success: false, code: 'invalid_purpose', message: 'Invalid OTP purpose.' });
+    }
+    const phone880 = normalizeBdPhone880(req.body?.phone);
+    if (!phone880) {
+        return res.status(400).json({ success: false, code: 'invalid_phone', message: 'Valid 11-digit Bangladesh mobile number is required.' });
+    }
+    if (!isMramSmsConfigured()) {
+        return res.status(503).json({ success: false, code: 'sms_not_configured', message: 'SMS gateway is not configured.' });
+    }
+
+    const deviceId = sanitizeDeviceKey(req.body?.deviceId);
+    const clientIp = resolveRequestIp(req) || 'unknown';
+    const now = Date.now();
+    cleanupExpiredOtpSessions(now);
+
+    const sessionKey = `${purpose}:${phone880}:${deviceId}`;
+    const existing = serverOtpSessions.get(sessionKey);
+    if (existing && existing.cooldownUntil > now) {
+        const retryAfterSec = Math.max(1, Math.ceil((existing.cooldownUntil - now) / 1000));
+        return res.status(429).json({
+            success: false,
+            code: 'cooldown',
+            retryAfterSec,
+            message: `Please wait ${retryAfterSec}s before requesting another OTP.`,
+        });
+    }
+
+    const phoneHits = pruneRateWindow(smsPhoneRateMap, `${purpose}:${phone880}`, now, SMS_HOUR_MS);
+    if (phoneHits.length >= SMS_MAX_PER_PHONE_HOUR) {
+        return res.status(429).json({
+            success: false,
+            code: 'phone_rate_limit',
+            message: 'Too many OTP requests for this number. Try again later.',
+        });
+    }
+
+    const ipHits = pruneRateWindow(smsIpRateMap, clientIp, now, SMS_HOUR_MS);
+    if (ipHits.length >= SMS_MAX_PER_IP_HOUR) {
+        return res.status(429).json({
+            success: false,
+            code: 'ip_rate_limit',
+            message: 'Too many OTP requests from this network. Try again later.',
+        });
+    }
+
+    const resolveWebOtpDomain = (request: express.Request): string => {
+        const isSafeDomain = (h: string): boolean => {
+            if (!h || h.length > 253) return false;
+            if (!h.includes('.')) return false;
+            if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return false;
+            return /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(h);
+        };
+        const extractHost = (raw: string | undefined): string => {
+            if (!raw) return '';
+            try {
+                const candidate = raw.includes('://') ? new URL(raw).hostname : raw.split(':')[0];
+                return candidate.trim().toLowerCase();
+            } catch {
+                return '';
+            }
+        };
+        const reqHost = extractHost(request.get('x-forwarded-host')?.split(',')[0] || request.get('host'));
+        const appUrlHost = extractHost(process.env.APP_URL);
+        const originHost = extractHost(request.get('origin'));
+        if (originHost && isSafeDomain(originHost) && (originHost === reqHost || originHost === appUrlHost)) {
+            return originHost;
+        }
+        if (isSafeDomain(reqHost)) return reqHost;
+        if (isSafeDomain(appUrlHost)) return appUrlHost;
+        return '';
+    };
+
+    const otpCode = crypto.randomInt(100000, 1000000).toString();
+    const expiryMinutes = purpose === 'reset' ? 30 : 10;
+    const otpDomain = resolveWebOtpDomain(req);
+    const baseText =
+        purpose === 'signup'
+            ? `Protyasha OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`
+            : purpose === 'device'
+            ? `Protyasha New Device OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`
+            : `Protyasha PIN Reset OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`;
+    const smsText = otpDomain ? `${baseText}\n@${otpDomain} #${otpCode}` : baseText;
+
+    const sendRes = await sendMramSms(phone880, smsText);
+    if (!sendRes.ok) {
+        return res.status(502).json({
+            success: false,
+            code: sendRes.errorCode || 'sms_failed',
+            message: sendRes.errorMessage || 'Failed to send OTP SMS.',
+        });
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtpValue(otpCode, salt);
+    serverOtpSessions.set(sessionKey, {
+        purpose,
+        phone880,
+        deviceId,
+        salt,
+        otpHash,
+        expiresAt: now + expiryMinutes * 60 * 1000,
+        cooldownUntil: now + SMS_COOLDOWN_MS,
+        wrongAttempts: 0,
+        verified: false,
+        verifiedTokenHash: null,
+        tokenConsumed: false,
+    });
+
+    phoneHits.push(now);
+    smsPhoneRateMap.set(`${purpose}:${phone880}`, phoneHits);
+    ipHits.push(now);
+    smsIpRateMap.set(clientIp, ipHits);
+
+    return res.json({
+        success: true,
+        cooldownSec: Math.round(SMS_COOLDOWN_MS / 1000),
+        expiresInSec: expiryMinutes * 60,
+        maskedPhone: maskBdPhone(phone880),
+    });
+});
+
+app.post('/api/sms/verify-otp', (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawPurpose = req.body?.purpose;
+    const purpose: OtpPurpose | null =
+        rawPurpose === 'signup' || rawPurpose === 'reset' || rawPurpose === 'device' ? rawPurpose : null;
+    if (!purpose) {
+        return res.status(400).json({ success: false, code: 'invalid_purpose', message: 'Invalid OTP purpose.' });
+    }
+    const phone880 = normalizeBdPhone880(req.body?.phone);
+    const cleanOtp = String(req.body?.otp ?? '').replace(/\D/g, '').trim();
+    if (!phone880 || !/^\d{6}$/.test(cleanOtp)) {
+        return res.status(400).json({ success: false, code: 'invalid_otp', message: 'Valid phone and 6-digit OTP are required.' });
+    }
+
+    const deviceId = sanitizeDeviceKey(req.body?.deviceId);
+    const sessionKey = `${purpose}:${phone880}:${deviceId}`;
+    const session = serverOtpSessions.get(sessionKey);
+    const now = Date.now();
+
+    if (!session) {
+        return res.status(404).json({ success: false, code: 'session_not_found', message: 'No active OTP session found.' });
+    }
+    if (session.expiresAt < now) {
+        serverOtpSessions.delete(sessionKey);
+        return res.status(410).json({ success: false, code: 'expired', message: 'OTP has expired. Please request a new one.' });
+    }
+    if (session.wrongAttempts >= SMS_MAX_WRONG_VERIFY) {
+        serverOtpSessions.delete(sessionKey);
+        return res.status(429).json({ success: false, code: 'too_many_attempts', message: 'Too many invalid attempts. Request a new OTP.' });
+    }
+
+    const candidateHash = hashOtpValue(cleanOtp, session.salt);
+    if (!safeHexEqual(candidateHash, session.otpHash)) {
+        session.wrongAttempts += 1;
+        const remainingAttempts = Math.max(0, SMS_MAX_WRONG_VERIFY - session.wrongAttempts);
+        if (remainingAttempts === 0) {
+            serverOtpSessions.delete(sessionKey);
+        }
+        return res.status(400).json({
+            success: false,
+            code: 'invalid_otp',
+            remainingAttempts,
+            message: 'Invalid OTP code.',
+        });
+    }
+
+    const verifiedToken = crypto.randomBytes(24).toString('hex');
+    session.verified = true;
+    session.otpHash = '';
+    session.verifiedTokenHash = hashOtpValue(verifiedToken, session.salt);
+    session.tokenConsumed = false;
+    session.expiresAt = now + 15 * 60 * 1000;
+
+    return res.json({
+        success: true,
+        verified: true,
+        verifiedToken,
+    });
+});
+
+app.post('/api/sms/consume-token', (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawPurpose = req.body?.purpose;
+    const purpose: OtpPurpose | null =
+        rawPurpose === 'signup' || rawPurpose === 'reset' || rawPurpose === 'device' ? rawPurpose : null;
+    const phone880 = normalizeBdPhone880(req.body?.phone);
+    const token = String(req.body?.token ?? '').trim();
+    if (!purpose || !phone880 || token.length < 24 || token.length > 128) {
+        return res.status(400).json({ success: false, code: 'invalid_token', message: 'Invalid verification token.' });
+    }
+    const deviceId = sanitizeDeviceKey(req.body?.deviceId);
+    const sessionKey = `${purpose}:${phone880}:${deviceId}`;
+    const session = serverOtpSessions.get(sessionKey);
+    const now = Date.now();
+    if (!session || !session.verified || session.tokenConsumed || !session.verifiedTokenHash || session.expiresAt < now) {
+        return res.status(403).json({ success: false, code: 'token_invalid_or_expired', message: 'Verification expired. Please verify OTP again.' });
+    }
+    const candidateHash = hashOtpValue(token, session.salt);
+    if (!safeHexEqual(candidateHash, session.verifiedTokenHash)) {
+        return res.status(403).json({ success: false, code: 'token_mismatch', message: 'Verification token mismatch.' });
+    }
+    session.tokenConsumed = true;
+    serverOtpSessions.delete(sessionKey);
+    return res.json({ success: true, consumed: true });
 });
 
 // Automated server-side Sehri & Iftar countdown push scheduler (UTC+6 Bangladesh Time)

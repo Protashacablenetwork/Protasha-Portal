@@ -1,21 +1,19 @@
 {
-  "version": "2.9.7",
-  "buildNumber": 297,
-  "releaseDate": "2026-12-19",
-  "titleBn": "গুগল শিট ব্যাকআপ, লাইভ সেহরি-ইফতার বার ও নোটিফিকেশন উন্নতি",
-  "titleEn": "Google Sheets Backup, Live Sehri-Iftar Bar & Notification Fixes",
+  "version": "2.9.8",
+  "buildNumber": 298,
+  "releaseDate": "2026-12-25",
+  "titleBn": "SMS OTP অটো-ভেরিফাই ও নতুন ডিভাইস নিরাপত্তা আপডেট",
+  "titleEn": "SMS OTP Auto-Verify & New Device Security Update",
   "featuresBn": [
-    "ফায়ারবেসের সব ডেটা ১৭টি বাংলা ট্যাবসহ গুগল শিটে অটো-ব্যাকআপ এবং শুধু অ্যাডমিনের জন্য শিট লিংক নিয়ন্ত্রণ",
-    "সেহরি ও ইফতারের শেষ ১০ মিনিটে কাউন্টডাউন, ঠিক সময়ে অ্যালার্ট এবং অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ বাকি সময়",
-    "অ্যাপ বন্ধ থাকলেও সার্ভার-সাইড ও সার্ভিস ওয়ার্কার পুশের মাধ্যমে জেলা অনুযায়ী সেহরি-ইফতার অ্যালার্ট",
-    "রাতের পুরোনো আবহাওয়া বার্তা সকালে নোটিফিকেশন বারে আসা বন্ধ করা হয়েছে",
-    "চেক ফর আপডেট চাপলে অপ্রয়োজনীয় নোটিফিকেশন বারে বার্তা যাওয়া বন্ধ করা হয়েছে"
+    "পিন রিসেট ও নতুন একাউন্ট খুলতে সরাসরি ফোনে ৬ সংখ্যার SMS OTP চালু করা হয়েছে",
+    "মোবাইল মেসেজ ও নোটিফিকেশন থেকে OTP অটো-টাইপ হয়ে নিজে থেকেই ভেরিফাই হবে (সঠিক/ভুল বার্তাসহ)",
+    "যেকোনো নতুন ডিভাইসে প্রথমবার লগইন করতেও SMS OTP ভেরিফিকেশন বাধ্যতামূলক করা হয়েছে",
+    "কভার ছবি ও হেডার স্ক্রল অ্যানিমেশন আরও স্মুথ করা হয়েছে"
   ],
   "featuresEn": [
-    "Full 1:1 Firestore backup mirror to Google Sheets across 17 formatted Bengali tabs with admin-only sheet link controls",
-    "Last-10-minute Sehri & Iftar countdown notifications, exact time alerts, and live Android Notification Bar remaining time",
-    "Closed-app background and server-side district-scoped Sehri & Iftar push alerts",
-    "Prevented stale night weather alerts from showing in the notification bar in the morning",
-    "Fixed manual Check for Update so it only shows in-app status instead of pushing to the device notification bar"
+    "Direct 6-digit SMS OTP for PIN reset and new account registration",
+    "Automatic SMS OTP read, autofill, and auto-verification with clear valid/invalid feedback",
+    "Mandatory SMS OTP verification when signing in from any new or unregistered device",
+    "Smoother hero cover parallax and scroll-driven header background transitions"
   ]
 }

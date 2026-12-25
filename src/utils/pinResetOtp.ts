@@ -34,6 +34,7 @@ import { isActualStaffAccount } from './ownerDueSync';
 import { removeBiometricAccount } from './biometricAuth';
 import { recordSecurityThreat, sanitizeSafeInput } from './securityShield';
 import { safeStorage } from './safeStorage';
+import { consumeSmsVerifiedToken, sendSmsOtp, verifySmsOtp } from './smsOtpClient';
 
 export const OTP_COOLDOWN_SEC = 30;
 export const MAX_OTP_ATTEMPTS = 5;
@@ -42,6 +43,33 @@ export const OTP_EXPIRY_MS = 30 * 60 * 1000; // 30 Minutes validity window
 export const OTP_HELPLINE_PHONE = '01777877207';
 
 const LOCAL_OTP_BLOCK_PREFIX = 'protyasha_otp_block_v1_';
+const SMS_RESET_META_PREFIX = 'pcn_sms_reset_meta_';
+const smsVerifiedTokens = new Map<string, string>();
+
+function setSmsResetMeta(reqId: string, data: { smsMode: boolean; phone: string; deviceId: string }): void {
+  try {
+    sessionStorage.setItem(`${SMS_RESET_META_PREFIX}${reqId}`, JSON.stringify(data));
+  } catch {}
+}
+
+function getSmsResetMeta(reqId: string): { smsMode: boolean; phone: string; deviceId: string } | null {
+  try {
+    const raw = sessionStorage.getItem(`${SMS_RESET_META_PREFIX}${reqId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.smsMode === true && typeof parsed.phone === 'string') {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+function clearSmsResetMeta(reqId: string): void {
+  smsVerifiedTokens.delete(reqId);
+  try {
+    sessionStorage.removeItem(`${SMS_RESET_META_PREFIX}${reqId}`);
+  } catch {}
+}
 
 interface LocalOtpGuardState {
   attemptsUsed: number;
@@ -602,9 +630,15 @@ export async function requestPinResetOtp(rawPhone: string): Promise<RequestOtpOu
   const nowIso = new Date(now).toISOString();
   const cooldownUntil = now + OTP_COOLDOWN_SEC * 1000;
   const expiresAt = now + OTP_EXPIRY_MS;
-  const otpCode = generateRandomOtp(6);
   const reqId = buildPinResetDocId(account.phone, blockStatus.deviceId);
   const ip = await resolveSafeNetworkIp();
+
+  // Primary path: send cryptographically random 6-digit OTP directly via server-side MRAM SMS gateway
+  const smsResult = await sendSmsOtp('reset', account.phone, blockStatus.deviceId);
+  const sentViaSms = smsResult.success;
+
+  // Fallback path (only if SMS is unconfigured or gateway failed): Admin Panel manual OTP
+  const otpCode = sentViaSms ? 'SMS-SENT' : generateRandomOtp(6);
 
   // Check if a request doc already exists so we preserve createdAt & wrongVerifyCount cleanly
   let existingCreatedAt = nowIso;
@@ -648,14 +682,24 @@ export async function requestPinResetOtp(rawPhone: string): Promise<RequestOtpOu
   try {
     await safeSetDoc(doc(db, 'pin_reset_requests', reqId), requestDoc);
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `pin_reset_requests/${reqId}`);
-    return {
-      success: false,
-      blockStatus,
-      errorType: 'network_error',
-      messageBn: 'ইন্টারনেট বা সার্ভার সংযোগের কারণে OTP পাঠানো যায়নি। পুনরায় চেষ্টা করুন।',
-      messageEn: 'Failed to send OTP due to connection error. Please retry.'
-    };
+    // If OTP was already delivered via direct SMS, do not fail the reset flow just because Firestore is unavailable/quota-limited
+    if (!sentViaSms) {
+      handleFirestoreError(err, OperationType.WRITE, `pin_reset_requests/${reqId}`);
+      return {
+        success: false,
+        blockStatus,
+        errorType: 'network_error',
+        messageBn: 'ইন্টারনেট বা সার্ভার সংযোগের কারণে OTP পাঠানো যায়নি। পুনরায় চেষ্টা করুন।',
+        messageEn: 'Failed to send OTP due to connection error. Please retry.'
+      };
+    }
+  }
+
+  if (sentViaSms) {
+    setSmsResetMeta(reqId, { smsMode: true, phone: account.phone, deviceId: blockStatus.deviceId });
+    smsVerifiedTokens.delete(reqId);
+  } else {
+    clearSmsResetMeta(reqId);
   }
 
   writeLocalOtpGuard(blockStatus.deviceId, {
@@ -688,8 +732,12 @@ export async function requestPinResetOtp(rawPhone: string): Promise<RequestOtpOu
     success: true,
     request: requestDoc,
     blockStatus: nextStatus,
-    messageBn: `নতুন OTP অ্যাডমিন প্যানেলে পাঠানো হয়েছে। এডমিন থেকে OTP সংগ্রহ করুন (${OTP_HELPLINE_PHONE})।`,
-    messageEn: `New OTP has been sent to the Admin Panel. Call ${OTP_HELPLINE_PHONE} to get your OTP.`
+    messageBn: sentViaSms
+      ? smsResult.messageBn
+      : `নতুন OTP অ্যাডমিন প্যানেলে পাঠানো হয়েছে। SMS পাঠানো যায়নি, তাই অ্যাডমিন থেকে OTP সংগ্রহ করুন (${OTP_HELPLINE_PHONE})।`,
+    messageEn: sentViaSms
+      ? smsResult.messageEn
+      : `New OTP sent to Admin Panel (SMS unavailable). Call ${OTP_HELPLINE_PHONE} to get your OTP.`
   };
 }
 
@@ -737,6 +785,91 @@ export async function verifyPinResetOtp(
       errorType: 'invalid_otp',
       messageBn: 'অনুগ্রহ করে সঠিক ৬ সংখ্যার OTP কোড লিখুন।',
       messageEn: 'Please enter the valid 6-digit OTP code.'
+    };
+  }
+
+  // If this OTP was delivered via direct server SMS, verify securely on the server first
+  const smsMeta = getSmsResetMeta(reqId);
+  if (smsMeta?.smsMode) {
+    const verifyRes = await verifySmsOtp('reset', smsMeta.phone, smsMeta.deviceId, cleanOtp);
+    if (!verifyRes.success || !verifyRes.verified || !verifyRes.verifiedToken) {
+      const nowMs = Date.now();
+      const nextAttempts = blockStatus.attemptsUsed + 1;
+      if (verifyRes.code === 'invalid_otp' && nextAttempts >= MAX_OTP_ATTEMPTS) {
+        const blocked = await triggerEightHourDeviceBlock({
+          deviceId: blockStatus.deviceId,
+          deviceLabel: blockStatus.deviceLabel,
+          attemptsUsed: nextAttempts,
+          phone: smsMeta.phone,
+          userName: 'ব্যবহারকারী',
+          reasonBn: '৫ বার ভুল OTP / অতিরিক্ত চেষ্টার কারণে ৮ ঘণ্টার ব্লক'
+        });
+        return {
+          success: false,
+          blockStatus: blocked,
+          errorType: 'blocked_8h',
+          messageBn:
+            '৫ বার ভুল/অতিরিক্ত চেষ্টার কারণে এই ডিভাইসটি ৮ ঘণ্টার জন্য ব্লক করা হয়েছে। সহায়তায় ০১৭৭৭৮৭৭২০৭ নম্বরে কল করুন।',
+          messageEn:
+            'Maximum 5 attempts reached. Device blocked for 8 hours. Call 01777877207 for help.'
+        };
+      }
+      if (verifyRes.code === 'invalid_otp') {
+        const prevGuard = readLocalOtpGuard(blockStatus.deviceId);
+        writeLocalOtpGuard(blockStatus.deviceId, {
+          ...prevGuard,
+          attemptsUsed: nextAttempts,
+          updatedAtMs: nowMs
+        });
+      }
+      return {
+        success: false,
+        blockStatus: verifyRes.code === 'invalid_otp' ? { ...blockStatus, attemptsUsed: nextAttempts } : blockStatus,
+        errorType: verifyRes.code === 'expired' ? 'expired' : 'invalid_otp',
+        messageBn: verifyRes.messageBn,
+        messageEn: verifyRes.messageEn
+      };
+    }
+
+    smsVerifiedTokens.set(reqId, verifyRes.verifiedToken);
+    const nowIso = new Date().toISOString();
+    const docRef = doc(db, 'pin_reset_requests', reqId);
+    const fallbackReq: PinResetRequest = {
+      id: reqId,
+      accountId: '',
+      accountSource: 'users',
+      userName: 'ব্যবহারকারী',
+      phone: smsMeta.phone,
+      role: 'user',
+      otpCode: 'SMS-SENT',
+      status: 'verified',
+      attemptCount: blockStatus.attemptsUsed,
+      wrongVerifyCount: 0,
+      deviceId: smsMeta.deviceId,
+      deviceLabel: blockStatus.deviceLabel,
+      ip: 'unknown',
+      lastSentAt: Date.now(),
+      cooldownUntil: Date.now(),
+      expiresAt: Date.now() + OTP_EXPIRY_MS,
+      verifiedAt: nowIso,
+      completedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    let mergedReq = fallbackReq;
+    try {
+      const snap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+      if (snap.exists()) {
+        mergedReq = { ...(snap.data() as PinResetRequest), status: 'verified', verifiedAt: nowIso, updatedAt: nowIso };
+      }
+      await safeSetDoc(docRef, mergedReq).catch(() => {});
+    } catch {}
+    return {
+      success: true,
+      request: mergedReq,
+      blockStatus,
+      messageBn: 'SMS OTP যাচাই সফল হয়েছে! এখন আপনার নতুন পিন বা পাসওয়ার্ড সেট করুন।',
+      messageEn: 'SMS OTP verified successfully! Now set your new custom PIN.'
     };
   }
 
@@ -893,23 +1026,40 @@ export async function completePinResetWithNewPin(
   const nowIso = new Date(now).toISOString();
 
   try {
-    // Re-verify server state of the OTP request before committing PIN reset
     const reqRef = doc(db, 'pin_reset_requests', req.id);
-    const reqSnap = await getDocFromServer(reqRef).catch(() => getDoc(reqRef));
-    if (!reqSnap.exists()) {
-      return {
-        success: false,
-        messageBn: 'রিসেট সেশনটি পাওয়া যায়নি। অনুগ্রহ করে আবার OTP নিন।',
-        messageEn: 'Reset session not found. Please request OTP again.'
-      };
-    }
-    const serverReq = reqSnap.data() as PinResetRequest;
-    if (serverReq.status !== 'verified' || (serverReq.expiresAt > 0 && serverReq.expiresAt < now)) {
-      return {
-        success: false,
-        messageBn: 'OTP যাচাই মেয়াদোত্তীর্ণ বা অকার্যকর হয়েছে। নতুন করে চেষ্টা করুন।',
-        messageEn: 'OTP verification has expired or is invalid. Please try again.'
-      };
+    const smsToken = smsVerifiedTokens.get(req.id);
+    const smsMeta = getSmsResetMeta(req.id);
+    let serverReq: PinResetRequest = req;
+
+    if (smsMeta?.smsMode && smsToken) {
+      // Single-use server verification prevents skipping SMS OTP
+      const consumed = await consumeSmsVerifiedToken('reset', smsMeta.phone, smsMeta.deviceId, smsToken);
+      if (!consumed) {
+        return {
+          success: false,
+          messageBn: 'SMS OTP যাচাই মেয়াদোত্তীর্ণ হয়েছে। অনুগ্রহ করে আবার OTP নিন।',
+          messageEn: 'SMS OTP verification has expired. Please request a new OTP.'
+        };
+      }
+      clearSmsResetMeta(req.id);
+    } else {
+      // Re-verify server state of the Admin-panel OTP request before committing PIN reset
+      const reqSnap = await getDocFromServer(reqRef).catch(() => getDoc(reqRef));
+      if (!reqSnap.exists()) {
+        return {
+          success: false,
+          messageBn: 'রিসেট সেশনটি পাওয়া যায়নি। অনুগ্রহ করে আবার OTP নিন।',
+          messageEn: 'Reset session not found. Please request OTP again.'
+        };
+      }
+      serverReq = reqSnap.data() as PinResetRequest;
+      if (serverReq.status !== 'verified' || (serverReq.expiresAt > 0 && serverReq.expiresAt < now)) {
+        return {
+          success: false,
+          messageBn: 'OTP যাচাই মেয়াদোত্তীর্ণ বা অকার্যকর হয়েছে। নতুন করে চেষ্টা করুন।',
+          messageEn: 'OTP verification has expired or is invalid. Please try again.'
+        };
+      }
     }
 
     const normPhone = normalizePhoneNumber(req.phone);

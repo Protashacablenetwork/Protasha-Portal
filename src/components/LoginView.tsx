@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   UserPlus,
@@ -9,7 +9,10 @@ import {
   Headphones,
   MapPin,
   Clock,
-  Phone
+  Phone,
+  ShieldCheck,
+  RefreshCw,
+  Smartphone
 } from 'lucide-react';
 import { PinResetPage } from './PinResetPage';
 import { LoginPageMode, LoginTemplatesRenderer } from './LoginTemplatesRenderer';
@@ -25,6 +28,10 @@ import { toEnglishNumber } from '../utils/formatters';
 import { loadStaffLinksFromCloud, readCachedStaffAccounts, readCachedStaffLinks, resolveStaffForLoginUser } from '../utils/staffSync';
 import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
+import { getDeviceId } from '../utils/deviceSession';
+import { consumeSmsVerifiedToken, isSmsGatewayConfigured, sendSmsOtp, verifySmsOtp } from '../utils/smsOtpClient';
+import { isDeviceTrustedForAccount, markDeviceTrustedForAccount, normalizeBdLocalPhone } from '../utils/trustedDevice';
+import { normalizeOtpDigits, useWebOtpAutoRead } from '../utils/useWebOtpAutoRead';
 import {
   authenticateWithFingerprint,
   checkBiometricCapability,
@@ -190,6 +197,62 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [regPin, setRegPin] = useState('');
   const [regConfirmPin, setRegConfirmPin] = useState('');
   const [showRegPin, setShowRegPin] = useState(false);
+
+  // Registration SMS OTP Verification Modal States (name + phone + PIN + OTP)
+  const [pendingRegData, setPendingRegData] = useState<{
+    name: string;
+    phone: string;
+    maskedPhone: string;
+    avatarUrl: string;
+    pin: string;
+    deviceId: string;
+  } | null>(null);
+  const [regOtpInput, setRegOtpInput] = useState('');
+  const [regOtpError, setRegOtpError] = useState('');
+  const [regOtpInfo, setRegOtpInfo] = useState('');
+  const [regOtpBusy, setRegOtpBusy] = useState(false);
+  const [regOtpCooldown, setRegOtpCooldown] = useState(0);
+  const [regOtpStatus, setRegOtpStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
+  const [regOtpListenKey, setRegOtpListenKey] = useState(0);
+  const lastAutoRegOtpRef = useRef('');
+
+  useEffect(() => {
+    if (regOtpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setRegOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [regOtpCooldown]);
+
+  // First-time Device Registration SMS OTP States (required on any new/unregistered device)
+  const [pendingDeviceAuth, setPendingDeviceAuth] = useState<{
+    session: UserSession;
+    rawId: string;
+    phone: string;
+    maskedPhone: string;
+    pin: string;
+    deviceId: string;
+    forceAdminTakeover: boolean;
+    skipEnroll?: boolean;
+    forceEnroll?: boolean;
+    staffSessionObj?: StaffSupportSession;
+  } | null>(null);
+  const [devOtpInput, setDevOtpInput] = useState('');
+  const [devOtpError, setDevOtpError] = useState('');
+  const [devOtpInfo, setDevOtpInfo] = useState('');
+  const [devOtpBusy, setDevOtpBusy] = useState(false);
+  const [devOtpCooldown, setDevOtpCooldown] = useState(0);
+  const [devOtpStatus, setDevOtpStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
+  const [devOtpListenKey, setDevOtpListenKey] = useState(0);
+  const lastAutoDevOtpRef = useRef('');
+
+  useEffect(() => {
+    if (devOtpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setDevOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [devOtpCooldown]);
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -403,9 +466,134 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
     };
 
+    const finalizeVerifiedDeviceLogin = async (payload: {
+      session: UserSession;
+      rawId: string;
+      pinForEnroll: string;
+      forceAdminTakeover: boolean;
+      skipEnroll?: boolean;
+      forceEnroll?: boolean;
+      staffSessionObj?: StaffSupportSession;
+    }): Promise<boolean> => {
+      const { claimDeviceSession } = await loadDeviceSession();
+      const lockResult = await claimDeviceSession({
+        id: payload.session.id || payload.session.phone,
+        phone: payload.session.phone,
+        role: payload.session.role,
+        name: payload.session.name,
+        forceTakeover: payload.forceAdminTakeover
+      });
+
+      if (!lockResult.allowed) {
+        setIsLoading(false);
+        sounds.playTap();
+        if (payload.session.role === 'admin') {
+          setCanForceAdminLogin(Boolean(lockResult.canForceTakeover));
+        }
+        setErrorMsg(
+          isBn
+            ? (lockResult.messageBn || 'অন্য ডিভাইসে লগইন করা আছে')
+            : (lockResult.messageEn || 'Already logged in on another device')
+        );
+        return false;
+      }
+
+      if (payload.staffSessionObj) {
+        try {
+          sessionStorage.setItem('protyasha_support_staff_session', JSON.stringify(payload.staffSessionObj));
+        } catch {}
+      }
+
+      safeStorage.setItem('protyasha_last_phone', payload.session.phone || payload.rawId);
+      if (payload.session.role !== 'admin') {
+        safeStorage.setItem('protyasha_user_phone', payload.session.phone || payload.rawId);
+      }
+      if (payload.session.avatarUrl) {
+        safeStorage.setItem('protyasha_last_avatar', payload.session.avatarUrl);
+      }
+
+      clearFailedAuthAttempts(payload.session.phone || payload.rawId);
+      if (payload.session.role === 'admin') {
+        clearFailedAuthAttempts(payload.rawId);
+        if (normInputPhoneId) clearFailedAuthAttempts(normInputPhoneId);
+        clearFailedAuthAttempts('01777877207');
+      }
+
+      if (!payload.skipEnroll && (Boolean(payload.forceEnroll) || enableFingerprintOnLogin)) {
+        try {
+          const res = await enrollFingerprintAccount({
+            accountId: payload.rawId || payload.session.phone,
+            pin: payload.pinForEnroll,
+            name: payload.session.name,
+            role: payload.session.role
+          });
+          if (res.success) {
+            setEnrolledBioAccount(getEnrolledBiometricAccount(payload.rawId || payload.session.phone));
+          }
+        } catch {
+          // Never block or crash login if biometric enrollment fails or is cancelled
+        }
+      }
+
+      setIsLoading(false);
+      sounds.playSuccess();
+      onLoginSuccess(payload.session);
+      return true;
+    };
+
+    const gateNewDeviceWithOtpOrComplete = async (payload: {
+      session: UserSession;
+      rawId: string;
+      pinForEnroll: string;
+      forceAdminTakeover: boolean;
+      skipEnroll?: boolean;
+      forceEnroll?: boolean;
+      staffSessionObj?: StaffSupportSession;
+    }): Promise<void> => {
+      const localBdPhone = normalizeBdLocalPhone(payload.session.phone);
+      const deviceId = getDeviceId().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+
+      // Require SMS OTP on first login from any unregistered/new device (only when SMS gateway is configured)
+      if (localBdPhone && !isDeviceTrustedForAccount(deviceId, localBdPhone)) {
+        const smsReady = await isSmsGatewayConfigured();
+        if (smsReady) {
+          const otpRes = await sendSmsOtp('device', localBdPhone, deviceId);
+          setIsLoading(false);
+          if (!otpRes.success) {
+            if (otpRes.retryAfterSec) setDevOtpCooldown(otpRes.retryAfterSec);
+            setErrorMsg(isBn ? otpRes.messageBn : otpRes.messageEn);
+            return;
+          }
+          sounds.playSuccess();
+          setPendingDeviceAuth({
+            session: payload.session,
+            rawId: payload.rawId,
+            phone: localBdPhone,
+            maskedPhone: otpRes.maskedPhone || localBdPhone,
+            pin: payload.pinForEnroll,
+            deviceId,
+            forceAdminTakeover: payload.forceAdminTakeover,
+            skipEnroll: payload.skipEnroll,
+            forceEnroll: payload.forceEnroll,
+            staffSessionObj: payload.staffSessionObj
+          });
+          setDevOtpInput('');
+          setDevOtpError('');
+          setDevOtpStatus('idle');
+          lastAutoDevOtpRef.current = '';
+          setDevOtpListenKey((k) => k + 1);
+          setDevOtpInfo(isBn ? otpRes.messageBn : otpRes.messageEn);
+          setDevOtpCooldown(otpRes.cooldownSec || 30);
+          return;
+        }
+      }
+
+      await finalizeVerifiedDeviceLogin(payload);
+    };
+
     try {
-      const [{ db, staffDb }, { collection, query, where, getDocs, doc, getDoc }, { claimDeviceSession }] =
-        await Promise.all([loadFirebase(), loadFirestore(), loadDeviceSession()]);
+      const [{ db, staffDb }, { collection, query, where, getDocs, doc, getDoc }] =
+        await Promise.all([loadFirebase(), loadFirestore()]);
 
       // 1. Master Admin Check (handles 'admin', '01777877207', '+8801777877207', Bengali digits, 'admin-master', 'admin-primary')
       const isMasterAdminId =
@@ -470,23 +658,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
           }
         } catch {}
 
-        const lockResult = await claimDeviceSession({
-          id: 'admin-master',
-          phone: serverAdminPhone,
-          role: 'admin',
-          name: serverAdminName,
-          forceTakeover: forceAdminTakeover
-        });
-
-        if (!lockResult.allowed) {
-          setIsLoading(false);
-          sounds.playTap();
-          setCanForceAdminLogin(Boolean(lockResult.canForceTakeover));
-          setErrorMsg(isBn ? (lockResult.messageBn || 'অন্য ডিভাইসে লগইন করা আছে') : (lockResult.messageEn || 'Already logged in on another device'));
-          return;
-        }
-
-        safeStorage.setItem('protyasha_last_phone', serverAdminPhone || rawId);
         const adminSession: UserSession = {
           id: 'admin-master',
           email: 'admin@protyasha.com',
@@ -498,13 +669,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
           accountType: 'general',
           profitPreference: false
         };
-        clearFailedAuthAttempts(rawId);
-        if (normInputPhoneId) clearFailedAuthAttempts(normInputPhoneId);
-        clearFailedAuthAttempts('01777877207');
-        await maybeEnrollFingerprint(adminSession);
-        setIsLoading(false);
-        sounds.playSuccess();
-        onLoginSuccess(adminSession);
+        await gateNewDeviceWithOtpOrComplete({
+          session: adminSession,
+          rawId,
+          pinForEnroll: cleanPin,
+          forceAdminTakeover,
+          skipEnroll: overrideCredentials?.skipEnroll,
+          forceEnroll: overrideCredentials?.forceEnroll
+        });
         return;
       }
 
@@ -629,35 +801,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
           const isStaffAcc = userData.role === 'staff';
           const resolvedRole: UserRole = (userData.role || 'user') as UserRole;
           const resolvedId = userId || ('usr_' + Date.now());
-          const lockResult = await claimDeviceSession({
-            id: resolvedId,
-            phone: userData.phone,
-            role: resolvedRole,
-            name: userData.name || ''
-          });
-
-          if (!lockResult.allowed) {
-            setIsLoading(false);
-            sounds.playTap();
-            setErrorMsg(isBn ? (lockResult.messageBn || 'অন্য ডিভাইসে লগইন করা আছে') : (lockResult.messageEn || 'Already logged in on another device'));
-            return;
-          }
-
           const resolvedAvatar = userData.avatarUrl || matchedLinkedStaff?.avatarUrl || '';
           const resolvedName = userData.name || matchedLinkedStaff?.name || 'স্টাফ';
 
-          if (resolvedRole === 'staff' || isStaffAcc) {
-            try {
-              const staffSessionObj: StaffSupportSession = {
-                staffId: matchedLinkedStaff?.id || linkedStaffId || resolvedId,
-                name: resolvedName,
-                phone: userData.phone,
-                roleTitle: matchedLinkedStaff?.role || 'স্টাফ',
-                loggedInAt: new Date().toISOString()
-              };
-              sessionStorage.setItem('protyasha_support_staff_session', JSON.stringify(staffSessionObj));
-            } catch {}
-          }
+          const staffSessionObj: StaffSupportSession | undefined =
+            resolvedRole === 'staff' || isStaffAcc
+              ? {
+                  staffId: matchedLinkedStaff?.id || linkedStaffId || resolvedId,
+                  name: resolvedName,
+                  phone: userData.phone,
+                  roleTitle: matchedLinkedStaff?.role || 'স্টাফ',
+                  loggedInAt: new Date().toISOString()
+                }
+              : undefined;
 
           const userSession: UserSession = {
             id: resolvedId,
@@ -673,16 +829,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
             accountType: 'general',
             profitPreference: false
           };
-          safeStorage.setItem('protyasha_last_phone', userData.phone || rawId);
-          safeStorage.setItem('protyasha_user_phone', userData.phone || rawId);
-          if (resolvedAvatar) {
-            safeStorage.setItem('protyasha_last_avatar', resolvedAvatar);
-          }
-          clearFailedAuthAttempts(userData.phone || rawId);
-          await maybeEnrollFingerprint(userSession);
-          setIsLoading(false);
-          sounds.playSuccess();
-          onLoginSuccess(userSession);
+          await gateNewDeviceWithOtpOrComplete({
+            session: userSession,
+            rawId,
+            pinForEnroll: cleanPin,
+            forceAdminTakeover: false,
+            skipEnroll: overrideCredentials?.skipEnroll,
+            forceEnroll: overrideCredentials?.forceEnroll,
+            staffSessionObj
+          });
           return;
         }
       }
@@ -748,31 +903,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         if (isStaffPinMatch) {
           const staffPhone = matchedStaff.phone || rawId;
-          const lockResult = await claimDeviceSession({
-            id: matchedStaff.id,
+          const staffSessionObj: StaffSupportSession = {
+            staffId: matchedStaff.id,
+            name: matchedStaff.name,
             phone: staffPhone,
-            role: 'staff',
-            name: matchedStaff.name
-          });
-
-          if (!lockResult.allowed) {
-            setIsLoading(false);
-            sounds.playTap();
-            setErrorMsg(isBn ? (lockResult.messageBn || 'অন্য ডিভাইসে লগইন করা আছে') : (lockResult.messageEn || 'Already logged in on another device'));
-            return;
-          }
-
-          try {
-            const staffSessionObj: StaffSupportSession = {
-              staffId: matchedStaff.id,
-              name: matchedStaff.name,
-              phone: staffPhone,
-              roleTitle: matchedStaff.role || 'স্টাফ',
-              loggedInAt: new Date().toISOString()
-            };
-            sessionStorage.setItem('protyasha_support_staff_session', JSON.stringify(staffSessionObj));
-          } catch {}
-
+            roleTitle: matchedStaff.role || 'স্টাফ',
+            loggedInAt: new Date().toISOString()
+          };
           const staffUserSession: UserSession = {
             id: matchedStaff.id,
             email: `${staffPhone}@protyasha.com`,
@@ -784,16 +921,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
             accountType: 'general',
             profitPreference: false
           };
-          safeStorage.setItem('protyasha_last_phone', staffPhone);
-          safeStorage.setItem('protyasha_user_phone', staffPhone);
-          if (matchedStaff.avatarUrl) {
-            safeStorage.setItem('protyasha_last_avatar', matchedStaff.avatarUrl);
-          }
-          clearFailedAuthAttempts(staffPhone);
-          await maybeEnrollFingerprint(staffUserSession);
-          setIsLoading(false);
-          sounds.playSuccess();
-          onLoginSuccess(staffUserSession);
+          await gateNewDeviceWithOtpOrComplete({
+            session: staffUserSession,
+            rawId,
+            pinForEnroll: cleanPin,
+            forceAdminTakeover: false,
+            skipEnroll: overrideCredentials?.skipEnroll,
+            forceEnroll: overrideCredentials?.forceEnroll,
+            staffSessionObj
+          });
           return;
         }
 
@@ -969,8 +1105,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setErrorMsg('');
 
     try {
-      const [{ db, safeSetDoc }, { collection, query, where, getDocs, doc }, { claimDeviceSession }] =
-        await Promise.all([loadFirebase(), loadFirestore(), loadDeviceSession()]);
+      const [{ db }, { collection, query, where, getDocs }] =
+        await Promise.all([loadFirebase(), loadFirestore()]);
 
       const cleanPhone = regPhone.trim();
 
@@ -996,13 +1132,120 @@ export const LoginView: React.FC<LoginViewProps> = ({
         console.warn('Firestore phone duplicate check skipped:', e);
       }
 
+      // Send mandatory SMS OTP before creating the account (phone + PIN + OTP)
+      const deviceId = getDeviceId().replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
+      const otpRes = await sendSmsOtp('signup', cleanPhone, deviceId);
+      setIsLoading(false);
+
+      if (!otpRes.success) {
+        if (otpRes.retryAfterSec) {
+          setRegOtpCooldown(otpRes.retryAfterSec);
+        }
+        setErrorMsg(isBn ? otpRes.messageBn : otpRes.messageEn);
+        return;
+      }
+
+      sounds.playSuccess();
+      setPendingRegData({
+        name: cleanRegName,
+        phone: cleanPhone,
+        maskedPhone: otpRes.maskedPhone || cleanPhone,
+        avatarUrl: regAvatar || '',
+        pin: regPin.trim(),
+        deviceId
+      });
+      setRegOtpInput('');
+      setRegOtpError('');
+      setRegOtpStatus('idle');
+      lastAutoRegOtpRef.current = '';
+      setRegOtpListenKey((k) => k + 1);
+      setRegOtpInfo(isBn ? otpRes.messageBn : otpRes.messageEn);
+      setRegOtpCooldown(otpRes.cooldownSec || 30);
+    } catch (err) {
+      setIsLoading(false);
+      console.error('Registration error:', err);
+      setErrorMsg(isBn ? 'রেজিস্ট্রেশন শুরু করা যায়নি! পুনরায় চেষ্টা করুন।' : 'Could not start registration! Please retry.');
+    }
+  };
+
+  const handleResendRegOtp = async () => {
+    if (!pendingRegData || regOtpBusy || regOtpCooldown > 0) return;
+    sounds.playTap();
+    setRegOtpBusy(true);
+    setRegOtpError('');
+    setRegOtpInfo('');
+    try {
+      const otpRes = await sendSmsOtp('signup', pendingRegData.phone, pendingRegData.deviceId);
+      if (!otpRes.success) {
+        if (otpRes.retryAfterSec) setRegOtpCooldown(otpRes.retryAfterSec);
+        setRegOtpError(isBn ? otpRes.messageBn : otpRes.messageEn);
+        return;
+      }
+      sounds.playSuccess();
+      setRegOtpInput('');
+      setRegOtpStatus('idle');
+      lastAutoRegOtpRef.current = '';
+      setRegOtpListenKey((k) => k + 1);
+      setRegOtpCooldown(otpRes.cooldownSec || 30);
+      setRegOtpInfo(isBn ? otpRes.messageBn : otpRes.messageEn);
+    } finally {
+      setRegOtpBusy(false);
+    }
+  };
+
+  const runVerifyRegOtp = useCallback(async (rawOtp: string) => {
+    if (!pendingRegData || regOtpBusy || regOtpStatus === 'success') return;
+    const cleanOtp = normalizeOtpDigits(rawOtp, 6);
+    if (cleanOtp.length !== 6) {
+      setRegOtpStatus('error');
+      setRegOtpError(isBn ? 'অনুগ্রহ করে ৬ সংখ্যার OTP কোড লিখুন।' : 'Please enter the 6-digit OTP code.');
+      return;
+    }
+
+    sounds.playTap();
+    setRegOtpBusy(true);
+    setRegOtpStatus('verifying');
+    setRegOtpError('');
+
+    try {
+      const verifyRes = await verifySmsOtp('signup', pendingRegData.phone, pendingRegData.deviceId, cleanOtp);
+      if (!verifyRes.success || !verifyRes.verified || !verifyRes.verifiedToken) {
+        setRegOtpStatus('error');
+        setRegOtpError(isBn ? verifyRes.messageBn : verifyRes.messageEn);
+        setRegOtpListenKey((k) => k + 1);
+        return;
+      }
+
+      const consumed = await consumeSmsVerifiedToken(
+        'signup',
+        pendingRegData.phone,
+        pendingRegData.deviceId,
+        verifyRes.verifiedToken
+      );
+      if (!consumed) {
+        setRegOtpStatus('error');
+        setRegOtpError(isBn ? 'OTP যাচাই মেয়াদোত্তীর্ণ হয়েছে। নতুন OTP নিন।' : 'OTP verification expired. Please resend OTP.');
+        return;
+      }
+
+      setRegOtpStatus('success');
+      setRegOtpInfo(
+        isBn
+          ? 'সঠিক OTP! সফলভাবে যাচাই হয়েছে — অ্যাকাউন্ট তৈরি হচ্ছে...'
+          : 'Correct OTP! Verified — creating your account...'
+      );
+      sounds.playSuccess();
+
+      const [{ db, safeSetDoc }, { doc }, { claimDeviceSession }] =
+        await Promise.all([loadFirebase(), loadFirestore(), loadDeviceSession()]);
+
       const newId = 'usr_' + Date.now();
       const newUser = {
         id: newId,
-        name: regName.trim(),
-        phone: cleanPhone,
-        avatarUrl: regAvatar || '',
-        pin: regPin.trim(),
+        name: pendingRegData.name,
+        phone: pendingRegData.phone,
+        avatarUrl: pendingRegData.avatarUrl,
+        pin: pendingRegData.pin,
         role: 'user' as const,
         createdAt: new Date().toISOString(),
         status: 'active' as const
@@ -1021,17 +1264,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
         role: 'user',
         name: newUser.name
       }).catch(() => {});
-      
-      setIsLoading(false);
-      sounds.playSuccess();
-      setSuccessMsg(isBn ? 'অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!' : 'Account created successfully!');
-      safeStorage.setItem('protyasha_user_phone', cleanPhone);
-      safeStorage.setItem('protyasha_last_phone', cleanPhone);
-      if (regAvatar) {
-        safeStorage.setItem('protyasha_last_avatar', regAvatar);
+
+      const finalPhone = newUser.phone;
+      const finalAvatar = newUser.avatarUrl;
+      markDeviceTrustedForAccount(pendingRegData.deviceId, finalPhone);
+      safeStorage.setItem('protyasha_user_phone', finalPhone);
+      safeStorage.setItem('protyasha_last_phone', finalPhone);
+      if (finalAvatar) {
+        safeStorage.setItem('protyasha_last_avatar', finalAvatar);
       }
-      
+
       setTimeout(() => {
+        setPendingRegData(null);
+        setRegOtpInput('');
+        setRegOtpStatus('idle');
+        lastAutoRegOtpRef.current = '';
+        setSuccessMsg(isBn ? 'সঠিক OTP! অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে।' : 'OTP verified! Account created successfully!');
         onLoginSuccess({
           id: newUser.id,
           email: `${newUser.phone}@protyasha.com`,
@@ -1043,13 +1291,233 @@ export const LoginView: React.FC<LoginViewProps> = ({
           accountType: 'general',
           profitPreference: false
         });
-      }, 300);
+      }, 750);
     } catch (err) {
-      setIsLoading(false);
-      console.error('Registration error:', err);
-      setErrorMsg(isBn ? 'রেজিস্ট্রেশন ব্যর্থ হয়েছে! পুনরায় চেষ্টা করুন।' : 'Registration failed! Please retry.');
+      console.error('Account creation error:', err);
+      setRegOtpStatus('error');
+      setRegOtpError(isBn ? 'অ্যাকাউন্ট তৈরি করা যায়নি! পুনরায় চেষ্টা করুন।' : 'Account creation failed! Please retry.');
+    } finally {
+      setRegOtpBusy(false);
+    }
+  }, [isBn, onLoginSuccess, pendingRegData, regOtpBusy, regOtpStatus]);
+
+  const handleVerifyRegOtpAndCreateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    lastAutoRegOtpRef.current = normalizeOtpDigits(regOtpInput, 6);
+    await runVerifyRegOtp(regOtpInput);
+  };
+
+  const handleRegOtpValueChange = useCallback((rawValue: string) => {
+    const digits = normalizeOtpDigits(rawValue, 6);
+    setRegOtpInput(digits);
+    if (regOtpStatus === 'error') {
+      setRegOtpStatus('idle');
+    }
+    if (regOtpError) setRegOtpError('');
+    if (digits.length < 6) {
+      lastAutoRegOtpRef.current = '';
+      return;
+    }
+    if (digits !== lastAutoRegOtpRef.current) {
+      lastAutoRegOtpRef.current = digits;
+      void runVerifyRegOtp(digits);
+    }
+  }, [regOtpError, regOtpStatus, runVerifyRegOtp]);
+
+  const { isSupported: isRegWebOtpCapable, isListening: isRegWebOtpListening } = useWebOtpAutoRead({
+    enabled: Boolean(pendingRegData) && regOtpStatus !== 'success',
+    resetKey: regOtpListenKey,
+    onCodeReceived: (code) => {
+      handleRegOtpValueChange(code);
+    }
+  });
+
+  // Device Registration OTP Handlers (first-time login on any new/unregistered device)
+  const handleResendDeviceOtp = async () => {
+    if (!pendingDeviceAuth || devOtpBusy || devOtpCooldown > 0) return;
+    sounds.playTap();
+    setDevOtpBusy(true);
+    setDevOtpError('');
+    setDevOtpInfo('');
+    try {
+      const otpRes = await sendSmsOtp('device', pendingDeviceAuth.phone, pendingDeviceAuth.deviceId);
+      if (!otpRes.success) {
+        if (otpRes.retryAfterSec) setDevOtpCooldown(otpRes.retryAfterSec);
+        setDevOtpError(isBn ? otpRes.messageBn : otpRes.messageEn);
+        return;
+      }
+      sounds.playSuccess();
+      setDevOtpInput('');
+      setDevOtpStatus('idle');
+      lastAutoDevOtpRef.current = '';
+      setDevOtpListenKey((k) => k + 1);
+      setDevOtpCooldown(otpRes.cooldownSec || 30);
+      setDevOtpInfo(isBn ? otpRes.messageBn : otpRes.messageEn);
+    } finally {
+      setDevOtpBusy(false);
     }
   };
+
+  const runVerifyDeviceOtp = useCallback(async (rawOtp: string) => {
+    if (!pendingDeviceAuth || devOtpBusy || devOtpStatus === 'success') return;
+    const cleanOtp = normalizeOtpDigits(rawOtp, 6);
+    if (cleanOtp.length !== 6) {
+      setDevOtpStatus('error');
+      setDevOtpError(isBn ? 'অনুগ্রহ করে ৬ সংখ্যার OTP কোড দিন।' : 'Please enter the 6-digit OTP code.');
+      return;
+    }
+
+    sounds.playTap();
+    setDevOtpBusy(true);
+    setDevOtpStatus('verifying');
+    setDevOtpError('');
+
+    try {
+      const verifyRes = await verifySmsOtp('device', pendingDeviceAuth.phone, pendingDeviceAuth.deviceId, cleanOtp);
+      if (!verifyRes.success || !verifyRes.verified || !verifyRes.verifiedToken) {
+        setDevOtpStatus('error');
+        setDevOtpError(isBn ? verifyRes.messageBn : verifyRes.messageEn);
+        setDevOtpListenKey((k) => k + 1);
+        return;
+      }
+
+      const consumed = await consumeSmsVerifiedToken(
+        'device',
+        pendingDeviceAuth.phone,
+        pendingDeviceAuth.deviceId,
+        verifyRes.verifiedToken
+      );
+      if (!consumed) {
+        setDevOtpStatus('error');
+        setDevOtpError(isBn ? 'OTP যাচাই মেয়াদোত্তীর্ণ হয়েছে। নতুন OTP পাঠান।' : 'OTP verification expired. Please resend.');
+        return;
+      }
+
+      const { claimDeviceSession } = await loadDeviceSession();
+      const lockResult = await claimDeviceSession({
+        id: pendingDeviceAuth.session.id || pendingDeviceAuth.session.phone,
+        phone: pendingDeviceAuth.session.phone,
+        role: pendingDeviceAuth.session.role,
+        name: pendingDeviceAuth.session.name,
+        forceTakeover: pendingDeviceAuth.forceAdminTakeover
+      });
+
+      if (!lockResult.allowed) {
+        setPendingDeviceAuth(null);
+        setDevOtpInput('');
+        setDevOtpStatus('idle');
+        lastAutoDevOtpRef.current = '';
+        if (pendingDeviceAuth.session.role === 'admin') {
+          setCanForceAdminLogin(Boolean(lockResult.canForceTakeover));
+        }
+        setErrorMsg(
+          isBn
+            ? (lockResult.messageBn || 'অন্য ডিভাইসে লগইন করা আছে')
+            : (lockResult.messageEn || 'Already logged in on another device')
+        );
+        return;
+      }
+
+      // Mark this device as verified/registered for this account
+      markDeviceTrustedForAccount(pendingDeviceAuth.deviceId, pendingDeviceAuth.phone);
+
+      if (pendingDeviceAuth.staffSessionObj) {
+        try {
+          sessionStorage.setItem(
+            'protyasha_support_staff_session',
+            JSON.stringify(pendingDeviceAuth.staffSessionObj)
+          );
+        } catch {}
+      }
+
+      safeStorage.setItem('protyasha_last_phone', pendingDeviceAuth.session.phone || pendingDeviceAuth.rawId);
+      if (pendingDeviceAuth.session.role !== 'admin') {
+        safeStorage.setItem('protyasha_user_phone', pendingDeviceAuth.session.phone || pendingDeviceAuth.rawId);
+      }
+      if (pendingDeviceAuth.session.avatarUrl) {
+        safeStorage.setItem('protyasha_last_avatar', pendingDeviceAuth.session.avatarUrl);
+      }
+
+      clearFailedAuthAttempts(pendingDeviceAuth.session.phone || pendingDeviceAuth.rawId);
+      if (pendingDeviceAuth.session.role === 'admin') {
+        clearFailedAuthAttempts(pendingDeviceAuth.rawId);
+        clearFailedAuthAttempts('01777877207');
+      }
+
+      if (!pendingDeviceAuth.skipEnroll && (Boolean(pendingDeviceAuth.forceEnroll) || enableFingerprintOnLogin)) {
+        try {
+          const bioRes = await enrollFingerprintAccount({
+            accountId: pendingDeviceAuth.rawId || pendingDeviceAuth.session.phone,
+            pin: pendingDeviceAuth.pin,
+            name: pendingDeviceAuth.session.name,
+            role: pendingDeviceAuth.session.role
+          });
+          if (bioRes.success) {
+            setEnrolledBioAccount(getEnrolledBiometricAccount(pendingDeviceAuth.rawId || pendingDeviceAuth.session.phone));
+          }
+        } catch {}
+      }
+
+      setDevOtpStatus('success');
+      setDevOtpInfo(
+        isBn
+          ? 'সঠিক OTP! এই ডিভাইসটি সফলভাবে নিবন্ধন হয়েছে।'
+          : 'Correct OTP! This device is now verified.'
+      );
+      sounds.playSuccess();
+
+      const verifiedSession = pendingDeviceAuth.session;
+      setTimeout(() => {
+        setPendingDeviceAuth(null);
+        setDevOtpInput('');
+        setDevOtpStatus('idle');
+        lastAutoDevOtpRef.current = '';
+        setSuccessMsg(
+          isBn
+            ? 'নতুন ডিভাইস যাচাই সফল! স্বাগতম।'
+            : 'Device verified successfully!'
+        );
+        onLoginSuccess(verifiedSession);
+      }, 750);
+    } catch (err) {
+      console.error('Device OTP verification error:', err);
+      setDevOtpStatus('error');
+      setDevOtpError(isBn ? 'ডিভাইস যাচাই ব্যর্থ হয়েছে। আবার চেষ্টা করুন।' : 'Device verification failed.');
+    } finally {
+      setDevOtpBusy(false);
+    }
+  }, [devOtpBusy, devOtpStatus, enableFingerprintOnLogin, isBn, onLoginSuccess, pendingDeviceAuth]);
+
+  const handleVerifyDeviceOtpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    lastAutoDevOtpRef.current = normalizeOtpDigits(devOtpInput, 6);
+    await runVerifyDeviceOtp(devOtpInput);
+  };
+
+  const handleDevOtpValueChange = useCallback((rawValue: string) => {
+    const digits = normalizeOtpDigits(rawValue, 6);
+    setDevOtpInput(digits);
+    if (devOtpStatus === 'error') {
+      setDevOtpStatus('idle');
+    }
+    if (devOtpError) setDevOtpError('');
+    if (digits.length < 6) {
+      lastAutoDevOtpRef.current = '';
+      return;
+    }
+    if (digits !== lastAutoDevOtpRef.current) {
+      lastAutoDevOtpRef.current = digits;
+      void runVerifyDeviceOtp(digits);
+    }
+  }, [devOtpError, devOtpStatus, runVerifyDeviceOtp]);
+
+  const { isSupported: isDevWebOtpCapable, isListening: isDevWebOtpListening } = useWebOtpAutoRead({
+    enabled: Boolean(pendingDeviceAuth) && devOtpStatus !== 'success',
+    resetKey: devOtpListenKey,
+    onCodeReceived: (code) => {
+      handleDevOtpValueChange(code);
+    }
+  });
 
   // 1-Tap Visitor Mode Login (Respects Admin Visitor Mode Control)
   const handleVisitorLogin = () => {
@@ -1447,6 +1915,348 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </button>
             )}
           </div>
+        </div>
+      )}
+      {/* Registration SMS OTP Verification Modal */}
+      {pendingRegData && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleVerifyRegOtpAndCreateAccount}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    {isBn ? 'মোবাইল OTP যাচাই করুন' : 'Verify Mobile OTP'}
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {pendingRegData.maskedPhone}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={regOtpBusy}
+                onClick={() => {
+                  sounds.playTap();
+                  setPendingRegData(null);
+                  setRegOtpInput('');
+                  setRegOtpError('');
+                  setRegOtpStatus('idle');
+                  lastAutoRegOtpRef.current = '';
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {regOtpInfo && !regOtpError && regOtpStatus !== 'success' && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-start gap-2">
+                <Smartphone className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{regOtpInfo}</span>
+              </div>
+            )}
+
+            {regOtpError && regOtpStatus !== 'error' && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-bold">
+                {regOtpError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                {isBn ? 'SMS-এ প্রাপ্ত ৬ সংখ্যার OTP (অটো-ভেরিফাই)' : '6-Digit SMS OTP (Auto-Verify)'} *
+              </label>
+              <input
+                type="tel"
+                name="one-time-code"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={6}
+                autoComplete="one-time-code"
+                autoFocus
+                disabled={regOtpStatus === 'success'}
+                value={regOtpInput}
+                onChange={(e) => handleRegOtpValueChange(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (pasted) {
+                    e.preventDefault();
+                    handleRegOtpValueChange(pasted);
+                  }
+                }}
+                placeholder="• • • • • •"
+                required
+                className={`w-full h-14 px-4 text-center tracking-[0.45em] text-2xl font-black bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white rounded-2xl border-2 focus:outline-none transition-colors ${
+                  regOtpStatus === 'success'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : regOtpStatus === 'error'
+                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                    : regOtpStatus === 'verifying'
+                    ? 'border-amber-400 focus:border-amber-500'
+                    : 'border-slate-200 dark:border-slate-700 focus:border-emerald-500'
+                }`}
+              />
+
+              {/* Live Auto-Read / Auto-Verify Status Strip */}
+              <div className="mt-2 min-h-[20px]">
+                {regOtpStatus === 'verifying' ? (
+                  <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center justify-center gap-1.5">
+                    <span className="w-3 h-3 rounded-full border-2 border-amber-500/30 border-t-amber-600 animate-spin" />
+                    <span>{isBn ? 'OTP স্বয়ংক্রিয়ভাবে যাচাই করা হচ্ছে...' : 'Auto-verifying OTP...'}</span>
+                  </p>
+                ) : regOtpStatus === 'success' ? (
+                  <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isBn ? 'সঠিক OTP! অ্যাকাউন্ট তৈরি হচ্ছে...' : 'Correct OTP! Creating account...'}</span>
+                  </p>
+                ) : regOtpStatus === 'error' && regOtpError ? (
+                  <p className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 text-center">
+                    {regOtpError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5 text-center">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${isRegWebOtpListening ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                    <span>
+                      {isBn
+                        ? isRegWebOtpCapable && isRegWebOtpListening
+                          ? 'SMS এলেই OTP অটো-টাইপ হয়ে নিজে থেকেই যাচাই হবে...'
+                          : 'SMS নোটিফিকেশন থেকে OTP অটো-ফিল হলেই যাচাই হবে'
+                        : isRegWebOtpCapable && isRegWebOtpListening
+                        ? 'Listening for SMS — OTP will auto-fill & verify...'
+                        : 'OTP auto-verifies as soon as 6 digits fill in'}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={regOtpBusy || regOtpInput.length !== 6 || regOtpStatus === 'success'}
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-extrabold text-sm shadow-md shadow-emerald-600/25 flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-70 cursor-pointer"
+            >
+              {regOtpStatus === 'success' ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isBn ? 'সঠিক OTP — অ্যাকাউন্ট তৈরি হচ্ছে!' : 'Verified!'}</span>
+                </>
+              ) : regOtpBusy ? (
+                <span>{isBn ? 'যাচাই হচ্ছে...' : 'Verifying...'}</span>
+              ) : (
+                <span>{isBn ? 'যাচাই করে অ্যাকাউন্ট খুলুন' : 'Verify & Create Account'}</span>
+              )}
+            </button>
+
+            <div className="flex items-center justify-between pt-1 text-xs">
+              {regOtpCooldown > 0 ? (
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-bold">
+                  <Clock className="w-3.5 h-3.5" />
+                  {isBn ? `${regOtpCooldown} সেকেন্ড পর আবার পাঠান` : `Resend in ${regOtpCooldown}s`}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={regOtpBusy}
+                  onClick={handleResendRegOtp}
+                  className="inline-flex items-center gap-1.5 font-extrabold text-[#E52E2E] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'আবার OTP পাঠান' : 'Resend OTP'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={regOtpBusy}
+                onClick={() => {
+                  setPendingRegData(null);
+                  setRegOtpInput('');
+                  setRegOtpError('');
+                  setRegOtpStatus('idle');
+                  lastAutoRegOtpRef.current = '';
+                }}
+                className="text-slate-500 dark:text-slate-400 font-semibold hover:underline cursor-pointer"
+              >
+                {isBn ? 'নাম্বার বদলান' : 'Change'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* First-Time Device Registration SMS OTP Modal */}
+      {pendingDeviceAuth && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <form
+            onSubmit={handleVerifyDeviceOtpSubmit}
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 flex items-center justify-center">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    {isBn ? 'নতুন ডিভাইস রেজিস্ট্রেশন OTP' : 'New Device Verification OTP'}
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {pendingDeviceAuth.maskedPhone}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={devOtpBusy}
+                onClick={() => {
+                  sounds.playTap();
+                  setPendingDeviceAuth(null);
+                  setDevOtpInput('');
+                  setDevOtpError('');
+                  setDevOtpStatus('idle');
+                  lastAutoDevOtpRef.current = '';
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {devOtpInfo && !devOtpError && devOtpStatus !== 'success' && (
+              <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-blue-800 dark:text-blue-200 text-xs font-semibold flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{devOtpInfo}</span>
+              </div>
+            )}
+
+            {devOtpError && devOtpStatus !== 'error' && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs font-bold">
+                {devOtpError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                {isBn ? 'SMS-এ প্রাপ্ত ৬ সংখ্যার OTP (অটো-ভেরিফাই)' : '6-Digit SMS OTP (Auto-Verify)'} *
+              </label>
+              <input
+                type="tel"
+                name="one-time-code"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={6}
+                autoComplete="one-time-code"
+                autoFocus
+                disabled={devOtpStatus === 'success'}
+                value={devOtpInput}
+                onChange={(e) => handleDevOtpValueChange(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (pasted) {
+                    e.preventDefault();
+                    handleDevOtpValueChange(pasted);
+                  }
+                }}
+                placeholder="• • • • • •"
+                required
+                className={`w-full h-14 px-4 text-center tracking-[0.45em] text-2xl font-black bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white rounded-2xl border-2 focus:outline-none transition-colors ${
+                  devOtpStatus === 'success'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : devOtpStatus === 'error'
+                    ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300'
+                    : devOtpStatus === 'verifying'
+                    ? 'border-amber-400 focus:border-amber-500'
+                    : 'border-slate-200 dark:border-slate-700 focus:border-blue-600'
+                }`}
+              />
+
+              <div className="mt-2 min-h-[20px]">
+                {devOtpStatus === 'verifying' ? (
+                  <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 flex items-center justify-center gap-1.5">
+                    <span className="w-3 h-3 rounded-full border-2 border-amber-500/30 border-t-amber-600 animate-spin" />
+                    <span>{isBn ? 'OTP স্বয়ংক্রিয়ভাবে যাচাই করা হচ্ছে...' : 'Auto-verifying OTP...'}</span>
+                  </p>
+                ) : devOtpStatus === 'success' ? (
+                  <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{isBn ? 'সঠিক OTP! ডিভাইস নিবন্ধন সম্পন্ন হয়েছে।' : 'Correct OTP! Device verified.'}</span>
+                  </p>
+                ) : devOtpStatus === 'error' && devOtpError ? (
+                  <p className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400 text-center">
+                    {devOtpError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1.5 text-center">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${isDevWebOtpListening ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                    <span>
+                      {isBn
+                        ? isDevWebOtpCapable && isDevWebOtpListening
+                          ? 'SMS এলেই OTP অটো-টাইপ হয়ে নিজে থেকেই যাচাই হবে...'
+                          : 'SMS নোটিফিকেশন থেকে OTP অটো-ফিল হলেই যাচাই হবে'
+                        : isDevWebOtpCapable && isDevWebOtpListening
+                        ? 'Listening for SMS — OTP will auto-fill & verify...'
+                        : 'OTP auto-verifies as soon as 6 digits fill in'}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={devOtpBusy || devOtpInput.length !== 6 || devOtpStatus === 'success'}
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-extrabold text-sm shadow-md shadow-blue-600/25 flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-70 cursor-pointer"
+            >
+              {devOtpStatus === 'success' ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isBn ? 'সঠিক OTP — লগইন হচ্ছে!' : 'Verified!'}</span>
+                </>
+              ) : devOtpBusy ? (
+                <span>{isBn ? 'যাচাই হচ্ছে...' : 'Verifying...'}</span>
+              ) : (
+                <span>{isBn ? 'ডিভাইস যাচাই করে লগইন করুন' : 'Verify Device & Sign In'}</span>
+              )}
+            </button>
+
+            <div className="flex items-center justify-between pt-1 text-xs">
+              {devOtpCooldown > 0 ? (
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-bold">
+                  <Clock className="w-3.5 h-3.5" />
+                  {isBn ? `${devOtpCooldown} সেকেন্ড পর আবার পাঠান` : `Resend in ${devOtpCooldown}s`}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={devOtpBusy}
+                  onClick={handleResendDeviceOtp}
+                  className="inline-flex items-center gap-1.5 font-extrabold text-[#E52E2E] hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'আবার OTP পাঠান' : 'Resend OTP'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={devOtpBusy}
+                onClick={() => {
+                  setPendingDeviceAuth(null);
+                  setDevOtpInput('');
+                  setDevOtpError('');
+                  setDevOtpStatus('idle');
+                  lastAutoDevOtpRef.current = '';
+                }}
+                className="text-slate-500 dark:text-slate-400 font-semibold hover:underline cursor-pointer"
+              >
+                {isBn ? 'বাতিল করুন' : 'Cancel'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </>
