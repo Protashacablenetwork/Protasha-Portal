@@ -29,7 +29,13 @@ import { loadStaffLinksFromCloud, readCachedStaffAccounts, readCachedStaffLinks,
 import { isActualStaffAccount } from '../utils/ownerDueSync';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import { getDeviceId } from '../utils/deviceSession';
-import { consumeSmsVerifiedToken, isSmsGatewayConfigured, sendSmsOtp, verifySmsOtp } from '../utils/smsOtpClient';
+import {
+  consumeSmsVerifiedToken,
+  isSmsGatewayConfigured,
+  sendSmsOtp,
+  verifyAdminPinViaServer,
+  verifySmsOtp
+} from '../utils/smsOtpClient';
 import { isDeviceTrustedForAccount, markDeviceTrustedForAccount, normalizeBdLocalPhone } from '../utils/trustedDevice';
 import { normalizeOtpDigits, useWebOtpAutoRead } from '../utils/useWebOtpAutoRead';
 import {
@@ -628,18 +634,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
       if (isMasterAdminId && !adminPinMatched) {
         try {
-          const verifyResp = await withLoginTimeout(
-            fetch('/api/auth/verify-admin-pin', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pin: cleanPin })
-            })
-              .then((r) => (r.ok ? r.json() : null))
-              .catch(() => null),
-            4000,
-            null
-          );
-          if (verifyResp && verifyResp.success && verifyResp.matched === true) {
+          const matched = await withLoginTimeout(verifyAdminPinViaServer(cleanPin), 4000, false);
+          if (matched) {
             adminPinMatched = true;
           }
         } catch {}

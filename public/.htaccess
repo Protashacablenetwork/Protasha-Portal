@@ -43,7 +43,7 @@
 </IfModule>
 
 <IfModule mod_headers.c>
-  <FilesMatch "^(index\.html|version\.json|manifest\.json)$">
+  <FilesMatch "^(index\.html|version\.json|manifest\.json|api-config\.json)$">
     Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
     Header set Pragma "no-cache"
   </FilesMatch>

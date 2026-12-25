@@ -1,11 +1,133 @@
 export type SmsOtpPurpose = 'signup' | 'reset' | 'device';
 
+let cachedApiBasePromise: Promise<string> | null = null;
+
+function normalizeApiBaseUrl(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  try {
+    const parsed = new URL(val);
+    const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+      return '';
+    }
+    return parsed.href.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+async function resolveApiBaseUrl(): Promise<string> {
+  if (!cachedApiBasePromise) {
+    cachedApiBasePromise = (async () => {
+      const envUrl =
+        normalizeApiBaseUrl((import.meta as any)?.env?.VITE_API_BASE_URL) ||
+        normalizeApiBaseUrl(typeof window !== 'undefined' ? (window as any).__PCN_API_BASE__ : '');
+      if (envUrl) return envUrl;
+
+      for (const cfgPath of ['./api-config.json', '/api-config.json']) {
+        try {
+          const r = await fetch(cfgPath, { cache: 'no-store' });
+          if (!r.ok) continue;
+          const ct = (r.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) continue;
+          const parsed = await r.json().catch(() => null);
+          const candidate = normalizeApiBaseUrl(parsed?.apiBaseUrl);
+          if (candidate) return candidate;
+          if (parsed && typeof parsed === 'object') return '';
+        } catch {}
+      }
+      return '';
+    })();
+  }
+  return cachedApiBasePromise;
+}
+
+function buildApiCandidateUrls(restPath: string, phpAction: string, apiBase: string): string[] {
+  const encodedAction = encodeURIComponent(phpAction);
+  if (apiBase) {
+    if (/\.php(\?.*)?$/i.test(apiBase)) {
+      const sep = apiBase.includes('?') ? '&' : '?';
+      return [`${apiBase}${sep}action=${encodedAction}`];
+    }
+    const cleanRest = restPath.startsWith('/') ? restPath : `/${restPath}`;
+    return [
+      `${apiBase}${cleanRest}`,
+      `${apiBase}/api/otp_api.php?action=${encodedAction}`,
+    ];
+  }
+  return [
+    restPath,
+    `./api/otp_api.php?action=${encodedAction}`,
+    `/api/otp_api.php?action=${encodedAction}`,
+  ];
+}
+
+async function requestApiJson(
+  restPath: string,
+  phpAction: string,
+  init: RequestInit
+): Promise<{ ok: boolean; status: number; data: Record<string, any> }> {
+  const apiBase = await resolveApiBaseUrl();
+  const candidates = buildApiCandidateUrls(restPath, phpAction, apiBase);
+
+  let lastResult: { ok: boolean; status: number; data: Record<string, any> } = {
+    ok: false,
+    status: 0,
+    data: {},
+  };
+
+  for (let i = 0; i < candidates.length; i++) {
+    const url = candidates[i];
+    try {
+      const res = await fetch(url, init);
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        lastResult = { ok: false, status: res.status, data: {} };
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== 'object') {
+        if ((res.status === 404 || res.status === 405 || res.status === 501) && i < candidates.length - 1) {
+          lastResult = { ok: false, status: res.status, data: {} };
+          continue;
+        }
+        lastResult = { ok: res.ok, status: res.status, data: {} };
+        continue;
+      }
+      if ((res.status === 404 || res.status === 405 || res.status === 501) && data.code !== 'session_not_found' && i < candidates.length - 1) {
+        lastResult = { ok: false, status: res.status, data };
+        continue;
+      }
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      lastResult = { ok: false, status: 0, data: {} };
+    }
+  }
+
+  return lastResult;
+}
+
 export async function isSmsGatewayConfigured(): Promise<boolean> {
   try {
-    const res = await fetch('/api/sms/status', { cache: 'no-store' });
-    if (!res.ok) return false;
-    const data = await res.json().catch(() => ({}));
-    return Boolean(data?.success && data?.configured);
+    const { ok, data } = await requestApiJson('/api/sms/status', 'status', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    return Boolean(ok && data?.success && data?.configured);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyAdminPinViaServer(pin: string): Promise<boolean> {
+  try {
+    const { ok, data } = await requestApiJson('/api/auth/verify-admin-pin', 'verify-admin-pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    });
+    return Boolean(ok && data?.success && data?.matched === true);
   } catch {
     return false;
   }
@@ -38,6 +160,11 @@ function mapSmsErrorMessage(code: string | undefined, retryAfterSec?: number): {
       return {
         bn: 'সার্ভারে SMS গেটওয়ে কনফিগার করা হয়নি। Secrets-এ API Key ও Sender ID যোগ করুন।',
         en: 'SMS gateway is not configured on the server yet. Add API Key and Sender ID in Secrets.',
+      };
+    case 'cors_origin_denied':
+      return {
+        bn: 'API সার্ভারের CORS তালিকায় এই ডোমেইনটি অনুমোদিত নয়। সার্ভার কনফিগে ডোমেইনটি যোগ করুন।',
+        en: 'This domain is not in the API server CORS allowlist.',
       };
     case 'cooldown':
       return {
@@ -140,13 +267,12 @@ export async function sendSmsOtp(
   deviceId: string
 ): Promise<SendSmsOtpResult> {
   try {
-    const res = await fetch('/api/sms/send-otp', {
+    const { ok, data } = await requestApiJson('/api/sms/send-otp', 'send-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ purpose, phone, deviceId }),
     });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.success) {
+    if (ok && data?.success) {
       return {
         success: true,
         cooldownSec: Number(data.cooldownSec || 30),
@@ -188,13 +314,12 @@ export async function verifySmsOtp(
   otp: string
 ): Promise<VerifySmsOtpResult> {
   try {
-    const res = await fetch('/api/sms/verify-otp', {
+    const { ok, data } = await requestApiJson('/api/sms/verify-otp', 'verify-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ purpose, phone, deviceId, otp }),
     });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.success && data?.verified && data?.verifiedToken) {
+    if (ok && data?.success && data?.verified && data?.verifiedToken) {
       return {
         success: true,
         verified: true,
@@ -259,13 +384,12 @@ export async function consumeSmsVerifiedToken(
   token: string
 ): Promise<boolean> {
   try {
-    const res = await fetch('/api/sms/consume-token', {
+    const { ok, data } = await requestApiJson('/api/sms/consume-token', 'consume-token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ purpose, phone, deviceId, token }),
     });
-    const data = await res.json().catch(() => ({}));
-    return Boolean(res.ok && data?.success && data?.consumed);
+    return Boolean(ok && data?.success && data?.consumed);
   } catch {
     return false;
   }

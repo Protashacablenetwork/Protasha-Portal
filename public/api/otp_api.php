@@ -1,24 +1,14 @@
 <?php
 /**
  * Protasha Digital Portal — PHP SMS OTP & Admin PIN Verification Endpoint
- * Compatible with PHP 7.4+ / 8.x on Apache / InfinityFree / cPanel hosting.
- * Zero secrets are stored in this file; credentials are loaded from sms_config.php.
+ * Compatible with PHP 7.4+ / 8.x on Apache, cPanel, Nginx (PHP-FPM), Azure App Service, and InfinityFree.
+ * Supports same-origin and allowlisted cross-origin (CORS) deployments.
+ * Zero secrets are stored in this file; credentials come from sms_config.php or server environment variables.
  */
 
 define('PCN_API_INTERNAL', true);
 @ini_set('display_errors', '0');
 @error_reporting(0);
-
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('Pragma: no-cache');
-header('X-Content-Type-Options: nosniff');
-header('Referrer-Policy: strict-origin-when-cross-origin');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
-    exit;
-}
 
 function pcn_json($payload, $status = 200) {
     http_response_code($status);
@@ -39,37 +29,167 @@ function pcn_strip_secret($raw) {
     return str_replace(array("\r", "\n", "\t"), '', $val);
 }
 
+function pcn_env_val($name) {
+    $v = getenv($name);
+    if ($v !== false && $v !== '') return (string)$v;
+    if (isset($_ENV[$name]) && $_ENV[$name] !== '') return (string)$_ENV[$name];
+    if (isset($_SERVER[$name]) && $_SERVER[$name] !== '') return (string)$_SERVER[$name];
+    $az = getenv('APPSETTING_' . $name);
+    if ($az !== false && $az !== '') return (string)$az;
+    return '';
+}
+
 function pcn_load_config() {
     $defaults = array(
         'mram_api_key' => '',
         'mram_sender_id' => '',
         'admin_pin' => '',
+        'cors_allowed_origins' => 'https://protashaprotal.page.gd',
         'allowed_domain' => '',
     );
 
     $candidates = array(
         __DIR__ . '/sms_config.php',
+        dirname(__DIR__) . '/sms_config.php',
         dirname(__DIR__, 2) . '/api/sms_config.php',
         dirname(__DIR__, 2) . '/sms_config.php',
     );
 
+    $loadedCfg = array();
     foreach ($candidates as $path) {
         if (@is_file($path) && @is_readable($path)) {
             $loaded = include $path;
             if (is_array($loaded)) {
-                return array_merge($defaults, $loaded);
+                $loadedCfg = $loaded;
+                break;
             }
         }
     }
 
-    // Also support environment variables if host provides them
-    $envKey = getenv('MRAM_SMS_API_KEY');
-    $envSender = getenv('MRAM_SMS_SENDER_ID');
-    $envAdminPin = getenv('ADMIN_PIN');
-    if ($envKey !== false) $defaults['mram_api_key'] = $envKey;
-    if ($envSender !== false) $defaults['mram_sender_id'] = $envSender;
-    if ($envAdminPin !== false) $defaults['admin_pin'] = $envAdminPin;
-    return $defaults;
+    $cfg = array_merge($defaults, $loadedCfg);
+
+    $envMap = array(
+        'mram_api_key' => 'MRAM_SMS_API_KEY',
+        'mram_sender_id' => 'MRAM_SMS_SENDER_ID',
+        'admin_pin' => 'ADMIN_PIN',
+        'cors_allowed_origins' => 'CORS_ALLOWED_ORIGINS',
+        'allowed_domain' => 'APP_DOMAIN',
+    );
+    foreach ($envMap as $cfgKey => $envName) {
+        if (empty($cfg[$cfgKey])) {
+            $envVal = pcn_env_val($envName);
+            if ($envVal !== '') {
+                $cfg[$cfgKey] = $envVal;
+            }
+        }
+    }
+    return $cfg;
+}
+
+function pcn_normalize_origin($rawOrigin) {
+    $raw = trim((string)$rawOrigin);
+    if ($raw === '' || strlen($raw) > 256) return '';
+    $parts = @parse_url($raw);
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) return '';
+    $scheme = strtolower($parts['scheme']);
+    $host = strtolower($parts['host']);
+    $isLoopback = ($host === 'localhost' || $host === '127.0.0.1');
+    if ($scheme !== 'https' && !($scheme === 'http' && $isLoopback)) {
+        return '';
+    }
+    $origin = $scheme . '://' . $host;
+    if (!empty($parts['port'])) {
+        $port = (int)$parts['port'];
+        if (($scheme === 'https' && $port !== 443) || ($scheme === 'http' && $port !== 80)) {
+            $origin .= ':' . $port;
+        }
+    }
+    return $origin;
+}
+
+function pcn_parse_allowed_origins($cfg) {
+    $rawList = isset($cfg['cors_allowed_origins']) ? $cfg['cors_allowed_origins'] : '';
+    $items = is_array($rawList) ? $rawList : preg_split('/[\s,]+/', (string)$rawList);
+    $out = array();
+    if (is_array($items)) {
+        foreach ($items as $item) {
+            $norm = pcn_normalize_origin($item);
+            if ($norm !== '') {
+                $out[$norm] = true;
+            }
+        }
+    }
+    $appUrlNorm = pcn_normalize_origin(pcn_env_val('APP_URL'));
+    if ($appUrlNorm !== '') {
+        $out[$appUrlNorm] = true;
+    }
+    return array_keys($out);
+}
+
+function pcn_current_host() {
+    $rawHost = isset($_SERVER['HTTP_X_FORWARDED_HOST']) && $_SERVER['HTTP_X_FORWARDED_HOST'] !== ''
+        ? explode(',', $_SERVER['HTTP_X_FORWARDED_HOST'])[0]
+        : (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '');
+    return strtolower(trim(explode(':', trim((string)$rawHost))[0]));
+}
+
+function pcn_apply_cors($cfg) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Vary: Origin');
+
+    $rawOrigin = isset($_SERVER['HTTP_ORIGIN']) ? trim((string)$_SERVER['HTTP_ORIGIN']) : '';
+    if ($rawOrigin === '') {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(204);
+            exit;
+        }
+        return array('hasOrigin' => false, 'allowed' => true, 'originHost' => '');
+    }
+
+    $normOrigin = pcn_normalize_origin($rawOrigin);
+    if ($normOrigin === '') {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(403);
+            exit;
+        }
+        return array('hasOrigin' => true, 'allowed' => false, 'originHost' => '');
+    }
+
+    $originHost = strtolower((string)parse_url($normOrigin, PHP_URL_HOST));
+    $serverHost = pcn_current_host();
+    $allowedOrigins = pcn_parse_allowed_origins($cfg);
+    $isSameHost = ($serverHost !== '' && $originHost === $serverHost);
+    $isAllowlisted = in_array($normOrigin, $allowedOrigins, true);
+
+    if (!$isSameHost && !$isAllowlisted) {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(403);
+            exit;
+        }
+        return array('hasOrigin' => true, 'allowed' => false, 'originHost' => $originHost);
+    }
+
+    header('Access-Control-Allow-Origin: ' . $normOrigin);
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, Accept, X-Requested-With');
+    header('Access-Control-Max-Age: 86400');
+
+    if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+        http_response_code(204);
+        exit;
+    }
+
+    return array('hasOrigin' => true, 'allowed' => true, 'originHost' => $originHost);
+}
+
+$cfg = pcn_load_config();
+$corsState = pcn_apply_cors($cfg);
+if (!$corsState['allowed']) {
+    pcn_json(array('success' => false, 'code' => 'cors_origin_denied', 'message' => 'Origin not permitted.'), 403);
 }
 
 function pcn_get_mram_creds($cfg) {
@@ -147,15 +267,28 @@ function pcn_resolve_client_ip() {
 }
 
 function pcn_storage_dir() {
-    $dir = __DIR__ . '/storage';
-    if (!is_dir($dir)) {
-        @mkdir($dir, 0750, true);
+    static $resolvedDir = null;
+    if ($resolvedDir !== null) return $resolvedDir;
+
+    $primary = __DIR__ . '/storage';
+    if (!@is_dir($primary)) {
+        @mkdir($primary, 0750, true);
     }
-    return $dir;
+    if (@is_dir($primary) && @is_writable($primary)) {
+        $resolvedDir = $primary;
+        return $resolvedDir;
+    }
+
+    $fallback = rtrim((string)sys_get_temp_dir(), '/\\') . '/pcn_otp_storage';
+    if (!@is_dir($fallback)) {
+        @mkdir($fallback, 0750, true);
+    }
+    $resolvedDir = (@is_dir($fallback) && @is_writable($fallback)) ? $fallback : $primary;
+    return $resolvedDir;
 }
 
 function pcn_read_store_file($path) {
-    if (!is_file($path)) return null;
+    if (!@is_file($path)) return null;
     $fp = @fopen($path, 'rb');
     if (!$fp) return null;
     @flock($fp, LOCK_SH);
@@ -232,15 +365,14 @@ function pcn_safe_domain($host) {
     return $h;
 }
 
-function pcn_resolve_webotp_domain($cfg) {
+function pcn_resolve_webotp_domain($cfg, $verifiedOriginHost = '') {
     $configured = pcn_safe_domain(isset($cfg['allowed_domain']) ? $cfg['allowed_domain'] : '');
     if ($configured !== '') return $configured;
 
-    $rawHost = isset($_SERVER['HTTP_X_FORWARDED_HOST']) && $_SERVER['HTTP_X_FORWARDED_HOST'] !== ''
-        ? explode(',', $_SERVER['HTTP_X_FORWARDED_HOST'])[0]
-        : (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '');
-    $hostOnly = explode(':', trim((string)$rawHost))[0];
-    return pcn_safe_domain($hostOnly);
+    $safeOriginHost = pcn_safe_domain($verifiedOriginHost);
+    if ($safeOriginHost !== '') return $safeOriginHost;
+
+    return pcn_safe_domain(pcn_current_host());
 }
 
 function pcn_mram_error_map() {
@@ -447,7 +579,6 @@ if ($action === '') {
     }
 }
 
-$cfg = pcn_load_config();
 $creds = pcn_get_mram_creds($cfg);
 $SMS_COOLDOWN_MS = 30 * 1000;
 $SMS_HOUR_MS = 60 * 60 * 1000;
@@ -553,7 +684,7 @@ if ($action === 'send-otp') {
     $otpCode = (string)random_int(100000, 999999);
     $expiryMinutes = 5;
     $expiryLabel = '05';
-    $otpDomain = pcn_resolve_webotp_domain($cfg);
+    $otpDomain = pcn_resolve_webotp_domain($cfg, $corsState['originHost']);
 
     if ($purpose === 'signup') {
         $baseText = 'Protasha Digital Portal OTP: ' . $otpCode . '. Valid ' . $expiryLabel . 'm. Do not share otp.';

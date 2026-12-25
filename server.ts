@@ -39,7 +39,71 @@ const buildDir = resolvedBuildDir || 'dist';
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(cors());
+
+const parseCorsAllowedOrigins = (): Set<string> => {
+    const allowed = new Set<string>(['https://protashaprotal.page.gd']);
+    const rawEnv = [process.env.CORS_ALLOWED_ORIGINS || '', process.env.APP_URL || ''].join(',');
+    for (const entry of rawEnv.split(/[\s,]+/)) {
+        const clean = entry.trim();
+        if (!clean) continue;
+        try {
+            const u = new URL(clean);
+            if (u.protocol === 'https:' || ((u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.protocol === 'http:')) {
+                allowed.add(u.origin.toLowerCase());
+            }
+        } catch {}
+    }
+    return allowed;
+};
+
+const corsAllowedOrigins = parseCorsAllowedOrigins();
+
+const isOriginPermittedForCors = (origin: string | undefined): boolean => {
+    if (!origin) return true;
+    try {
+        const u = new URL(origin);
+        const norm = u.origin.toLowerCase();
+        if (corsAllowedOrigins.has(norm)) return true;
+        if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+        return false;
+    } catch {
+        return false;
+    }
+};
+
+app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const origin = req.get('origin');
+    if (origin) {
+        const reqHost = (req.get('x-forwarded-host')?.split(',')[0] || req.get('host') || '').split(':')[0].trim().toLowerCase();
+        let sameHost = false;
+        try {
+            sameHost = Boolean(reqHost) && new URL(origin).hostname.toLowerCase() === reqHost;
+        } catch {}
+        if (!sameHost && !isOriginPermittedForCors(origin)) {
+            if (req.method === 'OPTIONS') {
+                return res.status(403).end();
+            }
+            if (req.path.startsWith('/api/')) {
+                return res.status(403).json({ success: false, code: 'cors_origin_denied', message: 'Origin not permitted.' });
+            }
+        }
+    }
+    next();
+});
+
+app.use(
+    cors({
+        origin: (origin, callback) => {
+            if (!origin || isOriginPermittedForCors(origin)) {
+                return callback(null, true);
+            }
+            return callback(null, false);
+        },
+        methods: ['GET', 'POST', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Accept', 'X-Requested-With'],
+        maxAge: 86400,
+    })
+);
 app.use(compression());
 app.use(express.json({ limit: '16mb' }));
 app.use(express.urlencoded({ extended: true, limit: '16mb' }));
@@ -1450,8 +1514,13 @@ app.post('/api/sms/send-otp', async (req: express.Request, res: express.Response
         };
         const reqHost = extractHost(request.get('x-forwarded-host')?.split(',')[0] || request.get('host'));
         const appUrlHost = extractHost(process.env.APP_URL);
-        const originHost = extractHost(request.get('origin'));
-        if (originHost && isSafeDomain(originHost) && (originHost === reqHost || originHost === appUrlHost)) {
+        const rawOrigin = request.get('origin');
+        const originHost = extractHost(rawOrigin);
+        if (
+            originHost &&
+            isSafeDomain(originHost) &&
+            (originHost === reqHost || originHost === appUrlHost || isOriginPermittedForCors(rawOrigin))
+        ) {
             return originHost;
         }
         if (isSafeDomain(reqHost)) return reqHost;

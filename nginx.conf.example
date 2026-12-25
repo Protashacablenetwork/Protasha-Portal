@@ -14,8 +14,24 @@ server {
         application/javascript mjs;
     }
 
-    # Never cache entry HTML or version manifest
-    location ~* ^/(index\.html|version\.json)$ {
+    # Block direct access to config, storage, and source maps
+    location ~* ^/api/(storage/|sms_config) {
+        return 403;
+    }
+    location ~* (\.map|\.log|\.bak|\.sql|\.rules|server_data\.json|package\.json|firebase-applet-config\.json)$ {
+        return 403;
+    }
+
+    # Route SMS OTP & Admin PIN verification API to PHP-FPM (if using PHP backend)
+    location ~ ^/api/sms/(status|send-otp|verify-otp|consume-token)/?$ {
+        rewrite ^/api/sms/([^/]+)/?$ /api/otp_api.php?action=$1 last;
+    }
+    location ~ ^/api/auth/verify-admin-pin/?$ {
+        rewrite ^ /api/otp_api.php?action=verify-admin-pin last;
+    }
+
+    # Never cache entry HTML or runtime/version manifests
+    location ~* ^/(index\.html|version\.json|api-config\.json)$ {
         add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
     }
 
