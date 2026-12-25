@@ -8,6 +8,11 @@ import { GlobalFeedbackHost } from './components/GlobalFeedbackHost';
 import { Language } from './types';
 import { safeStorage } from './utils/safeStorage';
 import { initUiDesignSystem } from './utils/uiDesignPresets';
+import {
+  isDynamicImportError,
+  lazyWithRetry,
+  tryReloadOnceForDynamicImport
+} from './utils/lazyWithRetry';
 import './index.css';
 
 initUiDesignSystem();
@@ -17,7 +22,7 @@ import App from './App.tsx';
 const loadPublicTicketTracker = () =>
   import('./components/PublicTicketTracker').then((m) => ({ default: m.PublicTicketTracker }));
 
-const PublicTicketTracker = React.lazy(loadPublicTicketTracker);
+const PublicTicketTracker = lazyWithRetry(loadPublicTicketTracker);
 
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event: Event) => {
@@ -74,6 +79,9 @@ class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[React ErrorBoundary Caught Error]:', error, errorInfo);
+    if (isDynamicImportError(error) && tryReloadOnceForDynamicImport()) {
+      return;
+    }
     // Ensure splash screen is hidden if error happens during mount
     document.body.classList.add('app-ready');
   }
@@ -126,7 +134,9 @@ class ErrorBoundary extends Component<Props, State> {
               সিস্টেম চালু করতে সমস্যা হয়েছে
             </h2>
             <p style={{ fontSize: '14px', color: '#64748b', lineHeight: '1.6', marginBottom: '20px' }}>
-              অ্যাপটি লোড করার সময় সাময়িক একটি ত্রুটি ঘটেছে। নিচের বোতামে ক্লিক করে আবার চেষ্টা করুন।
+              {isDynamicImportError(this.state.error)
+                ? 'সংযোগে সাময়িক সমস্যা বা নতুন আপডেটের কারণে একটি পেজ লোড হতে পারেনি। নিচের বোতামে ক্লিক করে পেজটি রিলোড করুন।'
+                : 'অ্যাপটি লোড করার সময় সাময়িক একটি ত্রুটি ঘটেছে। নিচের বোতামে ক্লিক করে আবার চেষ্টা করুন।'}
             </p>
             {this.state.error && (
               <div style={{

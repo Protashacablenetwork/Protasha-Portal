@@ -387,7 +387,17 @@
                     if (scheduleScriptRetry(cleanSrc)) return;
                   }
 
+                  var hostName = String((window.location && window.location.hostname) || '').toLowerCase();
+                  var isVitePreviewHost =
+                    hostName === 'localhost' ||
+                    hostName === '127.0.0.1' ||
+                    hostName.indexOf('ais-dev-') === 0 ||
+                    hostName.indexOf('ais-pre-') === 0;
+
                   if (cleanSrc.indexOf('.tsx') !== -1 && (!r.ok || !isJs)) {
+                    if (isVitePreviewHost) {
+                      if (scheduleScriptRetry(cleanSrc)) return;
+                    }
                     // Static host detected (raw Download ZIP uploaded directly without running npm run build).
                     // Automatically probe prebuilt bundles (HTDOCS_UPLOAD/ or dist/ or assets/) and boot seamlessly!
                     if (!window.__PCN_STATIC_AUTOBOOT__) {
@@ -398,7 +408,7 @@
                       try {
                         var pre = document.createElement('link');
                         pre.rel = 'modulepreload';
-                        pre.href = './static-runtime.js?v=296';
+                        pre.href = './static-runtime.js?v=299';
                         document.head.appendChild(pre);
                       } catch (e) {}
 
@@ -422,11 +432,11 @@
                           };
                           document.head.appendChild(rtScript);
                         };
-                        loadRuntime('./static-runtime.js?v=296', '/static-runtime.js?v=296');
+                        loadRuntime('./static-runtime.js?v=299', '/static-runtime.js?v=299');
                       };
 
                       // Probe prebuilt folders in parallel; ONLY boot a prebuilt bundle if its version.json matches >= EXPECTED_BUILD
-                      var EXPECTED_BUILD = 296;
+                      var EXPECTED_BUILD = 299;
                       var probeBase = function (base) {
                         var checkWithMethod = function (method) {
                           var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -476,7 +486,7 @@
                           return;
                         }
                         window.__PCN_ASSET_BASE__ = base;
-                        var assetTag = '?v=296';
+                        var assetTag = '?v=299';
                         var link = document.createElement('link');
                         link.rel = 'stylesheet';
                         link.crossOrigin = 'anonymous';

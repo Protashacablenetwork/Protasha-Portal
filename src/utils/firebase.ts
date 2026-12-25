@@ -42,12 +42,13 @@ export {
 const SESSION_MEMORY_FALLBACK_KEY = 'pcn_fs_memory_fallback';
 const FS_RESET_PENDING_KEY = 'protyasha_fs_reset_pending';
 const FS_SDK_EPOCH_KEY = 'pcn_fs_sdk_epoch';
-const CURRENT_FS_SDK_EPOCH = '13.5.1';
+const CURRENT_FS_SDK_EPOCH = '13.5.1-da08-fix1';
 
 export function isFirestoreInternalAssertionError(error: unknown): boolean {
   const errMsg = (error instanceof Error ? `${error.message} ${error.stack || ''}` : String(error || '')).toLowerCase();
   return (
     errMsg.includes('internal assertion failed') ||
+    errMsg.includes('unexpected state (id: da08)') ||
     errMsg.includes('unexpected state (id: b815)') ||
     errMsg.includes('unexpected state (id: ca9)') ||
     errMsg.includes('unexpected state (id: c050)') ||
@@ -124,7 +125,7 @@ const shouldUseMemoryCacheBoot = (() => {
 })();
 
 // Initialize Firestore with IndexedDB persistent local cache (instant cached reads on boot)
-// + experimentalAutoDetectLongPolling to use WebChannel where supported and automatically fall back to long-polling across proxies.
+// + experimentalForceLongPolling to avoid WebChannel write-stream handshake races (ID: da08) behind HTTP/2 proxies & mobile app switches.
 export const db = (() => {
   const localCache = shouldUseMemoryCacheBoot
     ? memoryLocalCache()
@@ -133,7 +134,7 @@ export const db = (() => {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         localCache
       },
       databaseId
@@ -142,7 +143,7 @@ export const db = (() => {
     try {
       return initializeFirestore(
         app,
-        { experimentalAutoDetectLongPolling: true, localCache: memoryLocalCache() },
+        { experimentalForceLongPolling: true, localCache: memoryLocalCache() },
         databaseId
       );
     } catch {
@@ -303,14 +304,16 @@ export async function ensureFirestoreNetworkEnabled(force = false): Promise<void
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
-  if (!force && !firestoreNetworkPaused && !isUserOfflineModeEnabled()) {
+  if (isUserOfflineModeEnabled()) {
     return;
   }
-  if (force && isUserOfflineModeEnabled()) {
+  // Never call enableNetwork(db) redundantly when Firestore network is already active;
+  // interrupting an open PersistentWriteStream mid-handshake triggers INTERNAL ASSERTION FAILED (ID: da08).
+  if (!firestoreNetworkPaused) {
     return;
   }
   const now = Date.now();
-  if (force && !firestoreNetworkPaused && now - lastForcedEnableAtMs < 2000) {
+  if (!force && now - lastForcedEnableAtMs < 3000) {
     return;
   }
   lastForcedEnableAtMs = now;
@@ -679,14 +682,14 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER_
           resumeTimerId = null;
         }
       } else if (document.visibilityState === 'visible' && !isUserOfflineModeEnabled()) {
-        if (getOfflineQueueCount() > 0 || hiddenAtMs === 0 || Date.now() - hiddenAtMs > 8000) {
+        if (getOfflineQueueCount() > 0 || (hiddenAtMs > 0 && Date.now() - hiddenAtMs > 15000)) {
           if (resumeTimerId) clearTimeout(resumeTimerId);
           resumeTimerId = setTimeout(() => {
             resumeTimerId = null;
             if (document.visibilityState === 'visible' && !isUserOfflineModeEnabled()) {
               void reconnectAppOnline();
             }
-          }, 350);
+          }, 500);
         }
       }
     });
@@ -695,12 +698,17 @@ if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_NET_LISTENER_
 
 if (typeof window !== 'undefined' && !(globalThis as any).__PCN_FB_ASSERT_LISTENER__) {
   (globalThis as any).__PCN_FB_ASSERT_LISTENER__ = true;
-  window.addEventListener('error', (event) => {
-    const candidate = event.error || event.message;
-    if (isFirestoreInternalAssertionError(candidate)) {
-      triggerFirestoreAssertionRecovery(String(event.message || 'window.error'));
-    }
-  });
+  window.addEventListener(
+    'error',
+    (event) => {
+      const candidate = event.error || event.message;
+      if (isFirestoreInternalAssertionError(candidate)) {
+        triggerFirestoreAssertionRecovery(String(event.message || 'window.error'));
+        event.preventDefault();
+      }
+    },
+    true
+  );
   window.addEventListener('unhandledrejection', (event) => {
     if (isFirestoreInternalAssertionError(event.reason)) {
       triggerFirestoreAssertionRecovery(

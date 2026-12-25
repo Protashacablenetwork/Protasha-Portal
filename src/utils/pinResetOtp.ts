@@ -734,10 +734,10 @@ export async function requestPinResetOtp(rawPhone: string): Promise<RequestOtpOu
     blockStatus: nextStatus,
     messageBn: sentViaSms
       ? smsResult.messageBn
-      : `নতুন OTP অ্যাডমিন প্যানেলে পাঠানো হয়েছে। SMS পাঠানো যায়নি, তাই অ্যাডমিন থেকে OTP সংগ্রহ করুন (${OTP_HELPLINE_PHONE})।`,
+      : `SMS পাঠানো যায়নি (${smsResult.messageBn}) — তাই বিকল্প হিসেবে OTP অ্যাডমিন প্যানেলে পাঠানো হয়েছে (${OTP_HELPLINE_PHONE})।`,
     messageEn: sentViaSms
       ? smsResult.messageEn
-      : `New OTP sent to Admin Panel (SMS unavailable). Call ${OTP_HELPLINE_PHONE} to get your OTP.`
+      : `SMS failed (${smsResult.messageEn}) — fallback OTP sent to Admin Panel (${OTP_HELPLINE_PHONE}).`
   };
 }
 

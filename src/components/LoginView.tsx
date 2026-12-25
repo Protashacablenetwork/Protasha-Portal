@@ -603,8 +603,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
         cleanId === 'admin-primary' ||
         normInputPhoneId === '01777877207';
 
-      let effectiveAdminPin = safeStorage.getItem('protyasha_admin_pin') || '12588';
-      let adminPinMatched = isMasterAdminId && cleanPin === effectiveAdminPin;
+      const cachedAdminPin = (safeStorage.getItem('protyasha_admin_pin') || '').trim();
+      let adminPinMatched = isMasterAdminId && Boolean(cachedAdminPin) && cleanPin === cachedAdminPin;
 
       if (isMasterAdminId && !adminPinMatched) {
         try {
@@ -615,16 +615,32 @@ export const LoginView: React.FC<LoginViewProps> = ({
           const secPin = secSnap?.exists() && secSnap.data()?.pin ? toEnglishNumber(String(secSnap.data().pin)).trim() : '';
           const primaryPin = primarySnap?.exists() && primarySnap.data()?.pin ? toEnglishNumber(String(primarySnap.data().pin)).trim() : '';
           if (secPin && cleanPin === secPin) {
-            effectiveAdminPin = secPin;
             adminPinMatched = true;
             safeStorage.setItem('protyasha_admin_pin', secPin);
           } else if (primaryPin && cleanPin === primaryPin) {
-            effectiveAdminPin = primaryPin;
             adminPinMatched = true;
             safeStorage.setItem('protyasha_admin_pin', primaryPin);
           } else if (secPin) {
-            effectiveAdminPin = secPin;
             safeStorage.setItem('protyasha_admin_pin', secPin);
+          }
+        } catch {}
+      }
+
+      if (isMasterAdminId && !adminPinMatched) {
+        try {
+          const verifyResp = await withLoginTimeout(
+            fetch('/api/auth/verify-admin-pin', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin: cleanPin })
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+            4000,
+            null
+          );
+          if (verifyResp && verifyResp.success && verifyResp.matched === true) {
+            adminPinMatched = true;
           }
         } catch {}
       }

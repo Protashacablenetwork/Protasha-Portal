@@ -2281,7 +2281,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         style={{ WebkitTextSecurity: showNewPin ? 'none' : 'disc' } as any}
                         value={newPin}
                         onChange={(e) => setNewPin(e.target.value)}
-                        placeholder={isBn ? 'যেমন: 1234 বা 12588' : 'e.g. 1234'}
+                        placeholder={isBn ? 'নতুন পিন লিখুন (৪-৮ সংখ্যা)' : 'Enter new PIN (4-8 digits)'}
                         className="w-full pl-10 pr-10 py-2.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-[#E52E2E] font-mono tracking-widest"
                         required
                         minLength={4}

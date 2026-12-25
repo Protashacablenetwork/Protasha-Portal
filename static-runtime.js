@@ -4,6 +4,10 @@
 // without running `npm run build` or uploading `dist/` or `HTDOCS_UPLOAD/`.
 (async function () {
   if (window.__PCN_STATIC_RUNTIME_STARTED__) return;
+  var _host = String((window.location && window.location.hostname) || '').toLowerCase();
+  if (_host.indexOf('ais-dev-') === 0 || _host.indexOf('ais-pre-') === 0 || document.querySelector('script[src*="/@vite/client"]')) {
+    return;
+  }
   window.__PCN_STATIC_RUNTIME_STARTED__ = true;
 
   var statusEl = document.getElementById('splash-status');
@@ -116,8 +120,21 @@
     return tailwindScriptPromise;
   }
 
+  function looksLikeJsModule(text, contentType) {
+    var ct = (contentType || '').toLowerCase();
+    if (ct.indexOf('javascript') !== -1 || ct.indexOf('ecmascript') !== -1) return true;
+    var trimmed = (text || '').trimStart().slice(0, 260);
+    return (
+      trimmed.indexOf('__vite__createHotContext') !== -1 ||
+      trimmed.indexOf('__vite__updateStyle') !== -1 ||
+      /^import\s+[\s\S]*?\s+from\s+['"]/m.test(trimmed) ||
+      /^export\s+(default|const|function|class|let|var)/m.test(trimmed)
+    );
+  }
+
   function injectCssText(cssUrl, cssText) {
     if (!cssText || injectedCssUrls.has(cssUrl)) return;
+    if (looksLikeJsModule(cssText, '')) return;
     injectedCssUrls.add(cssUrl);
     var style = document.createElement('style');
     style.type = 'text/tailwindcss';
@@ -130,8 +147,9 @@
     try {
       var r = await fetch(cssUrl, { credentials: 'same-origin' });
       if (!r.ok) return '';
+      var ct = r.headers.get('content-type');
       var cssText = await r.text();
-      if (looksLikeHtml(cssText, r.headers.get('content-type'))) return '';
+      if (looksLikeHtml(cssText, ct) || looksLikeJsModule(cssText, ct)) return '';
       injectCssText(cssUrl, cssText);
       return cssText;
     } catch {

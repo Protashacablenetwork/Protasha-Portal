@@ -103,15 +103,16 @@ import {
   UiDesignConfig
 } from './utils/uiDesignPresets';
 import { applyCloudSheetOverrides } from './portals/billManager/constants';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const TransactionList = React.lazy(() =>
+const TransactionList = lazyWithRetry(() =>
   import('./components/TransactionList').then((m) => ({ default: m.TransactionList }))
 );
 
-const LoginView = React.lazy(() =>
+const LoginView = lazyWithRetry(() =>
   import('./components/LoginView').then((m) => ({ default: m.LoginView }))
 );
-const PinResetPage = React.lazy(() =>
+const PinResetPage = lazyWithRetry(() =>
   import('./components/PinResetPage').then((m) => ({ default: m.PinResetPage }))
 );
 

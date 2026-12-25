@@ -67,7 +67,7 @@ export const initialAppUsers: AppUser[] = [
     id: 'admin-primary',
     name: 'প্রত্যাশা অ্যাডমিন',
     phone: '01777877207',
-    pin: '12588',
+    pin: '',
     role: 'admin',
     status: 'active',
     createdAt: '2026-10-01T00:00:00.000Z'

@@ -1,19 +1,19 @@
 {
-  "version": "2.9.8",
-  "buildNumber": 298,
+  "version": "2.9.9",
+  "buildNumber": 299,
   "releaseDate": "2026-12-25",
-  "titleBn": "SMS OTP অটো-ভেরিফাই ও নতুন ডিভাইস নিরাপত্তা আপডেট",
-  "titleEn": "SMS OTP Auto-Verify & New Device Security Update",
+  "titleBn": "নিরাপত্তা জোরদার, OTP উন্নতি ও Firestore স্থিতিশীলতা আপডেট",
+  "titleEn": "Security Hardening, SMS OTP Polish & Firestore Stability Update",
   "featuresBn": [
-    "পিন রিসেট ও নতুন একাউন্ট খুলতে সরাসরি ফোনে ৬ সংখ্যার SMS OTP চালু করা হয়েছে",
-    "মোবাইল মেসেজ ও নোটিফিকেশন থেকে OTP অটো-টাইপ হয়ে নিজে থেকেই ভেরিফাই হবে (সঠিক/ভুল বার্তাসহ)",
-    "যেকোনো নতুন ডিভাইসে প্রথমবার লগইন করতেও SMS OTP ভেরিফিকেশন বাধ্যতামূলক করা হয়েছে",
-    "কভার ছবি ও হেডার স্ক্রল অ্যানিমেশন আরও স্মুথ করা হয়েছে"
+    "ফ্রন্টএন্ড কোড থেকে হার্ডকোড করা অ্যাডমিন পিন সরিয়ে সার্ভার-সাইড যাচাই ও হিডেন সোর্স-ম্যাপ চালু করা হয়েছে",
+    "SMS OTP বার্তা ছোট, নির্ভুল ও ০৫ মিনিট মেয়াদে আপডেট করা হয়েছে",
+    "যেকোনো নতুন ডিভাইসে প্রথম লগইনে অটো-ভেরিফাই SMS OTP চালু করা হয়েছে",
+    "Firestore রাইট-স্ট্রিম (da08) এরর স্থায়ীভাবে সমাধান করা হয়েছে"
   ],
   "featuresEn": [
-    "Direct 6-digit SMS OTP for PIN reset and new account registration",
-    "Automatic SMS OTP read, autofill, and auto-verification with clear valid/invalid feedback",
-    "Mandatory SMS OTP verification when signing in from any new or unregistered device",
-    "Smoother hero cover parallax and scroll-driven header background transitions"
+    "Removed hardcoded admin PIN from frontend bundle with server-side verification and disabled source maps",
+    "Shortened SMS OTP messages with corrected spelling and 5-minute validity",
+    "Enabled auto-verified SMS OTP on first-time logins from any new device",
+    "Resolved Firestore PersistentWriteStream handshake error (ID: da08)"
   ]
 }

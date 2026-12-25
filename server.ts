@@ -1089,9 +1089,25 @@ const SMS_MAX_PER_PHONE_HOUR = 5;
 const SMS_MAX_PER_IP_HOUR = 15;
 const SMS_MAX_WRONG_VERIFY = 5;
 
+interface SmsDiagState {
+    lastOkAt: string | null;
+    lastErrorCode: string | null;
+    lastErrorDetail: string | null;
+    lastErrorAt: string | null;
+}
+
+const smsDiagState: SmsDiagState = {
+    lastOkAt: null,
+    lastErrorCode: null,
+    lastErrorDetail: null,
+    lastErrorAt: null,
+};
+
+const stripEnvQuotes = (raw: string): string => raw.trim().replace(/^["']|["']$/g, '').trim();
+
 const getMramConfig = () => ({
-    apiKey: String(process.env.MRAM_SMS_API_KEY || '').trim(),
-    senderId: String(process.env.MRAM_SMS_SENDER_ID || '').trim().replace(/^\*/, ''),
+    apiKey: stripEnvQuotes(String(process.env.MRAM_SMS_API_KEY || '')),
+    senderId: stripEnvQuotes(String(process.env.MRAM_SMS_SENDER_ID || '')).replace(/^\*/, '').trim(),
 });
 
 const isMramSmsConfigured = () => {
@@ -1151,85 +1167,218 @@ const cleanupExpiredOtpSessions = (now: number) => {
     });
 };
 
-const sendMramSms = async (phone880: string, message: string): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string }> => {
-    const { apiKey, senderId } = getMramConfig();
-    if (!apiKey || !senderId) {
-        return { ok: false, errorCode: 'sms_not_configured', errorMessage: 'SMS gateway is not configured on the server.' };
-    }
+const MRAM_ERROR_MAP: Record<string, string> = {
+    '1002': 'Sender ID / Masking not found or not approved.',
+    '1003': 'API not found or invalid API key.',
+    '1004': 'Message blocked as SPAM by gateway filter.',
+    '1005': 'SMS gateway internal error.',
+    '1006': 'SMS gateway internal error.',
+    '1007': 'Insufficient SMS balance.',
+    '1008': 'Empty SMS message.',
+    '1009': 'Message type not set.',
+    '1010': 'Invalid SMS API credentials.',
+    '1011': 'Invalid SMS user ID.',
+    '1012': 'Invalid recipient mobile number.',
+    '1013': 'SMS API limit reached.',
+    '1014': 'No matching approved SMS template.',
+    '1015': 'SMS content validation failed.',
+    '1016': 'Server IP address is not whitelisted in MRAM panel.',
+};
 
-    const params = new URLSearchParams({
-        api_key: apiKey,
-        type: 'text',
-        contacts: phone880,
-        senderid: senderId,
-        msg: message,
-    });
-
+const callMramEndpoint = async (
+    method: 'POST' | 'GET',
+    params: URLSearchParams
+): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string; rawHint?: string }> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
-        const resp = await fetch('https://sms.mram.com.bd/smsapi', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                Accept: 'text/plain, application/json, */*',
-            },
-            body: params.toString(),
+        const url = method === 'GET'
+            ? `https://sms.mram.com.bd/smsapi?${params.toString()}`
+            : 'https://sms.mram.com.bd/smsapi';
+        const resp = await fetch(url, {
+            method,
+            headers:
+                method === 'POST'
+                    ? {
+                          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                          Accept: 'text/plain, application/json, */*',
+                      }
+                    : { Accept: 'text/plain, application/json, */*' },
+            body: method === 'POST' ? params.toString() : undefined,
             signal: controller.signal,
         });
         const text = (await resp.text()).trim();
         if (!resp.ok) {
-            return { ok: false, errorCode: 'sms_provider_http_error', errorMessage: `SMS provider returned HTTP ${resp.status}.` };
+            return {
+                ok: false,
+                errorCode: 'sms_provider_http_error',
+                errorMessage: `SMS provider returned HTTP ${resp.status}.`,
+                rawHint: `HTTP_${resp.status}`,
+            };
         }
         const upper = text.toUpperCase();
-        // MRAM returns numeric error codes like 1002..1016 on failure, and "SMS SUBMITTED: ID - ..." on success
         if (upper.includes('SMS SUBMITTED') || upper.includes('SUCCESS')) {
             return { ok: true };
         }
-        const codeMatch = text.match(/^(10\d{2})\b/);
-        if (codeMatch) {
+        const codeMatch = text.match(/^\s*(10\d{2})\b/) || text.match(/\b(10\d{2})\b/);
+        if (codeMatch && MRAM_ERROR_MAP[codeMatch[1]] && text.length <= 80 && !upper.includes('SUBMITTED')) {
             const code = codeMatch[1];
-            const errMap: Record<string, string> = {
-                '1002': 'Invalid or unapproved Sender ID.',
-                '1003': 'Unsupported message type.',
-                '1004': 'Message blocked by spam filter.',
-                '1005': 'SMS gateway internal error.',
-                '1006': 'Invalid SMS API key.',
-                '1007': 'Insufficient SMS balance.',
-                '1008': 'Empty SMS message.',
-                '1009': 'Message exceeds maximum length.',
-                '1010': 'SMS daily limit reached.',
-                '1011': 'SMS user account not found.',
-                '1012': 'Invalid recipient mobile number.',
-                '1013': 'SMS account has expired.',
-                '1014': 'Server IP is not whitelisted in SMS panel.',
-                '1015': 'Sender ID is not assigned to this account.',
+            return {
+                ok: false,
+                errorCode: `mram_${code}`,
+                errorMessage: MRAM_ERROR_MAP[code],
+                rawHint: code,
             };
-            return { ok: false, errorCode: `mram_${code}`, errorMessage: errMap[code] || `SMS error code ${code}.` };
         }
-        if (upper.includes('ERROR') || upper.includes('INVALID') || upper.includes('FAIL') || upper.includes('BALANCE')) {
-            return { ok: false, errorCode: 'sms_provider_rejected', errorMessage: 'SMS gateway rejected the request.' };
+        if (upper.includes('ERROR') || upper.includes('INVALID') || upper.includes('FAIL') || upper.includes('BALANCE') || upper.includes('NOT ALLOWED')) {
+            return {
+                ok: false,
+                errorCode: 'sms_provider_rejected',
+                errorMessage: 'SMS gateway rejected the request.',
+                rawHint: text.replace(/[^\w\s:.-]/g, '').slice(0, 60),
+            };
         }
-        // Fallback: non-error 200 response from MRAM (e.g., bare message ID)
-        if (text.length > 0 && text.length <= 160 && !text.includes('<html')) {
+        if (text.length > 0 && text.length <= 160 && !text.toLowerCase().includes('<html')) {
             return { ok: true };
         }
-        return { ok: false, errorCode: 'sms_unexpected_response', errorMessage: 'Unexpected response from SMS gateway.' };
+        return {
+            ok: false,
+            errorCode: 'sms_unexpected_response',
+            errorMessage: 'Unexpected response from SMS gateway.',
+            rawHint: `len_${text.length}`,
+        };
     } catch (err: any) {
         const isAbort = err?.name === 'AbortError';
         return {
             ok: false,
             errorCode: isAbort ? 'sms_timeout' : 'sms_network_error',
             errorMessage: isAbort ? 'SMS gateway timed out.' : 'Unable to reach SMS gateway.',
+            rawHint: isAbort ? 'timeout' : 'network',
         };
     } finally {
         clearTimeout(timer);
     }
 };
 
+const sendMramSms = async (
+    phone880: string,
+    message: string,
+    plainFallbackMessage?: string
+): Promise<{ ok: boolean; errorCode?: string; errorMessage?: string; usedPlainFallback?: boolean }> => {
+    const { apiKey, senderId } = getMramConfig();
+    if (!apiKey || !senderId) {
+        return { ok: false, errorCode: 'sms_not_configured', errorMessage: 'SMS gateway is not configured on the server.' };
+    }
+
+    const buildParams = (msg: string) =>
+        new URLSearchParams({
+            api_key: apiKey,
+            type: 'text',
+            contacts: phone880,
+            senderid: senderId,
+            msg,
+        });
+
+    let result = await callMramEndpoint('POST', buildParams(message));
+
+    // If WebOTP bound text (@domain #code / newline) is rejected by content/spam/template validator, retry once with clean plain text
+    if (
+        !result.ok &&
+        plainFallbackMessage &&
+        plainFallbackMessage !== message &&
+        (result.errorCode === 'mram_1004' || result.errorCode === 'mram_1014' || result.errorCode === 'mram_1015')
+    ) {
+        const retryPlain = await callMramEndpoint('POST', buildParams(plainFallbackMessage));
+        if (retryPlain.ok) {
+            smsDiagState.lastOkAt = new Date().toISOString();
+            return { ok: true, usedPlainFallback: true };
+        }
+        result = retryPlain;
+    }
+
+    // Retry once via GET if POST returned HTTP error or unexpected response
+    if (
+        !result.ok &&
+        (result.errorCode === 'sms_provider_http_error' || result.errorCode === 'sms_unexpected_response')
+    ) {
+        const getTarget = plainFallbackMessage || message;
+        const retryGet = await callMramEndpoint('GET', buildParams(getTarget));
+        if (retryGet.ok) {
+            smsDiagState.lastOkAt = new Date().toISOString();
+            return { ok: true, usedPlainFallback: getTarget !== message };
+        }
+        result = retryGet;
+    }
+
+    if (result.ok) {
+        smsDiagState.lastOkAt = new Date().toISOString();
+        return { ok: true };
+    }
+
+    smsDiagState.lastErrorCode = result.errorCode || 'sms_failed';
+    smsDiagState.lastErrorDetail = result.errorMessage || result.rawHint || 'Failed to send SMS.';
+    smsDiagState.lastErrorAt = new Date().toISOString();
+    console.warn(`[SMS] Send failed: code=${smsDiagState.lastErrorCode} hint=${result.rawHint || 'none'}`);
+    return {
+        ok: false,
+        errorCode: result.errorCode,
+        errorMessage: result.errorMessage,
+    };
+};
+
+const adminPinRateMap = new Map<string, number[]>();
+const ADMIN_PIN_MAX_PER_HOUR = 20;
+
+app.post('/api/auth/verify-admin-pin', (req: express.Request, res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const clientIp = resolveRequestIp(req) || 'unknown';
+    const now = Date.now();
+    const hits = pruneRateWindow(adminPinRateMap, clientIp, now, SMS_HOUR_MS);
+    if (hits.length >= ADMIN_PIN_MAX_PER_HOUR) {
+        return res.status(429).json({ success: false, matched: false, message: 'Too many attempts. Try again later.' });
+    }
+
+    const candidatePin = String(req.body?.pin ?? '').trim();
+    if (!/^\d{4,12}$/.test(candidatePin)) {
+        hits.push(now);
+        adminPinRateMap.set(clientIp, hits);
+        return res.status(400).json({ success: false, matched: false });
+    }
+
+    let expectedPin = stripEnvQuotes(String(process.env.ADMIN_PIN || ''));
+    if (!expectedPin) {
+        try {
+            const dataPath = path.join(__dirname, 'server_data.json');
+            if (fs.existsSync(dataPath)) {
+                const parsed = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
+                const users = Array.isArray(parsed?.users) ? parsed.users : [];
+                const adminRec = users.find((u: any) => u?.role === 'admin' && typeof u?.pin === 'string' && u.pin.trim());
+                if (adminRec) {
+                    expectedPin = String(adminRec.pin).trim();
+                }
+            }
+        } catch {}
+    }
+
+    if (!expectedPin) {
+        return res.json({ success: true, matched: false });
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const matched = safeHexEqual(hashOtpValue(candidatePin, salt), hashOtpValue(expectedPin, salt));
+    if (!matched) {
+        hits.push(now);
+        adminPinRateMap.set(clientIp, hits);
+    }
+    return res.json({ success: true, matched });
+});
+
 app.get('/api/sms/status', (_req: express.Request, res: express.Response) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return res.json({ success: true, configured: isMramSmsConfigured() });
+    return res.json({
+        success: true,
+        configured: isMramSmsConfigured(),
+    });
 });
 
 app.post('/api/sms/send-otp', async (req: express.Request, res: express.Response) => {
@@ -1311,17 +1460,19 @@ app.post('/api/sms/send-otp', async (req: express.Request, res: express.Response
     };
 
     const otpCode = crypto.randomInt(100000, 1000000).toString();
-    const expiryMinutes = purpose === 'reset' ? 30 : 10;
+    const expiryMinutes = 5;
+    const expiryLabel = String(expiryMinutes).padStart(2, '0');
     const otpDomain = resolveWebOtpDomain(req);
     const baseText =
         purpose === 'signup'
-            ? `Protyasha OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`
+            ? `Protasha Digital Portal OTP: ${otpCode}. Valid ${expiryLabel}m. Do not share otp.`
             : purpose === 'device'
-            ? `Protyasha New Device OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`
-            : `Protyasha PIN Reset OTP: ${otpCode}. Valid ${expiryMinutes}m. Do not share.`;
-    const smsText = otpDomain ? `${baseText}\n@${otpDomain} #${otpCode}` : baseText;
+            ? `Protasha Digital Portal New Device OTP: ${otpCode}. Valid ${expiryLabel}m. Do not share otp.`
+            : `Protasha Digital Portal PIN Reset OTP: ${otpCode}. Valid ${expiryLabel}m. Do not share otp.`;
+    const plainText = baseText;
+    const webOtpText = otpDomain ? `${baseText} \n@${otpDomain} #${otpCode}` : baseText;
 
-    const sendRes = await sendMramSms(phone880, smsText);
+    const sendRes = await sendMramSms(phone880, webOtpText, plainText);
     if (!sendRes.ok) {
         return res.status(502).json({
             success: false,
@@ -1809,6 +1960,12 @@ export class ErrorOverlay {}
             res.setHeader('Cache-Control', 'public, max-age=86400');
         }
     };
+    app.use((req: express.Request, res: express.Response, next: express.NextFunction) => {
+        if (/\.php$/i.test(req.path) || /^\/api\/(storage|sms_config)/i.test(req.path)) {
+            return res.status(404).send('Not found');
+        }
+        next();
+    });
     app.use(express.static(staticRoot, {
         setHeaders: (res, filePath) => applyStaticHeaders(res, filePath)
     }));
@@ -1824,7 +1981,7 @@ export class ErrorOverlay {}
         return res.status(404).send('Asset not found');
     });
     app.get('*', (req: express.Request, res: express.Response) => {
-        if (req.path.startsWith('/assets/') || /\.(js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(req.path)) {
+        if (req.path.startsWith('/assets/') || /\.(js|mjs|css|map|php|png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(req.path)) {
             return res.status(404).send('Asset not found');
         }
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

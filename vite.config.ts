@@ -52,7 +52,7 @@ function mirrorDistToHtdocs() {
   };
 }
 
-const BUILD_CACHE_TAG = '298';
+const BUILD_CACHE_TAG = '299';
 
 function cacheBustBuiltIndexHtml() {
   return {
@@ -81,6 +81,8 @@ function downlevelBundleCompatibility() {
           target: ['chrome64', 'firefox67', 'safari11.1'],
           minify: true,
           legalComments: 'none',
+          drop: ['debugger'],
+          pure: ['console.log', 'console.debug', 'console.info'],
         });
         asset.code = transformed.code;
       }
@@ -98,6 +100,7 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      sourcemap: false,
       target: ['chrome64', 'firefox67', 'safari11.1'],
       cssTarget: ['chrome64', 'firefox67', 'safari11.1'],
       chunkSizeWarningLimit: 900,

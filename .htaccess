@@ -11,8 +11,31 @@
   RewriteEngine On
   RewriteRule ^index\.html$ - [L]
   RewriteRule ^firebase-messaging-sw\.js$ - [L]
-  RewriteCond %{REQUEST_URI} (^|/)(assets|src)/ [NC]
+
+  # Route SMS OTP & Admin PIN verification API to PHP backend (works whether root, public/, or dist/ is uploaded)
+  RewriteCond %{DOCUMENT_ROOT}/api/otp_api.php -f
+  RewriteRule ^api/sms/(status|send-otp|verify-otp|consume-token)/?$ api/otp_api.php?action=$1 [L,QSA]
+  RewriteCond %{DOCUMENT_ROOT}/public/api/otp_api.php -f
+  RewriteRule ^api/sms/(status|send-otp|verify-otp|consume-token)/?$ public/api/otp_api.php?action=$1 [L,QSA]
+  RewriteCond %{DOCUMENT_ROOT}/dist/api/otp_api.php -f
+  RewriteRule ^api/sms/(status|send-otp|verify-otp|consume-token)/?$ dist/api/otp_api.php?action=$1 [L,QSA]
+
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{DOCUMENT_ROOT}/api/otp_api.php !-f
+  RewriteCond %{REQUEST_URI} ^(.*/)?api/sms/(status|send-otp|verify-otp|consume-token)/?$ [NC]
+  RewriteRule ^api/sms/(status|send-otp|verify-otp|consume-token)/?$ public/api/otp_api.php?action=$1 [L,QSA]
+
+  RewriteCond %{DOCUMENT_ROOT}/api/otp_api.php -f
+  RewriteRule ^api/auth/verify-admin-pin/?$ api/otp_api.php?action=verify-admin-pin [L,QSA]
+  RewriteCond %{DOCUMENT_ROOT}/public/api/otp_api.php -f
+  RewriteRule ^api/auth/verify-admin-pin/?$ public/api/otp_api.php?action=verify-admin-pin [L,QSA]
+  RewriteCond %{DOCUMENT_ROOT}/dist/api/otp_api.php -f
+  RewriteRule ^api/auth/verify-admin-pin/?$ dist/api/otp_api.php?action=verify-admin-pin [L,QSA]
+
+  # Never rewrite missing files inside assets/, src/, or api/ to index.html
+  RewriteCond %{REQUEST_URI} (^|/)(assets|src|api)/ [NC]
   RewriteRule ^ - [L]
+
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteRule ^ index.html [L,QSA]
@@ -32,3 +55,14 @@
     Header set Cache-Control "no-cache, must-revalidate, max-age=0"
   </FilesMatch>
 </IfModule>
+
+<FilesMatch "(^\.env|^\.git|\.(map|log|bak|sql|rules|lock)$|^(sms_config\.php|sms_config\.example\.php|server_data\.json|package\.json|package-lock\.json|tsconfig\.json|firebase-applet-config\.json|firebase-blueprint\.json)$)">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+Options -Indexes

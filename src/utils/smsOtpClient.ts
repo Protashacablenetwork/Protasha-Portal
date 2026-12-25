@@ -59,27 +59,62 @@ function mapSmsErrorMessage(code: string | undefined, retryAfterSec?: number): {
         bn: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নাম্বার (01XXXXXXXXX) লিখুন।',
         en: 'Please enter a valid 11-digit Bangladesh mobile number (01XXXXXXXXX).',
       };
+    case 'mram_1002':
+      return {
+        bn: 'MRAM Sender ID ভুল বা অনুমোদিত নয় (Code: 1002)।',
+        en: 'MRAM Sender ID not found or not approved (Code: 1002).',
+      };
+    case 'mram_1003':
+      return {
+        bn: 'MRAM API পাওয়া যায়নি বা API Key ভুল (Code: 1003)। Secrets-এ API Key পুনরায় চেক করুন।',
+        en: 'MRAM API not found or invalid API Key (Code: 1003). Check Secrets.',
+      };
+    case 'mram_1004':
+      return {
+        bn: 'মেসেজটি MRAM স্প্যাম ফিল্টারে ব্লক হয়েছে (Code: 1004)।',
+        en: 'Message flagged as SPAM by MRAM gateway (Code: 1004).',
+      };
+    case 'mram_1005':
+    case 'mram_1006':
+      return {
+        bn: `MRAM SMS সার্ভারে সাময়িক সমস্যা হয়েছে (Code: ${code.replace('mram_', '')})। কিছুক্ষণ পর চেষ্টা করুন।`,
+        en: `MRAM SMS gateway internal error (Code: ${code.replace('mram_', '')}).`,
+      };
     case 'mram_1007':
       return {
-        bn: 'MRAM SMS অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই। ব্যালেন্স রিচার্জ করুন।',
-        en: 'Insufficient MRAM SMS balance. Please recharge your SMS account.',
+        bn: 'MRAM SMS অ্যাকাউন্টে পর্যাপ্ত ব্যালেন্স নেই (Code: 1007)। ব্যালেন্স রিচার্জ করুন।',
+        en: 'Insufficient MRAM SMS balance (Code: 1007). Please recharge.',
       };
-    case 'mram_1002':
-    case 'mram_1015':
+    case 'mram_1010':
+    case 'mram_1011':
       return {
-        bn: 'SMS Sender ID অনুমোদিত নয় বা ভুল। অনুগ্রহ করে অ্যাপ্রুভড Sender ID যাচাই করুন।',
-        en: 'SMS Sender ID is invalid or not approved.',
+        bn: `MRAM অ্যাকাউন্ট তথ্য বা API Key সঠিক নয় (Code: ${code.replace('mram_', '')})।`,
+        en: `Invalid MRAM credentials (Code: ${code.replace('mram_', '')}).`,
       };
-    case 'mram_1006':
+    case 'mram_1012':
+      return {
+        bn: 'প্রাপকের মোবাইল নাম্বারটি MRAM গ্রহণ করেনি (Code: 1012)।',
+        en: 'Invalid recipient mobile number (Code: 1012).',
+      };
     case 'mram_1013':
       return {
-        bn: 'SMS API Key ভুল বা অ্যাকাউন্টের মেয়াদ শেষ হয়েছে।',
-        en: 'SMS API Key is invalid or account expired.',
+        bn: 'MRAM দৈনিক/API সীমা পূর্ণ হয়েছে (Code: 1013)।',
+        en: 'MRAM API limit reached (Code: 1013).',
       };
     case 'mram_1014':
       return {
-        bn: 'MRAM প্যানেলে সার্ভার IP অনুমতিপ্রাপ্ত নয়।',
-        en: 'Server IP is not whitelisted in the MRAM SMS panel.',
+        bn: 'MRAM প্যানেলে মেসেজ টেমপ্লেট অনুমোদিত নেই (Code: 1014)।',
+        en: 'No matching approved SMS template in MRAM panel (Code: 1014).',
+      };
+    case 'mram_1015':
+      return {
+        bn: 'মেসেজের ফরম্যাট MRAM ভ্যালিডেশনে বাতিল হয়েছে (Code: 1015)।',
+        en: 'SMS content validation failed on MRAM gateway (Code: 1015).',
+      };
+    case 'mram_1016':
+      return {
+        bn: 'MRAM প্যানেলে সার্ভার IP হোয়াইটলিস্ট করা নেই (Code: 1016)। MRAM সাপোর্টে IP অনুমতি নিন।',
+        en: 'Server IP is not whitelisted in MRAM panel (Code: 1016).',
       };
     case 'sms_timeout':
     case 'sms_network_error':
@@ -89,8 +124,12 @@ function mapSmsErrorMessage(code: string | undefined, retryAfterSec?: number): {
       };
     default:
       return {
-        bn: 'SMS OTP পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
-        en: 'Failed to send SMS OTP. Please try again.',
+        bn: code
+          ? `SMS OTP পাঠানো যায়নি (${code})। অনুগ্রহ করে আবার চেষ্টা করুন।`
+          : 'SMS OTP পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',
+        en: code
+          ? `Failed to send SMS OTP (${code}). Please try again.`
+          : 'Failed to send SMS OTP. Please try again.',
       };
   }
 }
@@ -111,7 +150,7 @@ export async function sendSmsOtp(
       return {
         success: true,
         cooldownSec: Number(data.cooldownSec || 30),
-        expiresInSec: Number(data.expiresInSec || (purpose === 'reset' ? 1800 : 600)),
+        expiresInSec: Number(data.expiresInSec || 300),
         maskedPhone: String(data.maskedPhone || phone),
         messageBn:
           purpose === 'device'
