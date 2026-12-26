@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.9.9';
-export const CURRENT_BUILD_NUMBER = 299;
+export const CURRENT_APP_VERSION = '2.9.10';
+export const CURRENT_BUILD_NUMBER = 300;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -27,20 +27,18 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-25',
-  titleBn: 'নিরাপত্তা জোরদার, OTP উন্নতি ও Firestore স্থিতিশীলতা আপডেট',
-  titleEn: 'Security Hardening, SMS OTP Polish & Firestore Stability Update',
+  releaseDate: '2026-12-26',
+  titleBn: 'স্টাফ হাজিরা অপশন ও সার্ভার কনফিগ লোডিং সমাধান আপডেট',
+  titleEn: 'Staff Attendance & Static Config Loading Fix',
   featuresBn: [
-    'ফ্রন্টএন্ড কোড থেকে হার্ডকোড করা অ্যাডমিন পিন সরিয়ে সার্ভার-সাইড যাচাই ও হিডেন সোর্স-ম্যাপ চালু করা হয়েছে',
-    'SMS OTP বার্তা ছোট, নির্ভুল ও ০৫ মিনিট মেয়াদে আপডেট করা হয়েছে',
-    'যেকোনো নতুন ডিভাইসে প্রথম লগইনে অটো-ভেরিফাই SMS OTP চালু করা হয়েছে',
-    'Firestore রাইট-স্ট্রিম (da08) এরর স্থায়ীভাবে সমাধান করা হয়েছে'
+    'সার্ভার থেকে firebase-applet-config.json ব্লক হওয়ার ত্রুটি (.htaccess/nginx) সমাধান করা হয়েছে',
+    'স্টাফদের নিজের আজকের হাজিরা ৫ মিনিটের মধ্যে Undo/মুছা ও ত্রুটি বার্তা দেখা ঠিক করা হয়েছে',
+    'সব মডাল ও পোর্টালে অটো-রিট্রাই এবং হাজিরা লোডিং স্পিনার যুক্ত করা হয়েছে'
   ],
   featuresEn: [
-    'Removed hardcoded admin PIN from frontend bundle with server-side verification and disabled source maps',
-    'Shortened SMS OTP messages with corrected spelling and 5-minute validity',
-    'Enabled auto-verified SMS OTP on first-time logins from any new device',
-    'Resolved Firestore PersistentWriteStream handshake error (ID: da08)'
+    'Fixed server 403 block on firebase-applet-config.json causing boot and Attendance load errors',
+    'Fixed staff own-attendance undo/delete within the 5-minute window and added clear error feedback',
+    'Enabled lazy-load auto-retry across all portals/modals and loading indicator for Attendance'
   ]
 };
 

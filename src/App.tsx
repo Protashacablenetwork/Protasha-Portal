@@ -126,117 +126,117 @@ const triggerConfetti = (opts: Record<string, any>) => {
     .catch(() => {});
 };
 
-// On-demand lazy chunks for heavy views, modals, and sub-portals (fast mobile boot)
-const TransactionDetailPage = React.lazy(() =>
+// On-demand lazy chunks for heavy views, modals, and sub-portals (fast mobile boot with automatic retry)
+const TransactionDetailPage = lazyWithRetry(() =>
   import('./components/TransactionDetailPage').then((m) => ({ default: m.TransactionDetailPage }))
 );
-const ReceiptModal = React.lazy(() =>
+const ReceiptModal = lazyWithRetry(() =>
   import('./components/ReceiptModal').then((m) => ({ default: m.ReceiptModal }))
 );
-const EntryModal = React.lazy(() =>
+const EntryModal = lazyWithRetry(() =>
   import('./components/EntryModal').then((m) => ({ default: m.EntryModal }))
 );
-const NotificationsModal = React.lazy(() =>
+const NotificationsModal = lazyWithRetry(() =>
   import('./components/NotificationsModal').then((m) => ({ default: m.NotificationsModal }))
 );
-const NotificationDetailModal = React.lazy(() =>
+const NotificationDetailModal = lazyWithRetry(() =>
   import('./components/NotificationDetailModal').then((m) => ({ default: m.NotificationDetailModal }))
 );
-const ServiceNoticeModal = React.lazy(() =>
+const ServiceNoticeModal = lazyWithRetry(() =>
   import('./components/ServiceNoticeModal').then((m) => ({ default: m.ServiceNoticeModal }))
 );
-const ProfileView = React.lazy(() =>
+const ProfileView = lazyWithRetry(() =>
   import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
 );
-const RecycleBinModal = React.lazy(() =>
+const RecycleBinModal = lazyWithRetry(() =>
   import('./components/RecycleBinModal').then((m) => ({ default: m.RecycleBinModal }))
 );
-const AuditLogModal = React.lazy(() =>
+const AuditLogModal = lazyWithRetry(() =>
   import('./components/AuditLogModal').then((m) => ({ default: m.AuditLogModal }))
 );
-const FooterSettingsModal = React.lazy(() =>
+const FooterSettingsModal = lazyWithRetry(() =>
   import('./components/FooterSettingsModal').then((m) => ({ default: m.FooterSettingsModal }))
 );
-const LoginThemeManagerModal = React.lazy(() =>
+const LoginThemeManagerModal = lazyWithRetry(() =>
   import('./components/LoginThemeManagerModal').then((m) => ({ default: m.LoginThemeManagerModal }))
 );
-const UiDesignManagerModal = React.lazy(() =>
+const UiDesignManagerModal = lazyWithRetry(() =>
   import('./components/UiDesignManagerModal').then((m) => ({ default: m.UiDesignManagerModal }))
 );
-const ChangePinModal = React.lazy(() =>
+const ChangePinModal = lazyWithRetry(() =>
   import('./components/ChangePinModal').then((m) => ({ default: m.ChangePinModal }))
 );
-const ReportModal = React.lazy(() =>
+const ReportModal = lazyWithRetry(() =>
   import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
 );
-const ComprehensiveReportModal = React.lazy(() =>
+const ComprehensiveReportModal = lazyWithRetry(() =>
   import('./components/ComprehensiveReportModal').then((m) => ({ default: m.ComprehensiveReportModal }))
 );
-const BannerManagerModal = React.lazy(() =>
+const BannerManagerModal = lazyWithRetry(() =>
   import('./components/BannerManagerModal').then((m) => ({ default: m.BannerManagerModal }))
 );
-const HeroCoverEditorModal = React.lazy(() =>
+const HeroCoverEditorModal = lazyWithRetry(() =>
   import('./components/HeroCoverEditorModal').then((m) => ({ default: m.HeroCoverEditorModal }))
 );
-const ChannelManagerModal = React.lazy(() =>
+const ChannelManagerModal = lazyWithRetry(() =>
   import('./components/ChannelManagerModal').then((m) => ({ default: m.ChannelManagerModal }))
 );
-const UserManagementModal = React.lazy(() =>
+const UserManagementModal = lazyWithRetry(() =>
   import('./components/UserManagementModal').then((m) => ({ default: m.UserManagementModal }))
 );
-const WeatherModal = React.lazy(() =>
+const WeatherModal = lazyWithRetry(() =>
   import('./components/WeatherModal').then((m) => ({ default: m.WeatherModal }))
 );
-const PrayerTimesModal = React.lazy(() =>
+const PrayerTimesModal = lazyWithRetry(() =>
   import('./components/PrayerTimesModal').then((m) => ({ default: m.PrayerTimesModal }))
 );
-const StaffManagerModal = React.lazy(() =>
+const StaffManagerModal = lazyWithRetry(() =>
   import('./components/StaffManagerModal').then((m) => ({ default: m.StaffManagerModal }))
 );
-const ServiceManagerModal = React.lazy(() =>
+const ServiceManagerModal = lazyWithRetry(() =>
   import('./components/ServiceManagerModal').then((m) => ({ default: m.ServiceManagerModal }))
 );
-const SystemLockPopup = React.lazy(() =>
+const SystemLockPopup = lazyWithRetry(() =>
   import('./components/SystemLockPopup').then((m) => ({ default: m.SystemLockPopup }))
 );
-const QuickHisabModal = React.lazy(() =>
+const QuickHisabModal = lazyWithRetry(() =>
   import('./components/QuickHisabModal').then((m) => ({ default: m.QuickHisabModal }))
 );
-const DriveBackupModal = React.lazy(() =>
+const DriveBackupModal = lazyWithRetry(() =>
   import('./components/DriveBackupModal').then((m) => ({ default: m.DriveBackupModal }))
 );
-const SupportTicketModal = React.lazy(() =>
+const SupportTicketModal = lazyWithRetry(() =>
   import('./components/SupportTicketModal').then((m) => ({ default: m.SupportTicketModal }))
 );
-const PublicTicketTracker = React.lazy(() =>
+const PublicTicketTracker = lazyWithRetry(() =>
   import('./components/PublicTicketTracker').then((m) => ({ default: m.PublicTicketTracker }))
 );
-const StaffAttendanceModal = React.lazy(() =>
+const StaffAttendanceModal = lazyWithRetry(() =>
   import('./components/StaffAttendanceModal').then((m) => ({ default: m.StaffAttendanceModal }))
 );
-const AdminPopupNoticeModal = React.lazy(() =>
+const AdminPopupNoticeModal = lazyWithRetry(() =>
   import('./components/AdminPopupNoticeModal').then((m) => ({ default: m.AdminPopupNoticeModal }))
 );
-const UserPopupNoticeModal = React.lazy(() =>
+const UserPopupNoticeModal = lazyWithRetry(() =>
   import('./components/UserPopupNoticeModal').then((m) => ({ default: m.UserPopupNoticeModal }))
 );
-const AiAssistantModal = React.lazy(() =>
+const AiAssistantModal = lazyWithRetry(() =>
   import('./components/AiAssistantModal').then((m) => ({ default: m.AiAssistantModal }))
 );
-const AppGuideModal = React.lazy(() =>
+const AppGuideModal = lazyWithRetry(() =>
   import('./components/AppGuideModal').then((m) => ({ default: m.AppGuideModal }))
 );
-const HelpCenterModal = React.lazy(() =>
+const HelpCenterModal = lazyWithRetry(() =>
   import('./components/HelpCenterModal').then((m) => ({ default: m.HelpCenterModal }))
 );
-const InAppUpdatePopup = React.lazy(() =>
+const InAppUpdatePopup = lazyWithRetry(() =>
   import('./components/InAppUpdatePopup').then((m) => ({ default: m.InAppUpdatePopup }))
 );
 import type { AiEntryPayload } from './components/AiAssistantModal';
-const AyByayPortal = React.lazy(() =>
+const AyByayPortal = lazyWithRetry(() =>
   import('./portals/ayByay/App').then((m) => ({ default: m.AyByayPortal }))
 );
-const BillManagerPortal = React.lazy(() =>
+const BillManagerPortal = lazyWithRetry(() =>
   import('./portals/billManager/BillManagerPortal').then((m) => ({ default: m.BillManagerPortal }))
 );
 import type { WeatherData, DistrictInfo } from './utils/weatherService';
@@ -249,6 +249,7 @@ import {
   canModifySupportTicket,
   canModifyTransaction,
   getActorStamp,
+  getStaffAttendanceLockState,
   hasSubAdminPermission,
   isTransactionOwner,
   isLoggedInSession,
@@ -266,6 +267,7 @@ import {
   isStaffOrAdminUser,
   normalizeAttendanceRecord,
   readCachedStaffLinks,
+  resolveStaffForLoginUser,
   sanitizeAttendanceForRules,
   syncAccountProfileEverywhere,
   syncMainLoginStaffSession,
@@ -6665,13 +6667,50 @@ export default function App() {
   const handleDeleteAttendance = async (recordId: string) => {
     const existing = attendanceRecords.find((r) => r.id === recordId);
     if (user?.role !== 'admin') {
-      if (!existing || !canModifyOwnedRecord(existing, user, 'staffAttendance').allowed) {
-        showAppToast(
-          lang === 'bn' ? 'মোছার অনুমতি নেই' : 'Delete Denied',
-          lang === 'bn' ? 'অন্যের বা ৩০ মিনিট অতিক্রান্ত হাজিরা মোছা যাবে না।' : 'Cannot delete others or expired attendance.',
-          'amber'
-        );
+      if (!existing) {
         return;
+      }
+      if (user?.role === 'sub-admin') {
+        if (!canModifyOwnedRecord(existing, user, 'staffAttendance').allowed) {
+          showAppToast(
+            lang === 'bn' ? 'মোছার অনুমতি নেই' : 'Delete Denied',
+            lang === 'bn' ? 'অন্যের বা ৩০ মিনিট অতিক্রান্ত হাজিরা মোছা যাবে না।' : 'Cannot delete others or expired attendance.',
+            'amber'
+          );
+          throw new Error('Permission denied');
+        }
+      } else {
+        // Regular logged-in staff or dedicated staff PIN session: allow clearing own today's record within 5 minutes
+        const nowDate = new Date();
+        const todayIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+        const activeStaffList = deduplicateStaffAccounts(staffAccounts.filter(isActualStaffAccount), staffLinks);
+        let ownStaff = findMatchedStaffForUser(user, activeStaffList, staffLinks);
+        if (!ownStaff) {
+          try {
+            const rawSession = sessionStorage.getItem('protyasha_support_staff_session');
+            if (rawSession) {
+              const sess = JSON.parse(rawSession) as { staffId?: string; phone?: string; name?: string };
+              ownStaff = resolveStaffForLoginUser(
+                { id: sess.staffId, phone: sess.phone, name: sess.name },
+                activeStaffList,
+                staffLinks
+              );
+            }
+          } catch {}
+        }
+        const resolver = buildAttendanceResolver(activeStaffList, staffAccounts, staffLinks, loginUsers);
+        const isOwnRecord = Boolean(ownStaff && resolver.doesRecordBelongToStaff(existing, ownStaff));
+        const lockState = getStaffAttendanceLockState(existing, false, Date.now());
+        if (!isOwnRecord || existing.date !== todayIso || lockState.locked) {
+          showAppToast(
+            lang === 'bn' ? 'মোছার অনুমতি নেই' : 'Delete Denied',
+            lang === 'bn'
+              ? 'শুধুমাত্র নিজের আজকের হাজিরা ৫ মিনিটের মধ্যে পরিবর্তন বা মুছতে পারবেন।'
+              : 'You can only undo your own today’s attendance within 5 minutes.',
+            'amber'
+          );
+          throw new Error('Permission denied');
+        }
       }
     }
 
@@ -7975,11 +8014,26 @@ export default function App() {
 
         <React.Suspense
           fallback={
-            isUserManagementOpen ? (
+            isUserManagementOpen ||
+            isStaffAttendanceOpen ||
+            isSupportTicketsOpen ||
+            isStaffManagerOpen ||
+            isQuickHisabOpen ||
+            isAppReportOpen ||
+            isServiceManagerOpen ||
+            isAuditLogOpen ||
+            isRecycleBinOpen ||
+            isDriveBackupOpen ? (
               <div className="fixed inset-0 z-[75] flex flex-col items-center justify-center gap-2 bg-slate-50/95 dark:bg-slate-950/95 text-slate-500">
                 <div className="w-8 h-8 rounded-full border-3 border-rose-500/25 border-t-[#E52E2E] animate-spin" />
                 <span className="text-xs font-bold">
-                  {lang === 'bn' ? 'ব্যবহারকারী তালিকা লোড হচ্ছে...' : 'Loading user list...'}
+                  {isStaffAttendanceOpen
+                    ? lang === 'bn'
+                      ? 'স্টাফ হাজিরা লোড হচ্ছে...'
+                      : 'Loading staff attendance...'
+                    : lang === 'bn'
+                      ? 'লোড হচ্ছে...'
+                      : 'Loading...'}
                 </span>
               </div>
             ) : null

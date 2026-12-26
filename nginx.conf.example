@@ -18,7 +18,7 @@ server {
     location ~* ^/api/(storage/|sms_config) {
         return 403;
     }
-    location ~* (\.map|\.log|\.bak|\.sql|\.rules|server_data\.json|package\.json|firebase-applet-config\.json)$ {
+    location ~* (\.map|\.log|\.bak|\.sql|\.rules|server_data\.json|package\.json)$ {
         return 403;
     }
 

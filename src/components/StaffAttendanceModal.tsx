@@ -32,7 +32,7 @@ import {
   Eye,
   EyeOff
 } from 'lucide-react';
-import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, onSnapshot } from 'firebase/firestore';
 import { db, isCloudQuotaError, safeSetDoc } from '../utils/firebase';
 import {
   AppUser,
@@ -46,7 +46,7 @@ import {
 } from '../types';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
-import { showConfirm } from '../utils/uiFeedback';
+import { showConfirm, showToast } from '../utils/uiFeedback';
 import {
   canModifyOwnedRecord,
   formatRemainingCountdown,
@@ -143,7 +143,7 @@ const getCurrentTimeLabel = () => {
 };
 
 const sanitizeRecordId = (staffId: string, date: string) => {
-  const safeStaff = (staffId || 'staff').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || 'staff';
+  const safeStaff = (staffId || 'staff').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'staff';
   const safeDate = (date || '').replace(/[^0-9-]/g, '').slice(0, 16);
   return `${safeStaff}_${safeDate}`;
 };
@@ -1514,6 +1514,22 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         text: isBn
           ? `${staff.name}-এর ${record.date === todayIso ? 'আজকের' : record.date} হাজিরা মুছে ফেলা হয়েছে।`
           : `Cleared attendance for ${staff.name}.`
+      });
+    } catch (err) {
+      const errCode = String((err as any)?.code || '').toLowerCase();
+      setDailyFeedback({
+        type: 'error',
+        text: isCloudQuotaError(err)
+          ? isBn
+            ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় হাজিরা মুছা যায়নি।'
+            : 'Firestore daily write quota exceeded — could not clear attendance.'
+          : errCode === 'permission-denied' || String((err as any)?.message || '').toLowerCase().includes('permission')
+            ? isBn
+              ? 'অনুমতি বা সময়সীমা শেষ হওয়ায় এই হাজিরা মুছা যাবে না।'
+              : 'Permission denied or lock window expired — could not clear attendance.'
+            : isBn
+              ? 'হাজিরা মুছতে সমস্যা হয়েছে — ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
+              : 'Failed to clear attendance. Please check your connection and retry.'
       });
     } finally {
       setIsDeletingDailyId(null);
@@ -3121,19 +3137,53 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                                 destructive: true,
                               });
                               if (!ok) return;
-                              const liveNow = Date.now();
-                              if (isSubAdmin) {
-                                if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', liveNow).allowed) {
-                                  return;
+                              try {
+                                const liveNow = Date.now();
+                                if (isSubAdmin) {
+                                  if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', liveNow).allowed) {
+                                    showToast(
+                                      isBn
+                                        ? '৩০ মিনিট সময় শেষ বা অন্য কারো ছুটির এন্ট্রি মুছা যাবে না।'
+                                        : '30-minute window expired or cannot delete another user record.',
+                                      'error'
+                                    );
+                                    return;
+                                  }
+                                } else {
+                                  const liveLock = getStaffAttendanceLockState(rec, isAdmin, liveNow);
+                                  if (!canModifyStaffOnDate(rec.staffId, rec.date) || (!isAdmin && liveLock.locked)) {
+                                    showToast(
+                                      isBn
+                                        ? '৫ মিনিট সময় শেষ হওয়ায় বা অনুমতির অভাবে ছুটির এন্ট্রি মুছা যাবে না।'
+                                        : '5-minute window expired or permission denied.',
+                                      'error'
+                                    );
+                                    return;
+                                  }
                                 }
-                              } else {
-                                const liveLock = getStaffAttendanceLockState(rec, isAdmin, liveNow);
-                                if (!canModifyStaffOnDate(rec.staffId, rec.date) || (!isAdmin && liveLock.locked)) {
-                                  return;
-                                }
+                                await onDeleteAttendance(rec.id);
+                                sounds.playSuccess();
+                                showToast(
+                                  isBn ? 'ছুটির এন্ট্রি মুছে ফেলা হয়েছে।' : 'Leave entry cleared.',
+                                  'info'
+                                );
+                              } catch (err) {
+                                const errCode = String((err as any)?.code || '').toLowerCase();
+                                showToast(
+                                  isCloudQuotaError(err)
+                                    ? isBn
+                                      ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় ছুটির এন্ট্রি মুছা যায়নি।'
+                                      : 'Firestore daily write quota exceeded — could not delete leave entry.'
+                                    : errCode === 'permission-denied' || String((err as any)?.message || '').toLowerCase().includes('permission')
+                                      ? isBn
+                                        ? 'অনুমতি না থাকায় ছুটির এন্ট্রি মুছা যায়নি।'
+                                        : 'Permission denied — could not delete leave entry.'
+                                      : isBn
+                                        ? 'ছুটির এন্ট্রি মুছতে সমস্যা হয়েছে — আবার চেষ্টা করুন।'
+                                        : 'Failed to delete leave entry. Please try again.',
+                                  'error'
+                                );
                               }
-                              await onDeleteAttendance(rec.id);
-                              sounds.playSuccess();
                             }}
                             className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
                             title={isBn ? 'মুছুন' : 'Delete'}
@@ -3194,7 +3244,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
             const rec = normalizedAttendanceRecords.find((r) => r.id === recordId);
             if (isSubAdmin && rec) {
               if (!hasSubAdminAttendancePerm || !canModifyOwnedRecord(rec, user, 'staffAttendance', Date.now()).allowed) {
-                return;
+                throw new Error('Permission denied');
               }
             } else if (!isAdmin && rec) {
               const liveLock = getStaffAttendanceLockState(rec, false, Date.now());
@@ -3202,7 +3252,7 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
                 Boolean(matchedOwnStaff) &&
                 displayAttendanceResolver.doesRecordBelongToStaff(rec, matchedOwnStaff!);
               if (rec.date !== todayIso || !belongsToOwn || liveLock.locked) {
-                return;
+                throw new Error('Permission denied');
               }
             }
             await onDeleteAttendance(recordId);

@@ -22,7 +22,7 @@ import {
 } from '../types';
 import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
-import { showConfirm } from '../utils/uiFeedback';
+import { showConfirm, showToast } from '../utils/uiFeedback';
 import { normalizePersonName } from '../utils/ownerDueSync';
 import { normalizeAttendanceRecord, pickPreferredAttendanceRecord } from '../utils/staffSync';
 
@@ -422,6 +422,29 @@ export const StaffAttendanceDetailView: React.FC<StaffAttendanceDetailViewProps>
     try {
       await onDeleteAttendance(record.id);
       sounds.playSuccess();
+      showToast(
+        isBn ? 'হাজিরা রেকর্ডটি মুছে ফেলা হয়েছে।' : 'Attendance entry cleared.',
+        'info'
+      );
+    } catch (err) {
+      const errCode = String((err as any)?.code || '').toLowerCase();
+      const errMsg = String((err as any)?.message || '').toLowerCase();
+      const isQuota = errCode === 'resource-exhausted' || errMsg.includes('quota');
+      const isPerm = errCode === 'permission-denied' || errMsg.includes('permission');
+      showToast(
+        isQuota
+          ? isBn
+            ? 'ফায়ারবেস দৈনিক কোটা শেষ হওয়ায় হাজিরা মুছা যায়নি।'
+            : 'Firestore daily write quota exceeded — could not clear attendance.'
+          : isPerm
+            ? isBn
+              ? 'অনুমতি বা সময়সীমা শেষ হওয়ায় এই হাজিরা মুছা যাবে না।'
+              : 'Permission denied or lock window expired — could not clear attendance.'
+            : isBn
+              ? 'হাজিরা মুছতে সমস্যা হয়েছে — ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।'
+              : 'Failed to clear attendance. Please check your connection and retry.',
+        'error'
+      );
     } finally {
       setIsDeletingId(null);
     }

@@ -61,7 +61,7 @@
 </IfModule>
 
 # Block direct access to sensitive config, source, environment, and data files
-<FilesMatch "(^\.env|^\.git|\.(map|log|bak|sql|ts|tsx|rules|lock)$|^(sms_config\.php|sms_config\.example\.php|server_data\.json|package\.json|package-lock\.json|tsconfig\.json|firebase-applet-config\.json|firebase-blueprint\.json)$)">
+<FilesMatch "(^\.env|^\.git|\.(map|log|bak|sql|ts|tsx|rules|lock)$|^(sms_config\.php|sms_config\.example\.php|server_data\.json|package\.json|package-lock\.json|tsconfig\.json|firebase-blueprint\.json)$)">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
