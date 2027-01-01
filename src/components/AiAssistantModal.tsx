@@ -41,6 +41,20 @@ import { collection, getDocs, getDoc, doc } from 'firebase/firestore';
 import { safeStorage } from '../utils/safeStorage';
 import { useSubViewBack } from '../utils/useSubViewBack';
 import {
+  fetchAyByayTransactionsFromSheet,
+  fetchInventoryFromSheet,
+  isInventorySheetFirstReadActive,
+  isTxSheetFirstReadActive,
+  loadCachedSheetInvItems,
+  loadCachedSheetInvLogs,
+  loadCachedSheetTransactions
+} from '../utils/ayByaySheetSync';
+import {
+  fetchAttendanceFromSheet,
+  isAttendanceSheetFirstReadActive,
+  loadCachedAttendanceRecords
+} from '../utils/attendanceSheetSync';
+import {
   runSmartAccountingAssistant,
   buildWholeAppAiSnapshot,
   BillCustomerHint,
@@ -372,18 +386,37 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         });
 
       const currentYM = getLocalYearMonth();
-      const [aySnap, salSnap, qSummarySnap, invSnap, invLogSnap, attSnap] = await Promise.all([
-        getDocs(collection(staffDb, 'ay_byay_transactions')).catch(() => null),
+      const useSheetTx = isTxSheetFirstReadActive();
+      const useSheetInv = isInventorySheetFirstReadActive();
+      const useSheetAtt = isAttendanceSheetFirstReadActive();
+
+      const [aySnap, sheetTxRes, salSnap, qSummarySnap, invSnap, invLogSnap, sheetInvRes, attSnap, sheetAttRes] = await Promise.all([
+        useSheetTx ? Promise.resolve(null) : getDocs(collection(staffDb, 'ay_byay_transactions')).catch(() => null),
+        useSheetTx ? fetchAyByayTransactionsFromSheet().catch(() => null) : Promise.resolve(null),
         getDocs(collection(staffDb, 'ay_byay_salaries')).catch(() => null),
         getDoc(doc(db, 'settings', 'quick_hisab_summary')).catch(() => null),
-        getDocs(collection(staffDb, 'ay_byay_inventory')).catch(() => null),
-        getDocs(collection(staffDb, 'ay_byay_inventory_logs')).catch(() => null),
-        getDocs(collection(db, 'staff_attendance')).catch(() => null),
+        useSheetInv ? Promise.resolve(null) : getDocs(collection(staffDb, 'ay_byay_inventory')).catch(() => null),
+        useSheetInv ? Promise.resolve(null) : getDocs(collection(staffDb, 'ay_byay_inventory_logs')).catch(() => null),
+        useSheetInv ? fetchInventoryFromSheet().catch(() => null) : Promise.resolve(null),
+        useSheetAtt ? Promise.resolve(null) : getDocs(collection(db, 'staff_attendance')).catch(() => null),
+        useSheetAtt ? fetchAttendanceFromSheet().catch(() => null) : Promise.resolve(null),
       ]);
 
       if (!isMountedRef.current) return;
 
-      if (aySnap) {
+      if (useSheetTx) {
+        const sourceTx = sheetTxRes?.ok ? sheetTxRes.transactions : loadCachedSheetTransactions();
+        if (sourceTx.length > 0) {
+          setAyByayTxns(sourceTx.filter((t: any) => t && !t.isDeleted && (!t.source || t.source === 'ay-byay')));
+        } else {
+          try {
+            const cached = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
+            if (Array.isArray(cached)) {
+              setAyByayTxns(cached.filter((t: any) => t && !t.isDeleted && (!t.source || t.source === 'ay-byay')));
+            }
+          } catch {}
+        }
+      } else if (aySnap) {
         const rows: any[] = [];
         aySnap.forEach((d) => {
           const data = d.data() as any;
@@ -421,24 +454,52 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         setQuickSummaryDoc(qSummarySnap.data());
       }
 
-      if (invSnap) {
-        const invRows: any[] = [];
-        invSnap.forEach((d) => invRows.push({ id: d.id, ...d.data() }));
-        setInventoryItems(invRows);
+      if (useSheetInv) {
+        const items = sheetInvRes?.ok ? sheetInvRes.items : loadCachedSheetInvItems();
+        const logs = sheetInvRes?.ok ? sheetInvRes.logs : loadCachedSheetInvLogs();
+        if (items.length > 0) {
+          setInventoryItems(items);
+        } else {
+          try {
+            const cachedInv = JSON.parse(safeStorage.getItem('isp_cache_inventory') || '[]');
+            if (Array.isArray(cachedInv)) setInventoryItems(cachedInv);
+          } catch {}
+        }
+        if (logs.length > 0) {
+          setInventoryLogs(logs);
+        } else {
+          try {
+            const cachedLogs = JSON.parse(safeStorage.getItem('isp_cache_inventory_logs') || '[]');
+            if (Array.isArray(cachedLogs)) setInventoryLogs(cachedLogs);
+          } catch {}
+        }
       } else {
-        try {
-          const cachedInv = JSON.parse(safeStorage.getItem('isp_cache_inventory') || '[]');
-          if (Array.isArray(cachedInv)) setInventoryItems(cachedInv);
-        } catch {}
+        if (invSnap) {
+          const invRows: any[] = [];
+          invSnap.forEach((d) => invRows.push({ id: d.id, ...d.data() }));
+          setInventoryItems(invRows);
+        } else {
+          try {
+            const cachedInv = JSON.parse(safeStorage.getItem('isp_cache_inventory') || '[]');
+            if (Array.isArray(cachedInv)) setInventoryItems(cachedInv);
+          } catch {}
+        }
+
+        if (invLogSnap) {
+          const logRows: any[] = [];
+          invLogSnap.forEach((d) => logRows.push({ id: d.id, ...d.data() }));
+          setInventoryLogs(logRows);
+        }
       }
 
-      if (invLogSnap) {
-        const logRows: any[] = [];
-        invLogSnap.forEach((d) => logRows.push({ id: d.id, ...d.data() }));
-        setInventoryLogs(logRows);
-      }
-
-      if (attSnap) {
+      if (useSheetAtt) {
+        const sheetRows = sheetAttRes?.ok ? sheetAttRes.records : loadCachedAttendanceRecords();
+        if (sheetRows.length > 0) {
+          setAttendanceRecords(sheetRows);
+        } else if (attendanceRecordsProp.length > 0) {
+          setAttendanceRecords(attendanceRecordsProp);
+        }
+      } else if (attSnap) {
         const attRows: any[] = [];
         attSnap.forEach((d) => attRows.push({ id: d.id, ...d.data() }));
         setAttendanceRecords(attRows);

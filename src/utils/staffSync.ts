@@ -16,6 +16,8 @@ import {
   normalizePersonName,
   setNonStaffUserRefs
 } from './ownerDueSync';
+import { deleteStaffInSheet, syncStaffToSheet } from './staffSheetSync';
+import { upsertAttendanceToSheet } from './attendanceSheetSync';
 
 const toSafeNumber = (val: unknown, fallback = 0): number => {
   const n = Number(val);
@@ -240,6 +242,7 @@ export async function upsertSingleStaffToCloud(
       : [sanitized, ...baseList];
 
   broadcastStaffAccounts(updatedList);
+  void syncStaffToSheet(sanitized).catch(() => {});
   return { staff: sanitized, updatedList };
 }
 
@@ -270,6 +273,7 @@ export async function deleteSingleStaffFromCloud(
   const baseList = Array.isArray(currentList) ? currentList : readCachedStaffAccounts();
   const updatedList = baseList.filter((s) => String(s.id) !== cleanId);
   broadcastStaffAccounts(updatedList);
+  void deleteStaffInSheet(cleanId).catch(() => {});
   return updatedList;
 }
 
@@ -1049,6 +1053,7 @@ export async function mergeDuplicateStaffAccountsInCloud(params: {
       updatedAttendanceRecords[i] = nextRec;
       touchedIds.add(nextRec.id);
       await safeSetDoc(doc(db, 'staff_attendance', nextRec.id), nextRec, undefined, { critical: true }).catch(() => {});
+      void upsertAttendanceToSheet(nextRec).catch(() => {});
     }
   }
 
@@ -1067,6 +1072,7 @@ export async function mergeDuplicateStaffAccountsInCloud(params: {
           staffRole: mergedPrimary.role || rec.staffRole || 'স্টাফ'
         });
         await safeSetDoc(doc(db, 'staff_attendance', docSnap.id), nextRec, undefined, { critical: true }).catch(() => {});
+        void upsertAttendanceToSheet(nextRec).catch(() => {});
         const idx = updatedAttendanceRecords.findIndex((r) => r.id === docSnap.id);
         if (idx !== -1) updatedAttendanceRecords[idx] = nextRec;
         else updatedAttendanceRecords.push(nextRec);
@@ -1506,6 +1512,7 @@ export async function syncAccountProfileEverywhere(params: {
         updatedAttendanceRecords[i] = nextRec;
         syncedAttIds.add(nextRec.id);
         await safeSetDoc(doc(db, 'staff_attendance', nextRec.id), nextRec).catch(() => {});
+        void upsertAttendanceToSheet(nextRec).catch(() => {});
       }
     }
 
@@ -1517,6 +1524,7 @@ export async function syncAccountProfileEverywhere(params: {
         if (rec && allIds.has(String(rec.staffId)) && cleanName && rec.staffName !== cleanName) {
           const nextRec = sanitizeAttendanceForRules({ ...rec, id: docSnap.id, staffName: cleanName });
           await safeSetDoc(doc(db, 'staff_attendance', docSnap.id), nextRec).catch(() => {});
+          void upsertAttendanceToSheet(nextRec).catch(() => {});
           const idx = updatedAttendanceRecords.findIndex((r) => r.id === docSnap.id);
           if (idx !== -1) updatedAttendanceRecords[idx] = nextRec;
           else updatedAttendanceRecords.push(nextRec);

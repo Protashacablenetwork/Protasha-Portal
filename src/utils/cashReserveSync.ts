@@ -156,6 +156,10 @@ export async function syncCashReserveToAyByay(params: {
     } catch (err) {
       console.warn('Could not delete cleared cash reserve transaction:', err);
     }
+    void import('./ayByaySheetSync').then((m) => {
+      m.markLocalDeletedId(txId);
+      return m.deleteAyByayTransactionInSheet(txId);
+    }).catch(() => {});
     return { action: 'deleted', nextMonthKey };
   }
 
@@ -174,6 +178,10 @@ export async function syncCashReserveToAyByay(params: {
     );
   });
 
-  await safeSetDoc(doc(staffDb, 'ay_byay_transactions', txId), payload);
+  await safeSetDoc(doc(staffDb, 'ay_byay_transactions', txId), payload).catch(() => {});
+  void import('./ayByaySheetSync').then((m) => {
+    m.unmarkLocalDeletedId(txId);
+    return m.upsertAyByayTransactionToSheet(payload as any);
+  }).catch(() => {});
   return { action: 'upserted', transaction: payload, nextMonthKey };
 }

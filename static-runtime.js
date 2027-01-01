@@ -50,6 +50,7 @@
     'firebase/app': 'https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js',
     'firebase/auth': 'https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js',
     'firebase/firestore': 'https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js',
+    'firebase/messaging': 'https://www.gstatic.com/firebasejs/13.1.0/firebase-messaging.js',
     'lucide-react': 'https://esm.sh/lucide-react@0.546.0?deps=react@19.0.1',
     'recharts': 'https://esm.sh/recharts@3.10.1?deps=react@19.0.1,react-dom@19.0.1',
     'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.4',
@@ -351,6 +352,34 @@
       candidates = prefersTs
         ? [rawUrl + '.ts', rawUrl + '.tsx', rawUrl + '/index.ts', rawUrl + '/index.tsx', rawUrl + '.js']
         : [rawUrl + '.tsx', rawUrl + '.ts', rawUrl + '/index.tsx', rawUrl + '/index.ts', rawUrl + '.js'];
+    }
+
+    var isFirebaseConfig = /\/firebase-applet-config\.json(\?.*)?$/i.test(rawUrl);
+    if (isFirebaseConfig) {
+      var cfgCandidates = [
+        rawUrl,
+        new URL('public/firebase-applet-config.json', appBase).href,
+        new URL('HTDOCS_UPLOAD/firebase-applet-config.json', appBase).href
+      ];
+      var cfgFound = await fetchFirstValid(cfgCandidates, false);
+      if (cfgFound) {
+        resolveCache.set(rawUrl, cfgFound.url);
+        return cfgFound.url;
+      }
+      var fallbackConfigJson = JSON.stringify({
+        projectId: 'gen-lang-client-0866907753',
+        appId: '1:1003306673691:web:23db6ebdc319e6a6df3abe',
+        apiKey: 'AIzaSyAPqy-Vy7r3QKvN7qeBG4pcnQakNR-gfuk',
+        authDomain: 'gen-lang-client-0866907753.firebaseapp.com',
+        storageBucket: 'gen-lang-client-0866907753.firebasestorage.app',
+        messagingSenderId: '1003306673691',
+        measurementId: 'G-MG8JDYXT7E',
+        oAuthClientId: '1003306673691-28n3id5nk33r91a7msidc929qbhabtvb.apps.googleusercontent.com',
+        recaptchaSiteKey: ''
+      });
+      fileCache.set(rawUrl, fallbackConfigJson);
+      resolveCache.set(rawUrl, rawUrl);
+      return rawUrl;
     }
 
     var found = await fetchFirstValid(candidates, false);

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, ShieldAlert, Trash2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, ShieldAlert, Trash2, X } from 'lucide-react';
 import {
   FeedbackConfirmRequest,
   FeedbackToast,
@@ -16,7 +16,7 @@ export const GlobalFeedbackHost: React.FC = () => {
       setToasts((prev) => [...prev.filter((t) => t.message !== toast.message).slice(-2), toast]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-      }, 3600);
+      }, 4200);
     });
 
     const unsubConfirm = subscribeFeedbackConfirms((req) => {
@@ -69,12 +69,33 @@ export const GlobalFeedbackHost: React.FC = () => {
                     ? 'bg-amber-950/95 border-amber-500/60 text-amber-50'
                     : 'bg-slate-900/95 border-slate-600/60 text-white';
 
+            const ToneIcon =
+              toast.tone === 'success'
+                ? CheckCircle2
+                : toast.tone === 'error'
+                  ? AlertCircle
+                  : toast.tone === 'warning'
+                    ? AlertTriangle
+                    : Info;
+
+            const iconColor =
+              toast.tone === 'success'
+                ? 'text-emerald-400'
+                : toast.tone === 'error'
+                  ? 'text-rose-400'
+                  : toast.tone === 'warning'
+                    ? 'text-amber-300'
+                    : 'text-sky-300';
+
             return (
               <div
                 key={toast.id}
                 className={`pointer-events-auto rounded-2xl border px-4 py-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold animate-in fade-in slide-in-from-top-2 duration-200 ${toneStyles}`}
               >
-                <span className="leading-snug">{toast.message}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ToneIcon className={`w-4 h-4 shrink-0 ${iconColor}`} />
+                  <span className="leading-snug whitespace-pre-line">{toast.message}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}

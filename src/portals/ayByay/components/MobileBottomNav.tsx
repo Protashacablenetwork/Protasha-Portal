@@ -59,6 +59,8 @@ interface MobileBottomNavProps {
   isDrawerOpen?: boolean;
   onToggleDrawer?: () => void;
   onCloseDrawer?: () => void;
+  onOpenSheetSync?: () => void;
+  isSheetSyncActive?: boolean;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -81,7 +83,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   isDrawerOpen,
   onToggleDrawer,
-  onCloseDrawer
+  onCloseDrawer,
+  onOpenSheetSync,
+  isSheetSyncActive = false
 }) => {
   const canCreate = canCreateEntry ?? isAdminLoggedIn;
   // Local fallback if drawer state is not provided from parent
@@ -549,7 +553,31 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     </div>
                   </button>
 
-                  {/* Backup sync item removed */}
+                  {onOpenSheetSync && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sounds.playTap();
+                        handleCloseDrawer();
+                        onOpenSheetSync();
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-left transition cursor-pointer ${
+                        isSheetSyncActive
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                        <FileSpreadsheet className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="leading-tight truncate">গুগল শিট সিঙ্ক</p>
+                        <p className="text-[9px] text-slate-500 dark:text-slate-400 font-normal truncate">
+                          {isSheetSyncActive ? 'সক্রিয় (Firebase + Sheet)' : 'সেটআপ করুন'}
+                        </p>
+                      </div>
+                    </button>
+                  )}
 
                 </div>
               </div>

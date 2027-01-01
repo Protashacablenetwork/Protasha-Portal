@@ -61,6 +61,15 @@ import { fetchBillServiceSummary, BillServiceSummary } from '../portals/ayByay/u
 import { BillServiceType } from '../portals/billManager/types';
 import { getPrevMonthKey } from '../portals/ayByay/data/categories';
 import {
+  fetchAyByayTransactionsFromSheet,
+  fetchInventoryFromSheet,
+  isInventorySheetFirstReadActive,
+  isTxSheetFirstReadActive,
+  loadCachedSheetInvItems,
+  loadCachedSheetInvLogs,
+  loadCachedSheetTransactions
+} from '../utils/ayByaySheetSync';
+import {
   REPORT_MONTHS_BN,
   REPORT_MONTHS_EN,
   buildComprehensiveReport,
@@ -209,33 +218,69 @@ export const ComprehensiveReportModal: React.FC<ComprehensiveReportModalProps> =
 
   const [liveBillMap, setLiveBillMap] = useState<Record<string, BillServiceSummary | null>>({});
 
-  // Subscribe to staffDb collections cleanly while Report Page is open
+  // Subscribe to staffDb collections cleanly while Report Page is open (Sheet-First when enabled)
   useEffect(() => {
     if (!isOpen) return;
 
+    let active = true;
     const unsubs: (() => void)[] = [];
 
-    try {
-      unsubs.push(
-        onSnapshot(
-          collection(staffDb, 'ay_byay_transactions'),
-          (snap) => {
-            const list: AyByayTransaction[] = [];
-            snap.forEach((d) => {
-              const data = d.data() as any;
-              if (data && !data.isDeleted && (!data.source || data.source === 'ay-byay')) {
-                list.push({ ...data, id: data.id || d.id });
-              }
-            });
-            setAyByayTxns(list);
-            try {
-              safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
-            } catch {}
-          },
-          () => {}
-        )
+    const handleAyByayChanged = () => {
+      try {
+        const saved = safeStorage.getItem('isp_cache_txns');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) setAyByayTxns(parsed);
+        }
+      } catch {}
+    };
+    window.addEventListener('aybyay-data-changed', handleAyByayChanged);
+
+    if (isTxSheetFirstReadActive()) {
+      const cached = loadCachedSheetTransactions().filter(
+        (data: any) => data && !data.isDeleted && (!data.source || data.source === 'ay-byay')
       );
-    } catch {}
+      if (cached.length > 0) {
+        setAyByayTxns(cached);
+        try {
+          safeStorage.setItem('isp_cache_txns', JSON.stringify(cached));
+        } catch {}
+      }
+      void fetchAyByayTransactionsFromSheet()
+        .then((res) => {
+          if (!active || !res.ok) return;
+          const list = res.transactions.filter(
+            (data: any) => data && !data.isDeleted && (!data.source || data.source === 'ay-byay')
+          );
+          setAyByayTxns(list);
+          try {
+            safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
+          } catch {}
+        })
+        .catch(() => {});
+    } else {
+      try {
+        unsubs.push(
+          onSnapshot(
+            collection(staffDb, 'ay_byay_transactions'),
+            (snap) => {
+              const list: AyByayTransaction[] = [];
+              snap.forEach((d) => {
+                const data = d.data() as any;
+                if (data && !data.isDeleted && (!data.source || data.source === 'ay-byay')) {
+                  list.push({ ...data, id: data.id || d.id });
+                }
+              });
+              setAyByayTxns(list);
+              try {
+                safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
+              } catch {}
+            },
+            () => {}
+          )
+        );
+      } catch {}
+    }
 
     try {
       unsubs.push(
@@ -259,51 +304,81 @@ export const ComprehensiveReportModal: React.FC<ComprehensiveReportModalProps> =
       );
     } catch {}
 
-    try {
-      unsubs.push(
-        onSnapshot(
-          collection(staffDb, 'ay_byay_inventory'),
-          (snap) => {
-            const list: InventoryItem[] = [];
-            snap.forEach((d) => {
-              const data = d.data() as InventoryItem;
-              if (data && (data.id || d.id)) {
-                list.push({ ...data, id: data.id || d.id });
-              }
-            });
-            setInventoryItems(list);
-            try {
-              safeStorage.setItem('isp_cache_inventory', JSON.stringify(list));
-            } catch {}
-          },
-          () => {}
-        )
-      );
-    } catch {}
+    if (isInventorySheetFirstReadActive()) {
+      const cachedItems = loadCachedSheetInvItems();
+      const cachedLogs = loadCachedSheetInvLogs();
+      if (cachedItems.length > 0) {
+        setInventoryItems(cachedItems);
+        try {
+          safeStorage.setItem('isp_cache_inventory', JSON.stringify(cachedItems));
+        } catch {}
+      }
+      if (cachedLogs.length > 0) {
+        setInventoryLogs(cachedLogs);
+        try {
+          safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(cachedLogs));
+        } catch {}
+      }
+      void fetchInventoryFromSheet()
+        .then((res) => {
+          if (!active || !res.ok) return;
+          setInventoryItems(res.items);
+          setInventoryLogs(res.logs);
+          try {
+            safeStorage.setItem('isp_cache_inventory', JSON.stringify(res.items));
+            safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(res.logs));
+          } catch {}
+        })
+        .catch(() => {});
+    } else {
+      try {
+        unsubs.push(
+          onSnapshot(
+            collection(staffDb, 'ay_byay_inventory'),
+            (snap) => {
+              const list: InventoryItem[] = [];
+              snap.forEach((d) => {
+                const data = d.data() as InventoryItem;
+                if (data && (data.id || d.id)) {
+                  list.push({ ...data, id: data.id || d.id });
+                }
+              });
+              setInventoryItems(list);
+              try {
+                safeStorage.setItem('isp_cache_inventory', JSON.stringify(list));
+              } catch {}
+            },
+            () => {}
+          )
+        );
+      } catch {}
 
-    try {
-      unsubs.push(
-        onSnapshot(
-          collection(staffDb, 'ay_byay_inventory_logs'),
-          (snap) => {
-            const list: InventoryLog[] = [];
-            snap.forEach((d) => {
-              const data = d.data() as InventoryLog;
-              if (data && (data.id || d.id)) {
-                list.push({ ...data, id: data.id || d.id });
-              }
-            });
-            setInventoryLogs(list);
-            try {
-              safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(list));
-            } catch {}
-          },
-          () => {}
-        )
-      );
-    } catch {}
+      try {
+        unsubs.push(
+          onSnapshot(
+            collection(staffDb, 'ay_byay_inventory_logs'),
+            (snap) => {
+              const list: InventoryLog[] = [];
+              snap.forEach((d) => {
+                const data = d.data() as InventoryLog;
+                if (data && (data.id || d.id)) {
+                  list.push({ ...data, id: data.id || d.id });
+                }
+              });
+              setInventoryLogs(list);
+              try {
+                safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(list));
+              } catch {}
+            },
+            () => {}
+          )
+        );
+      } catch {}
+    }
 
     return () => {
+      active = false;
+      window.removeEventListener('aybyay-data-changed', handleAyByayChanged);
       unsubs.forEach((u) => {
         try {
           u();

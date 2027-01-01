@@ -513,15 +513,22 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
     // Auto-fill description if blank
     const finalDescription = description.trim() || `${finalCategory} বাবদ ${type === 'income' ? 'আয়' : 'ব্যয়'}`;
 
-    const success = await onAddTransaction({
-      type,
-      description: finalDescription,
-      category: finalCategory,
-      amount: numAmount,
-      date: date || new Date().toISOString().split('T')[0],
-      paymentMethod,
-      note: note.trim()
-    });
+    let success = false;
+    try {
+      success = await onAddTransaction({
+        type,
+        description: finalDescription,
+        category: finalCategory,
+        amount: numAmount,
+        date: date || new Date().toISOString().split('T')[0],
+        paymentMethod,
+        note: note.trim()
+      });
+    } catch (err) {
+      console.error('Transaction form submit failed:', err);
+      showToast('❌ লেনদেন সংরক্ষণ ব্যর্থ হয়েছে! আবার চেষ্টা করুন।', 'error');
+      success = false;
+    }
 
     if (success) {
       setDescription('');
@@ -532,12 +539,17 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({
       setBillSyncStatus(null);
       setCustomCategory('');
       setNote('');
+      setShowMoreFields(false);
       sessionStorage.removeItem(DRAFT_STORAGE_KEY);
       setSavedSuccess(true);
       setTimeout(() => {
         setSavedSuccess(false);
       }, 2500);
     }
+
+    // Always close the entry form after submitting (success or failure); draft stays saved on failure
+    setIsOpen(false);
+    if (onToggleOpen) onToggleOpen(false);
   };
 
   const activeCategories = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;

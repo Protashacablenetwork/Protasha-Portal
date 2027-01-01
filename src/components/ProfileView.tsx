@@ -41,8 +41,27 @@ import {
   BookOpen,
   LifeBuoy,
   Share2,
-  Copy
+  Copy,
+  FileSpreadsheet
 } from 'lucide-react';
+import { SheetSyncModal } from '../portals/ayByay/components/SheetSyncModal';
+import {
+  AyByaySheetSyncConfig,
+  DEFAULT_AY_BYAY_SHEET_CONFIG,
+  isSheetSyncActive,
+  isInventorySheetSyncActive,
+  subscribeAyByaySheetConfig,
+  fetchAyByayTransactionsFromSheet,
+  fetchInventoryFromSheet
+} from '../utils/ayByaySheetSync';
+import { StaffSheetSyncModal } from './StaffSheetSyncModal';
+import {
+  DEFAULT_STAFF_SHEET_CONFIG,
+  StaffSheetSyncConfig,
+  isStaffSheetSyncActive,
+  subscribeStaffSheetConfig
+} from '../utils/staffSheetSync';
+import { broadcastStaffAccounts, sanitizeStaffForFirestore } from '../utils/staffSync';
 import confetti from 'canvas-confetti';
 import { Language, SUB_ADMIN_PERMISSION_ITEMS, UserSession } from '../types';
 import { canAddTransactions, hasSubAdminPermission } from '../utils/permissions';
@@ -180,6 +199,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const isStaff = user?.role === 'staff';
   const isRegisteredUser = user?.role === 'user' || isSubAdmin || isStaff;
   const isLoggedIn = !!user && (isAdmin || isRegisteredUser);
+
+  // Ay-Byay & Inventory Google Sheet Dual-Sync (Admin Panel direct access)
+  const [sheetSyncCfg, setSheetSyncCfg] = useState<AyByaySheetSyncConfig>(DEFAULT_AY_BYAY_SHEET_CONFIG);
+  const [isSheetSyncOpen, setIsSheetSyncOpen] = useState(false);
+
+  // Company Dues & Collection (per-person tabs) Google Sheet Sync
+  const [staffSheetCfg, setStaffSheetCfg] = useState<StaffSheetSyncConfig>(DEFAULT_STAFF_SHEET_CONFIG);
+  const [isStaffSheetOpen, setIsStaffSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const unsubAy = subscribeAyByaySheetConfig(setSheetSyncCfg);
+    const unsubStaff = subscribeStaffSheetConfig(setStaffSheetCfg);
+    return () => {
+      unsubAy();
+      unsubStaff();
+    };
+  }, [isAdmin]);
+
+  const readCachedList = <T,>(key: string): T[] => {
+    try {
+      const raw = safeStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
 
   // Active display values
   const [userName, setUserName] = useState(
@@ -1351,6 +1398,62 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </h4>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {isBn ? 'মোবাইল বদলালেও সব ডেটা নিরাপদে ব্যাকআপ ও রিস্টোর করুন' : 'Cross-device cloud & Google Drive backup/restore'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400" />
+              </button>
+              {/* Ay-Byay & Inventory Google Sheet Dual-Sync Row (Admin Only) */}
+              <button
+                onClick={() => {
+                  sounds.playTap();
+                  setIsSheetSyncOpen(true);
+                }}
+                className="flex w-full p-4 items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-sky-50/50 to-emerald-50/40 dark:from-sky-950/20 dark:to-emerald-950/20"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-sky-600 text-white flex items-center justify-center shadow-xs">
+                    <FileSpreadsheet className="w-5 h-5 text-white" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'গুগল শিট সিঙ্ক (আয়-ব্যয় ও মালামাল)' : 'Google Sheet Sync (Ay-Byay & Stock)'}</span>
+                      {(isSheetSyncActive(sheetSyncCfg) || isInventorySheetSyncActive(sheetSyncCfg)) && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                          {isBn ? 'সক্রিয়' : 'Active'}
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn ? 'আয়-ব্যয় লেনদেন ও মালামাল স্টকের গুগল শিট যুক্ত ও সিঙ্ক করুন' : 'Connect Google Sheets for Ay-Byay and inventory stock'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400" />
+              </button>
+              {/* Company Dues & Collection Per-Person Google Sheet Sync Row (Admin Only) */}
+              <button
+                onClick={() => {
+                  sounds.playTap();
+                  setIsStaffSheetOpen(true);
+                }}
+                className="flex w-full p-4 items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-rose-50/50 to-sky-50/40 dark:from-rose-950/20 dark:to-sky-950/20"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-600 text-white flex items-center justify-center shadow-xs">
+                    <FileSpreadsheet className="w-5 h-5 text-white" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2 flex-wrap">
+                      <span>{isBn ? 'কোম্পানি পাওনা গুগল শিট (আলাদা ট্যাব)' : 'Company Dues Sheet (Per-Person Tabs)'}</span>
+                      {isStaffSheetSyncActive(staffSheetCfg) && (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                          {isBn ? 'সক্রিয়' : 'Active'}
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {isBn ? 'প্রতিটি ব্যক্তির নামে আলাদা ট্যাবে পাওনা ও কালেকশন সিঙ্ক করুন' : 'Sync every person ledger to a separate named sheet tab'}
                     </p>
                   </div>
                 </div>
@@ -3270,6 +3373,79 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           }}
           onLater={() => setIsPreviewUpdateOpen(false)}
           onSkip={() => setIsPreviewUpdateOpen(false)}
+        />
+      )}
+      {isAdmin && (
+        <SheetSyncModal
+          isOpen={isSheetSyncOpen}
+          onClose={() => setIsSheetSyncOpen(false)}
+          config={sheetSyncCfg}
+          transactions={readCachedList('isp_cache_txns')}
+          inventoryItems={readCachedList('isp_cache_inventory')}
+          inventoryLogs={readCachedList('isp_cache_inventory_logs')}
+          isAdmin={isAdmin}
+          actorName={user?.name || 'admin'}
+          onPullNow={async () => {
+            const txOn = isSheetSyncActive(sheetSyncCfg);
+            const invOn = isInventorySheetSyncActive(sheetSyncCfg);
+            const [txRes, invRes] = await Promise.all([
+              txOn ? fetchAyByayTransactionsFromSheet(sheetSyncCfg) : Promise.resolve(null),
+              invOn ? fetchInventoryFromSheet(sheetSyncCfg) : Promise.resolve(null)
+            ]);
+            const ok = Boolean((txRes && txRes.ok) || (invRes && invRes.ok));
+            if (ok) {
+              return {
+                ok: true,
+                count: txRes?.ok ? txRes.transactions.length : undefined,
+                invCount: invRes?.ok ? invRes.items.length : undefined,
+                logCount: invRes?.ok ? invRes.logs.length : undefined
+              };
+            }
+            return {
+              ok: false,
+              error: txRes?.error || invRes?.error || 'সংযোগ যাচাই করুন'
+            };
+          }}
+        />
+      )}
+      {isAdmin && (
+        <StaffSheetSyncModal
+          isOpen={isStaffSheetOpen}
+          onClose={() => setIsStaffSheetOpen(false)}
+          config={staffSheetCfg}
+          staffAccounts={readCachedList('protyasha_staff')}
+          isAdmin={isAdmin}
+          actorName={user?.name || 'admin'}
+          onPulledFromSheet={(sheetStaff) => {
+            if (!Array.isArray(sheetStaff) || sheetStaff.length === 0) return;
+            const localList = readCachedList<any>('protyasha_staff');
+            const map = new Map<string, any>();
+            localList.forEach((a) => { if (a?.id) map.set(String(a.id), a); });
+            sheetStaff.forEach((s) => {
+              const sid = String(s.id);
+              const ex = map.get(sid);
+              if (!ex) {
+                map.set(sid, sanitizeStaffForFirestore(s));
+              } else {
+                const txMap = new Map<string, any>();
+                (s.transactions || []).forEach((t) => { if (t?.id) txMap.set(String(t.id), t); });
+                (ex.transactions || []).forEach((t: any) => { if (t?.id) txMap.set(String(t.id), t); });
+                const mergedTxs = Array.from(txMap.values()).sort((a, b) => (Number(b.created) || 0) - (Number(a.created) || 0));
+                const totalDue = mergedTxs.filter((t) => t.type === 'due').reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+                const totalCollected = mergedTxs.filter((t) => t.type === 'collection').reduce((acc, t) => acc + (Number(t.amount) || 0), 0);
+                map.set(sid, sanitizeStaffForFirestore({
+                  ...s,
+                  ...ex,
+                  avatarUrl: ex.avatarUrl || s.avatarUrl || '',
+                  transactions: mergedTxs,
+                  totalDue: mergedTxs.length > 0 ? totalDue : ex.totalDue,
+                  totalCollected: mergedTxs.length > 0 ? totalCollected : ex.totalCollected,
+                  remainingDue: mergedTxs.length > 0 ? totalDue - totalCollected : ex.remainingDue
+                }));
+              }
+            });
+            broadcastStaffAccounts(Array.from(map.values()));
+          }}
         />
       )}
     </div>

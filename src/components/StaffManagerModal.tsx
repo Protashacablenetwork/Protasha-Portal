@@ -38,6 +38,14 @@ import { useSubViewBack } from '../utils/useSubViewBack';
 import { doesOwnerMatchAccount, isActualStaffAccount, isDualOwnerStaffAccount, isNonStaffRoleAccount, isOwnerRoleAccount, isSubAdminOrAdminAccountMatch, normalizePersonName } from '../utils/ownerDueSync';
 import { archiveToRecycleBin } from '../utils/recycleBin';
 import { canModifyOwnedRecord, formatRemainingCountdown, getActorStamp, hasSubAdminPermission, normalizePhoneNumber } from '../utils/permissions';
+import { StaffSheetSyncModal } from './StaffSheetSyncModal';
+import {
+  DEFAULT_STAFF_SHEET_CONFIG,
+  StaffSheetSyncConfig,
+  flushPendingStaffSheetOps,
+  isStaffSheetSyncActive,
+  subscribeStaffSheetConfig
+} from '../utils/staffSheetSync';
 
 interface StaffManagerModalProps {
   isOpen: boolean;
@@ -98,6 +106,19 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
   const [deletingTx, setDeletingTx] = useState<{ staffId: string; txId: string; note: string; amount: number } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [staffSheetCfg, setStaffSheetCfg] = useState<StaffSheetSyncConfig>(DEFAULT_STAFF_SHEET_CONFIG);
+  const [isStaffSheetModalOpen, setIsStaffSheetModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || user?.role !== 'admin') return;
+    const unsub = subscribeStaffSheetConfig((cfg) => {
+      setStaffSheetCfg(cfg);
+      if (isStaffSheetSyncActive(cfg)) {
+        void flushPendingStaffSheetOps(cfg).catch(() => {});
+      }
+    });
+    return unsub;
+  }, [isOpen, user?.role]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -2209,6 +2230,30 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 shrink-0" />
                 <span className="truncate">{isBn ? 'এক্সেল' : 'Excel'}</span>
               </button>
+
+              {/* Google Sheet Sync Button (Admin Only) */}
+              {user?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.playTap();
+                    setIsStaffSheetModalOpen(true);
+                  }}
+                  className={`flex-1 sm:flex-initial h-9 px-2 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 border active:scale-95 transition-all cursor-pointer whitespace-nowrap min-w-0 ${
+                    isStaffSheetSyncActive(staffSheetCfg)
+                      ? 'bg-sky-600 hover:bg-sky-700 text-white border-sky-600'
+                      : 'bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                  }`}
+                  title={isBn ? 'প্রতিটি ব্যক্তির নামে আলাদা গুগল শিট ট্যাব সিঙ্ক' : 'Sync each person to separate Google Sheet tab'}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span className="truncate">
+                    {isStaffSheetSyncActive(staffSheetCfg)
+                      ? (isBn ? 'শিট চালু' : 'Sheet On')
+                      : (isBn ? 'গুগল শিট' : 'Sheet')}
+                  </span>
+                </button>
+              )}
 
               {/* PDF Report Download Button */}
               <button
@@ -4519,6 +4564,47 @@ export const StaffManagerModal: React.FC<StaffManagerModalProps> = ({
       )}
 
     </div>
+      {user?.role === 'admin' && (
+        <StaffSheetSyncModal
+          isOpen={isStaffSheetModalOpen}
+          onClose={() => setIsStaffSheetModalOpen(false)}
+          config={staffSheetCfg}
+          staffAccounts={staffAccounts}
+          isAdmin={user?.role === 'admin'}
+          actorName={user?.name || 'admin'}
+          onPulledFromSheet={(sheetStaff) => {
+            if (!Array.isArray(sheetStaff) || sheetStaff.length === 0) return;
+            const mergedMap = new Map<string, StaffAccount>();
+            staffAccounts.forEach((acc) => {
+              if (acc && acc.id) mergedMap.set(String(acc.id), acc);
+            });
+            sheetStaff.forEach((sAcc) => {
+              const sid = String(sAcc.id);
+              const existing = mergedMap.get(sid);
+              if (!existing) {
+                mergedMap.set(sid, sAcc);
+              } else {
+                const txMap = new Map<string, StaffTransaction>();
+                (sAcc.transactions || []).forEach((t) => { if (t?.id) txMap.set(String(t.id), t); });
+                (existing.transactions || []).forEach((t) => { if (t?.id) txMap.set(String(t.id), t); });
+                const mergedTxs = Array.from(txMap.values()).sort((a, b) => (Number(b.created) || 0) - (Number(a.created) || 0));
+                const totalDue = mergedTxs.filter((t) => t.type === 'due').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+                const totalCollected = mergedTxs.filter((t) => t.type === 'collection').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+                mergedMap.set(sid, {
+                  ...sAcc,
+                  ...existing,
+                  avatarUrl: existing.avatarUrl || sAcc.avatarUrl || '',
+                  transactions: mergedTxs,
+                  totalDue: mergedTxs.length > 0 ? totalDue : existing.totalDue,
+                  totalCollected: mergedTxs.length > 0 ? totalCollected : existing.totalCollected,
+                  remainingDue: mergedTxs.length > 0 ? totalDue - totalCollected : existing.remainingDue
+                });
+              }
+            });
+            onSaveStaffAccounts(Array.from(mergedMap.values()));
+          }}
+        />
+      )}
     </>
   );
 };

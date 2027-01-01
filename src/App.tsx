@@ -78,6 +78,26 @@ import {
   subscribeOfflineQueue
 } from './utils/offlineSyncQueue';
 import { probeRealInternetConnectivity, warmOfflineAppShell } from './utils/offlineShellWarmup';
+import {
+  deleteStaffInSheet,
+  deleteStaffTxInSheet,
+  fetchStaffFromSheet,
+  isStaffSheetFirstReadActive,
+  mergeStaffWithSheetPreserveAvatars,
+  subscribeStaffSheetConfig,
+  syncStaffToSheet
+} from './utils/staffSheetSync';
+import {
+  bulkUpsertAttendanceToSheet,
+  deleteAttendanceInSheet,
+  fetchAttendanceFromSheet,
+  isAttendanceSheetFirstReadActive,
+  isAttendanceSheetSyncActive,
+  loadCachedAttendanceRecords,
+  loadLocalAttendanceSheetConfig,
+  subscribeAttendanceSheetConfig,
+  upsertAttendanceToSheet
+} from './utils/attendanceSheetSync';
 
 // Core initial-screen components
 import { Header, HeaderTopBar, ScenicLandscapeBanner } from './components/Header';
@@ -1075,8 +1095,17 @@ export default function App() {
                   }
                   return prev;
                 });
-                // If an ID was restored remotely (`deletedIds` shrank), refresh `staff` collection immediately
+                // If an ID was restored remotely (`deletedIds` shrank), refresh `staff` from Sheet first (or Firestore)
                 if (deleted.size < prevDeletedSize) {
+                  if (isStaffSheetFirstReadActive()) {
+                    void fetchStaffFromSheet().then((res) => {
+                      if (!active || !res.ok) return;
+                      const merged = mergeStaffWithSheetPreserveAvatars(latestCloudStaff, res.staffList);
+                      latestCloudStaff = merged;
+                      setStaffAccounts(merged);
+                      broadcastStaffAccounts(merged);
+                    });
+                  } else {
                   getDocs(collection(staffDb, 'staff'))
                     .then((snap) => {
                       if (!active || snap.empty) return;
@@ -1101,6 +1130,7 @@ export default function App() {
                       broadcastStaffAccounts(refreshed);
                     })
                     .catch(() => {});
+                  }
                 }
               }
             },
@@ -1160,55 +1190,108 @@ export default function App() {
             () => {}
           );
 
-          unsubscribeStaff = onSnapshot(collection(staffDb, 'staff'), async (snapshot) => {
-            const deleted = getDeletedStaffIds();
-            if (snapshot.empty) {
-              try {
-                const metaSnap = await getDoc(doc(db, 'settings', 'staff_meta'));
-                if (!snapshot.metadata.fromCache || (metaSnap.exists() && metaSnap.data()?.initialized)) {
-                  cloudStaffSynced = true;
-                  latestCloudStaff = [];
-                  setStaffAccounts([]);
-                  broadcastStaffAccounts([]);
-                }
-              } catch {
-                if (!snapshot.metadata.fromCache) {
-                  cloudStaffSynced = true;
-                  latestCloudStaff = [];
-                  setStaffAccounts([]);
-                  broadcastStaffAccounts([]);
-                }
-              }
-              return;
+          let staffPollTimer: number | null = null;
+          let unsubStaffCfg: (() => void) | null = null;
+          const handleFocusPullStaff = () => {
+            if (isStaffSheetFirstReadActive() && document.visibilityState === 'visible') {
+              void fetchStaffFromSheet().then((res) => {
+                if (!active || !res.ok) return;
+                const deleted = getDeletedStaffIds();
+                const merged = mergeStaffWithSheetPreserveAvatars(
+                  staffAccountsRef.current,
+                  res.staffList.filter((s) => s && s.id && !deleted.has(String(s.id)))
+                );
+                latestCloudStaff = merged;
+                cloudStaffSynced = true;
+                setStaffAccounts(merged);
+                broadcastStaffAccounts(merged);
+              });
             }
-            const cloudStaff: StaffAccount[] = [];
-            snapshot.forEach(docSnap => {
-              const data = docSnap.data() as StaffAccount;
-              const sid = String(data?.id || docSnap.id);
-              if (data && sid && data.name) {
-                if (deleted.has(sid)) {
-                  return;
+          };
+          window.addEventListener('focus', handleFocusPullStaff);
+
+          const startStaffFirestoreListener = () => {
+            if (unsubscribeStaff) return;
+            unsubscribeStaff = onSnapshot(collection(staffDb, 'staff'), async (snapshot) => {
+              const deleted = getDeletedStaffIds();
+              if (snapshot.empty) {
+                try {
+                  const metaSnap = await getDoc(doc(db, 'settings', 'staff_meta'));
+                  if (!snapshot.metadata.fromCache || (metaSnap.exists() && metaSnap.data()?.initialized)) {
+                    cloudStaffSynced = true;
+                    latestCloudStaff = [];
+                    setStaffAccounts([]);
+                    broadcastStaffAccounts([]);
+                  }
+                } catch {
+                  if (!snapshot.metadata.fromCache) {
+                    cloudStaffSynced = true;
+                    latestCloudStaff = [];
+                    setStaffAccounts([]);
+                    broadcastStaffAccounts([]);
+                  }
                 }
-                cloudStaff.push({
-                  ...data,
-                  id: sid,
-                  phone: data.phone || '',
-                  role: data.role || 'লাইন টেকনিশিয়ান',
-                  isActive: data.isActive !== false,
-                  transactions: Array.isArray(data.transactions) ? data.transactions : []
-                });
+                return;
               }
+              const cloudStaff: StaffAccount[] = [];
+              snapshot.forEach(docSnap => {
+                const data = docSnap.data() as StaffAccount;
+                const sid = String(data?.id || docSnap.id);
+                if (data && sid && data.name) {
+                  if (deleted.has(sid)) {
+                    return;
+                  }
+                  cloudStaff.push({
+                    ...data,
+                    id: sid,
+                    phone: data.phone || '',
+                    role: data.role || 'লাইন টেকনিশিয়ান',
+                    isActive: data.isActive !== false,
+                    transactions: Array.isArray(data.transactions) ? data.transactions : []
+                  });
+                }
+              });
+              cloudStaffSynced = true;
+              latestCloudStaff = cloudStaff;
+              setStaffAccounts(cloudStaff);
+              broadcastStaffAccounts(cloudStaff);
+              if (cloudUsersRef.current.length > 0 && cloudStaff.length > 0) {
+                void reconcileSubAdminsOutOfStaffDirectory(cloudUsersRef.current, cloudStaff);
+              }
+            }, (err) => {
+              handleFirestoreError(err, OperationType.LIST, 'staff');
             });
-            cloudStaffSynced = true;
-            latestCloudStaff = cloudStaff;
-            setStaffAccounts(cloudStaff);
-            broadcastStaffAccounts(cloudStaff);
-            if (cloudUsersRef.current.length > 0 && cloudStaff.length > 0) {
-              void reconcileSubAdminsOutOfStaffDirectory(cloudUsersRef.current, cloudStaff);
+          };
+
+          unsubStaffCfg = subscribeStaffSheetConfig((cfg) => {
+            if (!active) return;
+            if (staffPollTimer) {
+              window.clearInterval(staffPollTimer);
+              staffPollTimer = null;
             }
-          }, (err) => {
-            handleFirestoreError(err, OperationType.LIST, 'staff');
+            if (isStaffSheetFirstReadActive(cfg)) {
+              // Sheet-First Read Mode: tear down Firestore listener to save quota!
+              if (unsubscribeStaff) {
+                try { unsubscribeStaff(); } catch {}
+                unsubscribeStaff = null;
+              }
+              handleFocusPullStaff();
+              staffPollTimer = window.setInterval(handleFocusPullStaff, 35000);
+            } else {
+              startStaffFirestoreListener();
+            }
           });
+          // Store cleanup onto unsubscribeStaff pointer wrapper
+          const prevUnsubCleanup = () => {
+            window.removeEventListener('focus', handleFocusPullStaff);
+            if (staffPollTimer) window.clearInterval(staffPollTimer);
+            if (unsubStaffCfg) unsubStaffCfg();
+          };
+          const origUnsubMeta = unsubscribeStaffMeta;
+          unsubscribeStaffMeta = () => {
+            if (origUnsubMeta) origUnsubMeta();
+            prevUnsubCleanup();
+          };
       })
       .catch((e) => {
         console.warn('Staff Firestore listener setup notice:', e);
@@ -1393,41 +1476,100 @@ export default function App() {
     };
   }, [Boolean(user)]);
 
-  // Real-time synchronization for Staff Attendance & Leave (immediate live stream)
+  // Real-time synchronization for Staff Attendance & Leave (Sheet-First when Google Sheet sync is active)
   useEffect(() => {
     if (!user) return;
     let active = true;
     let unsubAttendance: (() => void) | null = null;
-    Promise.all([loadFirebase(), loadFirestore()])
-      .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
-        if (!active) return;
-        unsubAttendance = onSnapshot(collection(db, 'staff_attendance'), (snapshot) => {
-          const list: StaffAttendanceRecord[] = [];
-          snapshot.forEach((dSnap) => {
-            const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
-            if (normalized) {
-              list.push(normalized);
-            }
+    let pollTimer: number | null = null;
+
+    const tearDown = () => {
+      if (unsubAttendance) {
+        try {
+          unsubAttendance();
+        } catch {}
+        unsubAttendance = null;
+      }
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const pullAttendanceFromSheet = async () => {
+      if (!active) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const res = await fetchAttendanceFromSheet();
+      if (!active || !res.ok) return;
+      const normalizedList = res.records
+        .map((r) => normalizeAttendanceRecord(r, r.id))
+        .filter((r): r is StaffAttendanceRecord => Boolean(r));
+      const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
+        'staff_attendance',
+        normalizedList,
+        (raw, id) => normalizeAttendanceRecord(raw, id)
+      );
+      setAttendanceRecords(mergedList);
+      try {
+        safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
+      } catch {}
+    };
+
+    const handleWindowFocus = () => {
+      if (isAttendanceSheetFirstReadActive()) {
+        void pullAttendanceFromSheet();
+      }
+    };
+    window.addEventListener('focus', handleWindowFocus);
+
+    const unsubCfg = subscribeAttendanceSheetConfig((cfg) => {
+      if (!active) return;
+      tearDown();
+      if (isAttendanceSheetFirstReadActive(cfg)) {
+        const cached = loadCachedAttendanceRecords();
+        if (cached.length > 0) setAttendanceRecords(cached);
+        void pullAttendanceFromSheet();
+        pollTimer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void pullAttendanceFromSheet();
+          }
+        }, 35000);
+      } else {
+        Promise.all([loadFirebase(), loadFirestore()])
+          .then(([{ db, handleFirestoreError, OperationType }, { collection, onSnapshot }]) => {
+            if (!active) return;
+            unsubAttendance = onSnapshot(collection(db, 'staff_attendance'), (snapshot) => {
+              const list: StaffAttendanceRecord[] = [];
+              snapshot.forEach((dSnap) => {
+                const normalized = normalizeAttendanceRecord(dSnap.data(), dSnap.id);
+                if (normalized) {
+                  list.push(normalized);
+                }
+              });
+              const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
+                'staff_attendance',
+                list,
+                (raw, id) => normalizeAttendanceRecord(raw, id)
+              );
+              setAttendanceRecords(mergedList);
+              try {
+                safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
+              } catch {}
+            }, (err) => {
+              handleFirestoreError(err, OperationType.LIST, 'staff_attendance');
+            });
+          })
+          .catch((e) => {
+            console.warn('Staff attendance Firestore listener notice:', e);
           });
-          const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
-            'staff_attendance',
-            list,
-            (raw, id) => normalizeAttendanceRecord(raw, id)
-          );
-          setAttendanceRecords(mergedList);
-          try {
-            safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
-          } catch {}
-        }, (err) => {
-          handleFirestoreError(err, OperationType.LIST, 'staff_attendance');
-        });
-      })
-      .catch((e) => {
-        console.warn('Staff attendance Firestore listener notice:', e);
-      });
+      }
+    });
+
     return () => {
       active = false;
-      if (unsubAttendance) unsubAttendance();
+      window.removeEventListener('focus', handleWindowFocus);
+      unsubCfg();
+      tearDown();
     };
   }, [Boolean(user)]);
 
@@ -2010,7 +2152,19 @@ export default function App() {
         binSnap
       ] = await Promise.all([
         getDocs(collection(db, 'transactions')),
-        getDocs(collection(staffDb, 'staff')),
+        isStaffSheetFirstReadActive()
+          ? fetchStaffFromSheet().then((res) => ({
+              docs: (res.ok ? mergeStaffWithSheetPreserveAvatars(staffAccountsRef.current, res.staffList) : staffAccountsRef.current).map((s) => ({
+                id: s.id,
+                data: () => s
+              })),
+              forEach: (cb: (d: { id: string; data: () => any }) => void) => {
+                (res.ok ? mergeStaffWithSheetPreserveAvatars(staffAccountsRef.current, res.staffList) : staffAccountsRef.current).forEach((s) =>
+                  cb({ id: s.id, data: () => s })
+                );
+              }
+            }))
+          : getDocs(collection(staffDb, 'staff')),
         getDocs(collection(db, 'channels')),
         getDocs(collection(db, 'banners')),
         getDocs(collection(db, 'quick_hisab_owners')),
@@ -2024,7 +2178,17 @@ export default function App() {
         getDoc(doc(db, 'settings', 'login_theme_config')),
         getDoc(doc(db, 'settings', 'ui_design_config')),
         getDocs(collection(db, 'support_tickets')),
-        getDocs(collection(db, 'staff_attendance')),
+        isAttendanceSheetFirstReadActive()
+          ? fetchAttendanceFromSheet().then((res) => {
+              const list = res.ok ? res.records : loadCachedAttendanceRecords();
+              return {
+                docs: list.map((r) => ({ id: r.id, data: () => r })),
+                forEach: (cb: (d: { id: string; data: () => any }) => void) => {
+                  list.forEach((r) => cb({ id: r.id, data: () => r }));
+                }
+              };
+            })
+          : getDocs(collection(db, 'staff_attendance')),
         getDocs(collection(db, 'recycle_bin')).catch(() => null)
       ]);
 
@@ -2545,6 +2709,27 @@ export default function App() {
       if (!force && now - lastAttendanceServerFetchRef.current < 5000) return;
       lastAttendanceServerFetchRef.current = now;
 
+      if (isAttendanceSheetFirstReadActive()) {
+        fetchAttendanceFromSheet()
+          .then((res) => {
+            if (!active || !res.ok) return;
+            const list = res.records
+              .map((r) => normalizeAttendanceRecord(r, r.id))
+              .filter((r): r is StaffAttendanceRecord => Boolean(r));
+            const mergedList = mergePendingCollectionDocs<StaffAttendanceRecord>(
+              'staff_attendance',
+              list,
+              (raw, id) => normalizeAttendanceRecord(raw, id)
+            );
+            setAttendanceRecords(mergedList);
+            try {
+              safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(mergedList));
+            } catch {}
+          })
+          .catch(() => {});
+        return;
+      }
+
       Promise.all([loadFirebase(), loadFirestore()])
         .then(async ([{ db, isFirestoreQuotaExceeded }, { collection, getDocsFromServer }]) => {
           if (!active || isFirestoreQuotaExceeded()) return;
@@ -2885,15 +3070,13 @@ export default function App() {
   const liveTimingsCacheRef = useRef<{ key: string; timings: PrayerTimings } | null>(null);
 
   // In-app toast for Sehri/Iftar reminder or permission notices
-  const [appToast, setAppToast] = useState<{ title: string; body?: string; tone?: 'emerald' | 'amber' } | null>(null);
   const [inAppUpdatePopup, setInAppUpdatePopup] = useState<UpdateCheckResult | null>(null);
   const dismissedUpdateSigRef = useRef<string>('');
 
-  const showAppToast = useCallback((title: string, body?: string, tone: 'emerald' | 'amber' = 'emerald', durationMs: number = 6000) => {
-    setAppToast({ title, body, tone });
-    setTimeout(() => {
-      setAppToast(prev => (prev?.title === title ? null : prev));
-    }, durationMs);
+  const showAppToast = useCallback((title: string, body?: string, tone: 'emerald' | 'amber' | 'rose' = 'emerald', _durationMs?: number) => {
+    const msg = body ? `${title}\n${body}` : title;
+    const mappedTone = tone === 'rose' ? 'error' : tone === 'amber' ? 'warning' : 'success';
+    showToast(msg, mappedTone);
   }, []);
 
   // Real-time offline queue monitoring, offline app-shell caching, auto-recovery probe (ONLY while offline), and online sync
@@ -5370,6 +5553,11 @@ export default function App() {
     setNotifications(updatedNotifications);
     logAction('Deleted Notification', 'নোটিফিকেশন রিসাইকেল বিনে পাঠানো হয়েছে', `ID: ${id}`);
     saveNotificationsToCloud(updatedNotifications);
+    showAppToast(
+      lang === 'bn' ? 'নোটিফিকেশন রিসাইকেল বিনে পাঠানো হয়েছে' : 'Notification moved to Recycle Bin',
+      undefined,
+      'emerald'
+    );
   };
 
   const handleSaveEntry = (entryData: Omit<Transaction, 'id' | 'trxId' | 'created'> & { id?: string }) => {
@@ -5459,10 +5647,26 @@ export default function App() {
       safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
     } catch {}
 
+    const isUpdate = Boolean(entryData.id);
     // Direct Cloud Firestore Sync (cloudSet strips undefined fields cleanly)
-    cloudSet(['transactions', savedTrx.id], savedTrx).catch((e) => {
-      console.warn('Firestore transaction save error:', e);
-    });
+    cloudSet(['transactions', savedTrx.id], savedTrx)
+      .then(() => {
+        showAppToast(
+          isUpdate
+            ? (lang === 'bn' ? 'লেনদেন সফলভাবে হালনাগাদ হয়েছে' : 'Transaction Updated')
+            : (lang === 'bn' ? 'নতুন লেনদেন সফলভাবে যুক্ত হয়েছে' : 'Transaction Added'),
+          `${savedTrx.person} • ${formatCurrency(Number(savedTrx.amount) || 0, lang)}`,
+          'emerald'
+        );
+      })
+      .catch((e) => {
+        console.warn('Firestore transaction save error:', e);
+        showAppToast(
+          lang === 'bn' ? 'লেনদেন সার্ভারে সংরক্ষণ ব্যর্থ হয়েছে' : 'Failed to Save Transaction',
+          lang === 'bn' ? 'ইন্টারনেট সংযোগ যাচাই করে আবার চেষ্টা করুন।' : 'Please check your connection and try again.',
+          'rose'
+        );
+      });
 
     // Close form modal immediately
     setIsEntryModalOpen(false);
@@ -5503,7 +5707,10 @@ export default function App() {
         source: 'ay-byay',
         createdAt: now.toISOString()
       };
-      await cloudSet(['ay_byay_transactions', newId], payload);
+      await cloudSet(['ay_byay_transactions', newId], payload).catch(() => {});
+      void import('./utils/ayByaySheetSync').then((m) =>
+        m.upsertAyByayTransactionToSheet(payload as any)
+      ).catch(() => {});
       try {
         const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
         const updated = [payload, ...(Array.isArray(currentList) ? currentList : [])];
@@ -5546,6 +5753,9 @@ export default function App() {
   const handleAiUndoTransaction = async (id: string, portal: 'main' | 'ay-byay') => {
     if (portal === 'ay-byay') {
       await cloudDelete(['ay_byay_transactions', id]).catch(() => {});
+      void import('./utils/ayByaySheetSync').then((m) =>
+        m.deleteAyByayTransactionInSheet(id)
+      ).catch(() => {});
       try {
         const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
         if (Array.isArray(currentList)) {
@@ -5618,6 +5828,11 @@ export default function App() {
     // Write validated complete document with isDeleted: true to Cloud Firestore
     cloudSet(['transactions', deleteTrx.id], softDeletedTrx).catch((err) => {
       void reportCloudError(err, CloudOperationType.WRITE, `transactions/${deleteTrx.id}`);
+      showAppToast(
+        lang === 'bn' ? 'সার্ভারে লেনদেন মুছতে সমস্যা হয়েছে' : 'Cloud Delete Failed',
+        lang === 'bn' ? 'ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।' : 'Please check your connection and retry.',
+        'rose'
+      );
     });
     setDeleteTrx(null);
   };
@@ -5655,7 +5870,7 @@ export default function App() {
       );
       return;
     }
-    sounds.playSuccess();
+    const prevTransactions = transactions;
     const restoredTrx = sanitizeTransactionForFirestore(
       { ...targetTrx, isDeleted: false },
       { isDeleted: false, source: 'main' }
@@ -5665,18 +5880,30 @@ export default function App() {
     try {
       safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
     } catch {}
-    await cloudSet(['transactions', id], restoredTrx).catch((err) => {
+    try {
+      await cloudSet(['transactions', id], restoredTrx);
+      removeMainTxDeletedAt(id);
+      void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
+      sounds.playSuccess();
+      logAction('Restored Transaction', 'লেনদেন পুনরুদ্ধার', `${targetTrx.person} (#${targetTrx.trxId})`);
+      showAppToast(
+        lang === 'bn' ? 'লেনদেন সফলভাবে রিস্টোর হয়েছে' : 'Transaction Restored',
+        targetTrx.person,
+        'emerald'
+      );
+    } catch (err) {
+      setTransactions(prevTransactions);
+      try {
+        safeStorage.setItem('protyasha_transactions', JSON.stringify(prevTransactions));
+      } catch {}
       void reportCloudError(err, CloudOperationType.WRITE, `transactions/${id}`);
-    });
-    removeMainTxDeletedAt(id);
-    void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
-    logAction('Restored Transaction', 'লেনদেন পুনরুদ্ধার', `${targetTrx.person} (#${targetTrx.trxId})`);
-    showAppToast(
-      lang === 'bn' ? 'লেনদেন সফলভাবে রিস্টোর হয়েছে' : 'Transaction Restored',
-      targetTrx.person,
-      'emerald',
-      3000
-    );
+      showAppToast(
+        lang === 'bn' ? 'লেনদেন রিস্টোর ব্যর্থ হয়েছে' : 'Restore Failed',
+        lang === 'bn' ? 'ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।' : 'Please check your connection and retry.',
+        'rose'
+      );
+      throw err;
+    }
   };
 
   const handlePermanentDelete = async (id: string) => {
@@ -5693,26 +5920,38 @@ export default function App() {
       return;
     }
     sounds.playTap();
+    const prevTransactions = transactions;
     const updatedTransactions = transactions.filter(t => t.id !== id);
     setTransactions(updatedTransactions);
     try {
       safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
     } catch {}
-    await cloudDelete(['transactions', id]).catch((err) => {
+    try {
+      await cloudDelete(['transactions', id]);
+      removeMainTxDeletedAt(id);
+      void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
+      if (selectedTransaction?.id === id) {
+        setSelectedTransaction(null);
+      }
+      logAction('Permanent Delete', 'স্থায়ীভাবে মুছে ফেলা', `${targetTrx.person} (ID: ${id})`);
+      showAppToast(
+        lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
+        targetTrx.person,
+        'amber'
+      );
+    } catch (err) {
+      setTransactions(prevTransactions);
+      try {
+        safeStorage.setItem('protyasha_transactions', JSON.stringify(prevTransactions));
+      } catch {}
       void reportCloudError(err, CloudOperationType.DELETE, `transactions/${id}`);
-    });
-    removeMainTxDeletedAt(id);
-    void removeRecycleBinItemFromCloud(buildRecycleBinId('transaction', id));
-    if (selectedTransaction?.id === id) {
-      setSelectedTransaction(null);
+      showAppToast(
+        lang === 'bn' ? 'স্থায়ীভাবে মুছতে ব্যর্থ হয়েছে' : 'Delete Failed',
+        lang === 'bn' ? 'ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।' : 'Please check your connection and retry.',
+        'rose'
+      );
+      throw err;
     }
-    logAction('Permanent Delete', 'স্থায়ীভাবে মুছে ফেলা', `${targetTrx.person} (ID: ${id})`);
-    showAppToast(
-      lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
-      targetTrx.person,
-      'amber',
-      2500
-    );
   };
 
   const handleRestoreBinItem = async (item: RecycleBinItem) => {
@@ -5777,58 +6016,73 @@ export default function App() {
       showAppToast(
         lang === 'bn' ? 'সফলভাবে রিস্টোর হয়েছে' : 'Restored Successfully',
         item.title,
-        'emerald',
-        3200
+        'emerald'
       );
     } catch (err) {
       console.error('Failed to restore recycle bin item:', err);
       showAppToast(
         lang === 'bn' ? 'রিস্টোর ব্যর্থ হয়েছে' : 'Restore Failed',
         lang === 'bn' ? 'দয়া করে আবার চেষ্টা করুন।' : 'Please try again.',
-        'amber',
-        3500
+        'rose'
       );
     }
   };
 
   const handlePermanentDeleteBinItem = async (item: RecycleBinItem) => {
-    await removeRecycleBinItemFromCloud(item.id);
-    setRecycleBinItems(prev => prev.filter(i => i.id !== item.id));
-    logAction('Permanent Delete From Bin', 'রিসাইকেল বিন থেকে স্থায়ী ডিলিট', `${item.title} (${item.entityType})`);
-    showAppToast(
-      lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
-      item.title,
-      'amber',
-      2500
-    );
+    try {
+      await removeRecycleBinItemFromCloud(item.id);
+      setRecycleBinItems(prev => prev.filter(i => i.id !== item.id));
+      logAction('Permanent Delete From Bin', 'রিসাইকেল বিন থেকে স্থায়ী ডিলিট', `${item.title} (${item.entityType})`);
+      showAppToast(
+        lang === 'bn' ? 'স্থায়ীভাবে মুছে ফেলা হয়েছে' : 'Permanently Deleted',
+        item.title,
+        'amber'
+      );
+    } catch (err) {
+      console.error('Permanent delete bin item failed:', err);
+      showAppToast(
+        lang === 'bn' ? 'স্থায়ীভাবে মুছতে ব্যর্থ হয়েছে' : 'Delete Failed',
+        lang === 'bn' ? 'দয়া করে আবার চেষ্টা করুন।' : 'Please try again.',
+        'rose'
+      );
+    }
   };
 
   const handleEmptyTrash = async () => {
     if (user?.role !== 'admin') return;
     sounds.playTap();
-    const deletedItems = transactions.filter(t => t.isDeleted || (t as any).isDeleted === 'true');
-    const updatedTransactions = transactions.filter(t => !t.isDeleted && (t as any).isDeleted !== 'true');
-    setTransactions(updatedTransactions);
     try {
-      safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
-    } catch {}
-    await Promise.all([
-      ...deletedItems.map(t =>
-        cloudDelete(['transactions', t.id]).catch((err) => {
-          void reportCloudError(err, CloudOperationType.DELETE, `transactions/${t.id}`);
-        })
-      ),
-      emptyRecycleBinItemsFromCloud(recycleBinItems)
-    ]);
-    clearMainTxDeletedAtMap();
-    setRecycleBinItems([]);
-    logAction('Emptied Trash', 'রিসাইকেল বিন সম্পূর্ণ খালি', 'All trash cleared');
-    showAppToast(
-      lang === 'bn' ? 'রিসাইকেল বিন খালি করা হয়েছে' : 'Recycle Bin Emptied',
-      undefined,
-      'emerald',
-      3000
-    );
+      const deletedItems = transactions.filter(t => t.isDeleted || (t as any).isDeleted === 'true');
+      const updatedTransactions = transactions.filter(t => !t.isDeleted && (t as any).isDeleted !== 'true');
+      setTransactions(updatedTransactions);
+      try {
+        safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedTransactions));
+      } catch {}
+      await Promise.all([
+        ...deletedItems.map(t =>
+          cloudDelete(['transactions', t.id]).catch((err) => {
+            void reportCloudError(err, CloudOperationType.DELETE, `transactions/${t.id}`);
+            throw err;
+          })
+        ),
+        emptyRecycleBinItemsFromCloud(recycleBinItems)
+      ]);
+      clearMainTxDeletedAtMap();
+      setRecycleBinItems([]);
+      logAction('Emptied Trash', 'রিসাইকেল বিন সম্পূর্ণ খালি', 'All trash cleared');
+      showAppToast(
+        lang === 'bn' ? 'রিসাইকেল বিন খালি করা হয়েছে' : 'Recycle Bin Emptied',
+        undefined,
+        'emerald'
+      );
+    } catch (err) {
+      console.error('Empty trash failed:', err);
+      showAppToast(
+        lang === 'bn' ? 'রিসাইকেল বিন খালি করতে ব্যর্থ হয়েছে' : 'Failed to Empty Recycle Bin',
+        lang === 'bn' ? 'ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।' : 'Please check your connection and retry.',
+        'rose'
+      );
+    }
   };
 
   const handleLoginSuccess = (loggedInUser: UserSession) => {
@@ -6063,6 +6317,13 @@ export default function App() {
     });
 
     logAction('Updated Owners', 'মালিকানা তালিকা হালনাগাদ', `মোট অংশীদার: ${normalizedOwners.length}`);
+    showAppToast(
+      removedIds.length > 0
+        ? (lang === 'bn' ? 'মালিকের তথ্য রিসাইকেল বিনে পাঠানো হয়েছে' : 'Owner moved to Recycle Bin')
+        : (lang === 'bn' ? 'মালিকানা তথ্য সফলভাবে সংরক্ষিত হয়েছে' : 'Owner Details Saved'),
+      undefined,
+      'emerald'
+    );
   };
 
   const handleSaveBanners = (updated: BannerAd[]) => {
@@ -6109,6 +6370,11 @@ export default function App() {
     cloudSet(['settings', 'banners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
 
     logAction('Updated Banners', 'বিজ্ঞাপন ব্যানার পরিবর্তন', `মোট বিজ্ঞাপন: ${cleanBanners.length}`);
+    showAppToast(
+      lang === 'bn' ? 'বিজ্ঞাপন ব্যানার সফলভাবে সংরক্ষিত হয়েছে' : 'Banners Saved Successfully',
+      undefined,
+      'emerald'
+    );
   };
 
   const handleDeleteBanner = (bannerId: string) => {
@@ -6132,10 +6398,21 @@ export default function App() {
       safeStorage.setItem('protyasha_banners', JSON.stringify(updated));
     } catch {}
 
-    cloudDelete(['banners', targetId]).catch(() => {});
+    cloudDelete(['banners', targetId]).catch(() => {
+      showAppToast(
+        lang === 'bn' ? 'ব্যানার ডিলিট করতে সমস্যা হয়েছে' : 'Banner Delete Failed',
+        undefined,
+        'rose'
+      );
+    });
     cloudSet(['settings', 'banners_meta'], { initialized: true, updatedAt: nowIso }).catch(() => {});
 
     logAction('Deleted Banner', 'বিজ্ঞাপন ব্যানার রিসাইকেল বিনে পাঠানো হয়েছে', `ব্যানার আইডি: ${bannerId}`);
+    showAppToast(
+      lang === 'bn' ? 'ব্যানার রিসাইকেল বিনে পাঠানো হয়েছে' : 'Banner moved to Recycle Bin',
+      undefined,
+      'emerald'
+    );
   };
 
   const handleSaveStaffAccounts = (updated: StaffAccount[]) => {
@@ -6261,6 +6538,25 @@ export default function App() {
       cloudSet(['staff', String(staff.id)], staff, undefined, true, true).catch((err) => {
         void reportCloudError(err, CloudOperationType.WRITE, `staff/${staff.id}`);
       });
+      const prev = prevMap.get(String(staff.id));
+      const changed =
+        !prev ||
+        prev.name !== staff.name ||
+        (prev.phone || '') !== (staff.phone || '') ||
+        (prev.role || '') !== (staff.role || '') ||
+        (prev.userCode || '') !== (staff.userCode || '') ||
+        (prev.address || '') !== (staff.address || '') ||
+        (prev.reference || '') !== (staff.reference || '') ||
+        (prev.notes || '') !== (staff.notes || '') ||
+        (prev.baseSalary || 0) !== (staff.baseSalary || 0) ||
+        prev.isActive !== staff.isActive ||
+        prev.totalDue !== staff.totalDue ||
+        prev.totalCollected !== staff.totalCollected ||
+        (prev.transactions?.length || 0) !== (staff.transactions?.length || 0) ||
+        JSON.stringify(prev.transactions || []) !== JSON.stringify(staff.transactions || []);
+      if (changed) {
+        void syncStaffToSheet(staff).catch(() => {});
+      }
     });
     removedIds.forEach(id => {
       const removedStaff = prevMap.get(id);
@@ -6280,6 +6576,7 @@ export default function App() {
       cloudDelete(['staff', id], true, true).catch((err) => {
         void reportCloudError(err, CloudOperationType.DELETE, `staff/${id}`);
       });
+      void deleteStaffInSheet(id, removedStaff?.name).catch(() => {});
     });
     cloudSet(
       ['settings', 'staff_meta'],
@@ -6321,6 +6618,13 @@ export default function App() {
     });
 
     logAction('Updated Staff Accounts', 'স্টাফ হিসাব হালনাগাদ', `মোট স্টাফ: ${cleanUpdated.length}`);
+    showAppToast(
+      removedIds.length > 0
+        ? (lang === 'bn' ? 'স্টাফ অ্যাকাউন্ট রিসাইকেল বিনে পাঠানো হয়েছে' : 'Staff moved to Recycle Bin')
+        : (lang === 'bn' ? 'স্টাফ তথ্য সফলভাবে সংরক্ষিত হয়েছে' : 'Staff Details Saved'),
+      undefined,
+      'emerald'
+    );
   };
 
   const handleDeleteStaffAccount = (staffId: string) => {
@@ -6358,7 +6662,13 @@ export default function App() {
 
     cloudDelete(['staff', cleanId], true, true).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `staff/${cleanId}`);
+      showAppToast(
+        lang === 'bn' ? 'স্টাফ মুছতে সমস্যা হয়েছে' : 'Staff Delete Failed',
+        undefined,
+        'rose'
+      );
     });
+    void deleteStaffInSheet(cleanId, target?.name).catch(() => {});
     cloudSet(
       ['settings', 'staff_meta'],
       { initialized: true, updatedAt: nowIso, deletedIds: nextDeletedIds },
@@ -6368,6 +6678,11 @@ export default function App() {
     ).catch(() => {});
 
     logAction('Deleted Staff Account', 'স্টাফ অ্যাকাউন্ট রিসাইকেল বিনে পাঠানো হয়েছে', `স্টাফ আইডি: ${cleanId}`);
+    showAppToast(
+      lang === 'bn' ? 'স্টাফ অ্যাকাউন্ট রিসাইকেল বিনে পাঠানো হয়েছে' : 'Staff moved to Recycle Bin',
+      target?.name,
+      'emerald'
+    );
   };
 
   // Support Ticket Handlers (Firestore 'support_tickets')
@@ -6418,6 +6733,11 @@ export default function App() {
 
     await cloudSet(['support_tickets', String(ticket.id)], ticket).catch((err) => {
       void reportCloudError(err, CloudOperationType.WRITE, `support_tickets/${ticket.id}`);
+      showAppToast(
+        lang === 'bn' ? 'টিকেট সংরক্ষণ ব্যর্থ হয়েছে' : 'Ticket Save Failed',
+        lang === 'bn' ? 'আবার চেষ্টা করুন।' : 'Please try again.',
+        'rose'
+      );
       throw err;
     });
 
@@ -6438,6 +6758,13 @@ export default function App() {
       'Support Ticket Updated',
       'সাপোর্ট টিকেট হালনাগাদ',
       `#${ticket.ticketNumber} • ${ticket.customerName} (${ticket.status})`
+    );
+    showAppToast(
+      existing
+        ? (lang === 'bn' ? 'টিকেট সফলভাবে হালনাগাদ হয়েছে' : 'Ticket Updated')
+        : (lang === 'bn' ? 'নতুন সাপোর্ট টিকেট তৈরি হয়েছে' : 'Support Ticket Created'),
+      `#${ticket.ticketNumber} • ${ticket.customerName}`,
+      'emerald'
     );
   };
 
@@ -6475,9 +6802,19 @@ export default function App() {
 
     await cloudDelete(['support_tickets', String(ticketId)]).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `support_tickets/${ticketId}`);
+      showAppToast(
+        lang === 'bn' ? 'টিকেট ডিলিট করতে সমস্যা হয়েছে' : 'Ticket Delete Failed',
+        undefined,
+        'rose'
+      );
     });
 
     logAction('Deleted Support Ticket', 'সাপোর্ট টিকেট রিসাইকেল বিনে পাঠানো হয়েছে', `টিকেট আইডি: ${ticketId}`);
+    showAppToast(
+      lang === 'bn' ? 'সাপোর্ট টিকেট রিসাইকেল বিনে পাঠানো হয়েছে' : 'Ticket moved to Recycle Bin',
+      existing ? `#${existing.ticketNumber}` : undefined,
+      'emerald'
+    );
   };
 
   // Staff Attendance & Leave Handlers (Firestore 'staff_attendance')
@@ -6530,22 +6867,46 @@ export default function App() {
       return next;
     });
 
+    const sheetCfg = loadLocalAttendanceSheetConfig();
+    const sheetActive = isAttendanceSheetSyncActive(sheetCfg);
+    const sheetPromise = sheetActive
+      ? upsertAttendanceToSheet(recordToSave, sheetCfg).catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: false, skipped: true });
+
     let outcome: CloudWriteOutcome = 'synced';
     try {
       outcome = await cloudSet(['staff_attendance', String(recordToSave.id)], recordToSave, undefined, false, true);
     } catch (err) {
+      const sheetRes = await sheetPromise;
+      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
+      const isQuota = isCloudQuotaError(err);
+      const errCode = String((err as any)?.code || '').toLowerCase();
+
+      if (sheetActive && sheetRes.ok && isQuota) {
+        showAppToast(
+          lang === 'bn' ? 'হাজিরা গুগল শিটে সেভ হয়েছে' : 'Saved to Google Sheet',
+          lang === 'bn'
+            ? 'ফায়ারবেসের দৈনিক কোটা শেষ থাকায় হাজিরা গুগল শিটে সফলভাবে সংরক্ষিত হয়েছে।'
+            : 'Firebase quota reached — attendance saved directly to Google Sheet.',
+          'emerald'
+        );
+        logAction(
+          'Staff Attendance Marked (Sheet)',
+          'স্টাফ হাজিরা গুগল শিটে সেভ হয়েছে',
+          `${recordToSave.staffName} • ${recordToSave.date} (${recordToSave.status})`
+        );
+        return 'synced';
+      }
+
       setAttendanceRecords(prevRecordsSnapshot);
       try {
         safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
       } catch {}
-      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
-      const isQuota = isCloudQuotaError(err);
-      const errCode = String((err as any)?.code || '').toLowerCase();
       showAppToast(
         lang === 'bn' ? 'হাজিরা ক্লাউডে সেভ হয়নি' : 'Attendance Cloud Sync Failed',
         isQuota
           ? (lang === 'bn'
-              ? 'ফায়ারবেসের দৈনিক ফ্রি রাইট কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (তাই অন্য ইউজার দেখতে পাবেন না)। কোটা রিসেট হলে বা প্ল্যান আপগ্রেড করে আবার দিন।'
+              ? 'ফায়ারবেসের দৈনিক ফ্রি রাইট কোটা শেষ হওয়ায় হাজিরা সার্ভারে সেভ হয়নি (তাই অন্য ইউজার দেখতে পাবেন না)। গুগল শিট চালু করুন অথবা কোটা রিসেট হলে আবার দিন।'
               : 'Daily Firestore write quota exceeded — attendance was not saved to cloud.')
           : errCode === 'permission-denied'
             ? (lang === 'bn'
@@ -6627,6 +6988,12 @@ export default function App() {
       return next;
     });
 
+    const bulkSheetCfg = loadLocalAttendanceSheetConfig();
+    const bulkSheetActive = isAttendanceSheetSyncActive(bulkSheetCfg);
+    const bulkSheetPromise = bulkSheetActive
+      ? bulkUpsertAttendanceToSheet(stampedRecords, bulkSheetCfg).catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: false, skipped: true });
+
     let outcomes: CloudWriteOutcome[] = [];
     try {
       outcomes = await Promise.all(
@@ -6635,12 +7002,30 @@ export default function App() {
         )
       );
     } catch (err) {
+      const sheetRes = await bulkSheetPromise;
+      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
+      const isQuota = isCloudQuotaError(err);
+
+      if (bulkSheetActive && sheetRes.ok && isQuota) {
+        showAppToast(
+          lang === 'bn' ? 'হাজিরা গুগল শিটে সেভ হয়েছে' : 'Saved to Google Sheet',
+          lang === 'bn'
+            ? `ফায়ারবেস কোটা শেষ থাকায় ${stampedRecords.length}টি হাজিরা গুগল শিটে সফলভাবে সংরক্ষিত হয়েছে।`
+            : `Firebase quota reached — ${stampedRecords.length} records saved to Google Sheet.`,
+          'emerald'
+        );
+        logAction(
+          'Bulk Attendance Updated (Sheet)',
+          'স্টাফ হাজিরা/ছুটি গুগল শিটে সেভ',
+          `${stampedRecords.length}টি এন্ট্রি শিটে আপডেট করা হয়েছে`
+        );
+        return 'synced';
+      }
+
       setAttendanceRecords(prevRecordsSnapshot);
       try {
         safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
       } catch {}
-      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
-      const isQuota = isCloudQuotaError(err);
       showAppToast(
         lang === 'bn' ? 'হাজিরা ক্লাউডে সেভ হয়নি' : 'Attendance Cloud Sync Failed',
         isQuota
@@ -6736,9 +7121,21 @@ export default function App() {
       return next;
     });
 
+    const delSheetCfg = loadLocalAttendanceSheetConfig();
+    const delSheetActive = isAttendanceSheetSyncActive(delSheetCfg);
+    const delSheetPromise = delSheetActive
+      ? deleteAttendanceInSheet(String(recordId), delSheetCfg).catch(() => ({ ok: false }))
+      : Promise.resolve({ ok: false, skipped: true });
+
     try {
       await cloudDelete(['staff_attendance', String(recordId)], false, true);
     } catch (err) {
+      const sheetRes = await delSheetPromise;
+      const { isCloudQuotaError } = await loadFirebase().catch(() => ({ isCloudQuotaError: () => false }));
+      if (delSheetActive && sheetRes.ok && isCloudQuotaError(err)) {
+        logAction('Deleted Attendance Record (Sheet)', 'হাজিরা/ছুটি গুগল শিট থেকে মুছে ফেলা হয়েছে', `আইডি: ${recordId}`);
+        return;
+      }
       setAttendanceRecords(prevRecordsSnapshot);
       try {
         safeStorage.setItem('protyasha_staff_attendance', JSON.stringify(prevRecordsSnapshot));
@@ -6810,6 +7207,11 @@ export default function App() {
 
     await cloudSet(['popup_notices', cleanId], cleanNotice).catch((err) => {
       void reportCloudError(err, CloudOperationType.WRITE, `popup_notices/${cleanId}`);
+      showAppToast(
+        lang === 'bn' ? 'পপ-আপ নোটিশ সংরক্ষণ ব্যর্থ হয়েছে' : 'Popup Notice Save Failed',
+        undefined,
+        'rose'
+      );
       throw err;
     });
 
@@ -6848,6 +7250,11 @@ export default function App() {
     }
 
     logAction('Popup Notice Published', 'পপ-আপ নোটিশ প্রকাশ', cleanNotice.title);
+    showAppToast(
+      lang === 'bn' ? 'পপ-আপ নোটিশ সফলভাবে সংরক্ষিত হয়েছে' : 'Popup Notice Saved',
+      cleanNotice.title,
+      'emerald'
+    );
   };
 
   const handleTogglePopupNoticeActive = async (notice: PopupNotice) => {
@@ -6865,11 +7272,23 @@ export default function App() {
     });
     await cloudSet(['popup_notices', updated.id], updated).catch((err) => {
       void reportCloudError(err, CloudOperationType.WRITE, `popup_notices/${updated.id}`);
+      showAppToast(
+        lang === 'bn' ? 'নোটিশ স্ট্যাটাস পরিবর্তন ব্যর্থ হয়েছে' : 'Notice Update Failed',
+        undefined,
+        'rose'
+      );
     });
     logAction(
       'Popup Notice Toggled',
       updated.isActive ? 'পপ-আপ নোটিশ সক্রিয়' : 'পপ-আপ নোটিশ বিরতি',
       updated.title
+    );
+    showAppToast(
+      updated.isActive
+        ? (lang === 'bn' ? 'নোটিশটি সক্রিয় করা হয়েছে' : 'Notice Activated')
+        : (lang === 'bn' ? 'নোটিশটি বিরতি দেওয়া হয়েছে' : 'Notice Paused'),
+      updated.title,
+      'emerald'
     );
   };
 
@@ -6895,8 +7314,18 @@ export default function App() {
     });
     await cloudDelete(['popup_notices', noticeId]).catch((err) => {
       void reportCloudError(err, CloudOperationType.DELETE, `popup_notices/${noticeId}`);
+      showAppToast(
+        lang === 'bn' ? 'পপ-আপ নোটিশ ডিলিট করতে সমস্যা হয়েছে' : 'Notice Delete Failed',
+        undefined,
+        'rose'
+      );
     });
     logAction('Deleted Popup Notice', 'পপ-আপ নোটিশ রিসাইকেল বিনে পাঠানো হয়েছে', `ID: ${noticeId}`);
+    showAppToast(
+      lang === 'bn' ? 'পপ-আপ নোটিশ রিসাইকেল বিনে পাঠানো হয়েছে' : 'Notice moved to Recycle Bin',
+      existing?.title,
+      'emerald'
+    );
   };
 
   const handleAcknowledgePopupNotice = async (notice: PopupNotice) => {
@@ -7040,10 +7469,24 @@ export default function App() {
 
     setStaffAccounts(nextList);
     broadcastStaffAccounts(nextList);
+    void deleteStaffTxInSheet(sanitizedUpdatedStaff.id, txId, sanitizedUpdatedStaff).catch(() => {});
 
-    cloudSet(['staff', String(sanitizedUpdatedStaff.id)], sanitizedUpdatedStaff, undefined, true).catch((err) => {
-      void reportCloudError(err, CloudOperationType.WRITE, `staff/${sanitizedUpdatedStaff.id}`);
-    });
+    cloudSet(['staff', String(sanitizedUpdatedStaff.id)], sanitizedUpdatedStaff, undefined, true)
+      .then(() => {
+        showAppToast(
+          lang === 'bn' ? 'স্টাফ লেনদেন রিসাইকেল বিনে পাঠানো হয়েছে' : 'Staff transaction moved to Recycle Bin',
+          targetStaff.name,
+          'emerald'
+        );
+      })
+      .catch((err) => {
+        void reportCloudError(err, CloudOperationType.WRITE, `staff/${sanitizedUpdatedStaff.id}`);
+        showAppToast(
+          lang === 'bn' ? 'স্টাফ লেনদেন মুছতে সমস্যা হয়েছে' : 'Failed to delete staff transaction',
+          undefined,
+          'rose'
+        );
+      });
   };
 
   const handleExitPublicTracker = () => {
@@ -9265,28 +9708,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Non-blocking Floating Alert Toast (Fasting 10-Min Reminders / Permission Feedback) */}
-        {appToast && (
-          <div className={`fixed top-16 left-1/2 -translate-x-1/2 z-[160] w-[92%] max-w-md rounded-2xl p-3.5 shadow-2xl border flex items-start justify-between gap-3 animate-in fade-in slide-in-from-top-3 duration-200 ${
-            appToast.tone === 'amber'
-              ? 'bg-amber-950/95 border-amber-500/60 text-amber-50'
-              : 'bg-emerald-950/95 border-emerald-500/60 text-emerald-50'
-          }`}>
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-xs font-black leading-snug">{appToast.title}</p>
-              {appToast.body && (
-                <p className="text-[11px] opacity-90 leading-snug line-clamp-2">{appToast.body}</p>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setAppToast(null)}
-              className="text-xs font-bold px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 shrink-0 cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-        )}
+        {/* Toasts are rendered globally by GlobalFeedbackHost (z-[260]) */}
 
         {/* In-App Update Rocket Modal */}
         {inAppUpdatePopup && (

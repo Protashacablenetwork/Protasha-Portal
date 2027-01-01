@@ -32,7 +32,8 @@ import {
   Calendar,
   Download,
   ShieldCheck,
-  Clock
+  Clock,
+  FileSpreadsheet
 } from 'lucide-react';
 import { showToast } from '../../../utils/uiFeedback';
 import { OwnedRecordLike, TransactionModificationCheck, formatRemainingCountdown } from '../../../utils/permissions';
@@ -69,6 +70,8 @@ interface InventoryManagerProps {
   onMonthChange?: (month: string) => void;
   availableMonths?: string[];
   onOpenReportPage: (initialTab: 'stock' | 'issued') => void;
+  onOpenSheetSync?: () => void;
+  isSheetSyncActive?: boolean;
 }
 
 const CATEGORY_MAP: Record<InventoryCategory, { label: string; icon: string; color: string }> = {
@@ -118,7 +121,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   selectedMonth = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
   onMonthChange,
   availableMonths = [],
-  onOpenReportPage
+  onOpenReportPage,
+  onOpenSheetSync,
+  isSheetSyncActive = false
 }) => {
   const checkModifyItem = (item: InventoryItem): boolean =>
     canModifyItem ? canModifyItem(item) : isAdminLoggedIn;
@@ -627,8 +632,23 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           </button>
         </div>
 
-        {/* Tab-Specific Separate Report Button */}
-        <div>
+        {/* Tab-Specific Separate Report Button + Google Sheet Sync */}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenSheetSync && (
+            <button
+              type="button"
+              onClick={onOpenSheetSync}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-bold border transition shadow-xs active:scale-95 cursor-pointer ${
+                isSheetSyncActive
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+              }`}
+              title="মালামাল স্টক ও লগ গুগল শিট সিঙ্ক সেটিংস"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>{isSheetSyncActive ? 'স্টক শিট চালু' : 'স্টক গুগল শিট'}</span>
+            </button>
+          )}
           {activeTab === 'inventory' ? (
             <button
               type="button"

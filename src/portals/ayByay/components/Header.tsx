@@ -18,7 +18,8 @@ import {
   BarChart3,
   Network,
   ArrowLeft,
-  Cloud
+  Cloud,
+  FileSpreadsheet
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -38,6 +39,8 @@ interface HeaderProps {
   onOpenNewMonthModal: () => void;
   onExit?: () => void;
   onOpenDriveBackup?: () => void;
+  onOpenSheetSync?: () => void;
+  isSheetSyncActive?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -55,7 +58,9 @@ export const Header: React.FC<HeaderProps> = ({
   onAdminLogout,
   onOpenNewMonthModal,
   onExit,
-  onOpenDriveBackup
+  onOpenDriveBackup,
+  onOpenSheetSync,
+  isSheetSyncActive = false
 }) => {
   const canCreate = canCreateEntry ?? isAdminLoggedIn;
 
@@ -142,6 +147,23 @@ export const Header: React.FC<HeaderProps> = ({
             <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             <span>এক্সেল এক্সপোর্ট (CSV)</span>
           </button>
+
+          {/* Google Sheet Dual-Sync Button (Apps Script Web App) */}
+          {onOpenSheetSync && (
+            <button
+              onClick={onOpenSheetSync}
+              title="গুগল শিট ডুয়াল-সিঙ্ক (Firebase + Google Sheet)"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold border transition shadow-2xs active:scale-95 shrink-0 cursor-pointer ${
+                isSheetSyncActive
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 dark:text-emerald-300 dark:border-emerald-700'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'
+              }`}
+            >
+              <FileSpreadsheet className={`w-3.5 h-3.5 ${isSheetSyncActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'}`} />
+              <span className="hidden sm:inline whitespace-nowrap">শিট সিঙ্ক</span>
+              {isSheetSyncActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+            </button>
+          )}
 
           {/* Centralized Google Drive Backup Button (Hidden on Mobile, Visible on Desktop/PC) */}
           {onOpenDriveBackup && (

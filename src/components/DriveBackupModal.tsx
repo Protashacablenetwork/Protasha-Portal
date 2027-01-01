@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { safeStorage } from '../utils/safeStorage';
+import { showToast } from '../utils/uiFeedback';
 import {
   ArrowLeft,
   X,
@@ -43,6 +44,12 @@ import {
 } from '../utils/googleDrive';
 import { staffDb, db, safeSetDoc } from '../utils/firebase';
 import { doc } from 'firebase/firestore';
+import { bulkSyncStaffToSheet, isStaffSheetSyncActive, loadLocalStaffSheetConfig } from '../utils/staffSheetSync';
+import {
+  bulkUpsertAttendanceToSheet,
+  isAttendanceSheetSyncActive,
+  loadLocalAttendanceSheetConfig
+} from '../utils/attendanceSheetSync';
 import { AppUser, UserSession } from '../types';
 import {
   CloudBackupMeta,
@@ -153,10 +160,23 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
     notesAndRecordsCount: number;
     sizeBytes: number;
   } | null>(null);
-  const [statusMessage, setStatusMessage] = useState<{
+  const [statusMessage, setStatusMessageState] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
   } | null>(null);
+  const setStatusMessage = useCallback(
+    (
+      next:
+        | { type: 'success' | 'error' | 'info'; text: string }
+        | null
+    ) => {
+      setStatusMessageState(next);
+      if (next && next.text) {
+        showToast(next.text, next.type);
+      }
+    },
+    []
+  );
 
   const isAdmin = currentUser?.role === 'admin';
   const [sheetMeta, setSheetMeta] = useState<SheetBackupMeta | null>(() => getCachedSheetBackupMeta());
@@ -508,14 +528,27 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
         ? fs.ay_byay_transactions || legacyAy.transactions || []
         : fs.ay_byay_transactions || fs.transactions || legacyAy.transactions || [];
       if (Array.isArray(ayTransactions)) {
+        const normalizedAyRestore: any[] = [];
         for (const tx of ayTransactions) {
           if (tx && tx.id) {
-            await safeSetDoc(doc(staffDb, 'ay_byay_transactions', String(tx.id)), {
+            const clean = {
               ...tx,
               id: String(tx.id),
               source: tx.source || 'ay-byay',
-            });
+            };
+            normalizedAyRestore.push(clean);
+            await safeSetDoc(doc(staffDb, 'ay_byay_transactions', String(tx.id)), clean).catch(() => {});
           }
+        }
+        if (normalizedAyRestore.length > 0) {
+          try {
+            const sheetMod = await import('../utils/ayByaySheetSync');
+            normalizedAyRestore.forEach((tx) => sheetMod.unmarkLocalDeletedId(String(tx.id)));
+            const sheetCfg = await sheetMod.resolveActiveSheetConfig();
+            if (sheetMod.isSheetSyncActive(sheetCfg)) {
+              await sheetMod.bulkSyncAyByayTransactionsToSheet(normalizedAyRestore, sheetCfg);
+            }
+          } catch {}
         }
       }
 
@@ -600,10 +633,16 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
         }
       }
       if (Array.isArray(fs.staff_attendance)) {
+        const restoredAttendance: any[] = [];
         for (const att of fs.staff_attendance) {
           if (att && att.id) {
-            await safeSetDoc(doc(db, 'staff_attendance', String(att.id)), att);
+            const cleanAtt = { ...att, id: String(att.id) };
+            restoredAttendance.push(cleanAtt);
+            await safeSetDoc(doc(db, 'staff_attendance', String(att.id)), cleanAtt).catch(() => {});
           }
+        }
+        if (restoredAttendance.length > 0 && isAttendanceSheetSyncActive(loadLocalAttendanceSheetConfig())) {
+          void bulkUpsertAttendanceToSheet(restoredAttendance).catch(() => {});
         }
       }
       if (Array.isArray(fs.popup_notices)) {
@@ -616,20 +655,37 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
 
       // 10. Inventory & Logs & Config
       const invItems = fs.ay_byay_inventory || legacyAy.inventory || [];
+      const restoredInvItems: any[] = [];
       if (Array.isArray(invItems)) {
         for (const item of invItems) {
           if (item && item.id) {
-            await safeSetDoc(doc(staffDb, 'ay_byay_inventory', String(item.id)), item);
+            const cleanItem = { ...item, id: String(item.id) };
+            restoredInvItems.push(cleanItem);
+            await safeSetDoc(doc(staffDb, 'ay_byay_inventory', String(item.id)), cleanItem).catch(() => {});
           }
         }
       }
       const invLogs = fs.ay_byay_inventory_logs || legacyAy.inventoryLogs || [];
+      const restoredInvLogs: any[] = [];
       if (Array.isArray(invLogs)) {
         for (const logItem of invLogs) {
           if (logItem && logItem.id) {
-            await safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', String(logItem.id)), logItem);
+            const cleanLog = { ...logItem, id: String(logItem.id) };
+            restoredInvLogs.push(cleanLog);
+            await safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', String(logItem.id)), cleanLog).catch(() => {});
           }
         }
+      }
+      if (restoredInvItems.length > 0 || restoredInvLogs.length > 0) {
+        try {
+          const sheetMod = await import('../utils/ayByaySheetSync');
+          restoredInvItems.forEach((i) => sheetMod.unmarkDeletedInvItemId(String(i.id)));
+          restoredInvLogs.forEach((l) => sheetMod.unmarkDeletedInvLogId(String(l.id)));
+          const sheetCfg = await sheetMod.resolveActiveSheetConfig();
+          if (sheetMod.isInventorySheetSyncActive(sheetCfg)) {
+            await sheetMod.bulkSyncInventoryToSheet(restoredInvItems, restoredInvLogs, sheetCfg);
+          }
+        } catch {}
       }
       const ayConfig = fs.ay_byay_config || legacyAy.config;
       if (ayConfig && ayConfig.companyName && ayConfig.currencySymbol) {
@@ -660,6 +716,10 @@ export const DriveBackupModal: React.FC<DriveBackupModalProps> = ({
           safeStorage.setItem('protyasha_staff', JSON.stringify(staffList));
         } catch {}
         window.dispatchEvent(new CustomEvent('staff-data-changed', { detail: staffList }));
+        const staffSheetCfg = loadLocalStaffSheetConfig();
+        if (isStaffSheetSyncActive(staffSheetCfg)) {
+          void bulkSyncStaffToSheet(staffList, staffSheetCfg).catch(() => {});
+        }
       }
       if (Array.isArray(salariesList)) {
         try {

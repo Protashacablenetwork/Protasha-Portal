@@ -20,7 +20,7 @@ import {
 } from '../types';
 import { formatCurrency, formatTransactionDate, toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
-import { showConfirm } from '../utils/uiFeedback';
+import { showConfirm, showToast } from '../utils/uiFeedback';
 import {
   canModifyOwnedRecord,
   canModifyTransaction,
@@ -398,6 +398,12 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
       } else if (entry.kind === 'bin_item' && entry.binItem && onRestoreBinItem) {
         await Promise.resolve(onRestoreBinItem(entry.binItem));
       }
+    } catch (err) {
+      console.error('Recycle bin restore failed:', err);
+      showToast(
+        isBn ? '❌ ডেটা রিস্টোর ব্যর্থ হয়েছে! আবার চেষ্টা করুন।' : 'Restore failed! Please try again.',
+        'error'
+      );
     } finally {
       setBusyKey(null);
     }
@@ -423,6 +429,12 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
       } else if (entry.kind === 'bin_item' && entry.binItem && onPermanentDeleteBinItem) {
         await Promise.resolve(onPermanentDeleteBinItem(entry.binItem));
       }
+    } catch (err) {
+      console.error('Recycle bin permanent delete failed:', err);
+      showToast(
+        isBn ? '❌ স্থায়ীভাবে মুছতে ব্যর্থ হয়েছে! আবার চেষ্টা করুন।' : 'Permanent delete failed! Please try again.',
+        'error'
+      );
     } finally {
       setBusyKey(null);
     }
@@ -469,6 +481,12 @@ export const RecycleBinModal: React.FC<RecycleBinModalProps> = ({
                 setIsEmptying(true);
                 try {
                   await Promise.resolve(onEmptyTrash());
+                } catch (err) {
+                  console.error('Empty recycle bin failed:', err);
+                  showToast(
+                    isBn ? '❌ রিসাইকেল বিন খালি করতে ব্যর্থ হয়েছে!' : 'Failed to empty recycle bin!',
+                    'error'
+                  );
                 } finally {
                   setIsEmptying(false);
                 }

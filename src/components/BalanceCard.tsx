@@ -12,6 +12,11 @@ import {
   getTransactionMonth
 } from '../portals/ayByay/data/categories';
 import type { Transaction as AyByayTransaction, SalaryPayment } from '../portals/ayByay/types';
+import {
+  fetchAyByayTransactionsFromSheet,
+  isTxSheetFirstReadActive,
+  loadCachedSheetTransactions
+} from '../utils/ayByaySheetSync';
 
 interface BalanceCardProps {
   balance?: number;
@@ -164,42 +169,69 @@ export const BalanceCard: React.FC<BalanceCardProps> = ({ lang }) => {
         .then(([{ staffDb }, { collection, onSnapshot }]) => {
           if (!active) return;
 
-          try {
-            unsubTxns = onSnapshot(
-              collection(staffDb, 'ay_byay_transactions'),
-              (snap) => {
-                if (!active) return;
-                const list: AyByayTransaction[] = [];
-                snap.forEach((docSnap) => {
-                  const data = docSnap.data() as any;
-                  if (
-                    data &&
-                    (data.id || docSnap.id) &&
-                    !data.isDeleted &&
-                    (!data.source || data.source === 'ay-byay')
-                  ) {
-                    list.push({ ...data, id: data.id || docSnap.id });
-                  }
-                });
+          const resolveInitialSync = () => {
+            if (!initialSyncDoneRef.current) {
+              initialSyncDoneRef.current = true;
+              initialSyncWaitersRef.current.forEach((resolve) => resolve());
+              initialSyncWaitersRef.current = [];
+            }
+          };
+
+          if (isTxSheetFirstReadActive()) {
+            const cached = loadCachedSheetTransactions().filter(
+              (data: any) =>
+                data && data.id && !data.isDeleted && (!data.source || data.source === 'ay-byay')
+            );
+            if (cached.length > 0) {
+              setAyByayTxns(cached);
+              try {
+                safeStorage.setItem('isp_cache_txns', JSON.stringify(cached));
+              } catch {}
+            }
+            resolveInitialSync();
+            void fetchAyByayTransactionsFromSheet()
+              .then((res) => {
+                if (!active || !res.ok) return;
+                const list = res.transactions.filter(
+                  (data: any) =>
+                    data && data.id && !data.isDeleted && (!data.source || data.source === 'ay-byay')
+                );
                 setAyByayTxns(list);
                 try {
                   safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
                 } catch {}
-                if (!initialSyncDoneRef.current) {
-                  initialSyncDoneRef.current = true;
-                  initialSyncWaitersRef.current.forEach((resolve) => resolve());
-                  initialSyncWaitersRef.current = [];
+              })
+              .catch(() => {});
+          } else {
+            try {
+              unsubTxns = onSnapshot(
+                collection(staffDb, 'ay_byay_transactions'),
+                (snap) => {
+                  if (!active) return;
+                  const list: AyByayTransaction[] = [];
+                  snap.forEach((docSnap) => {
+                    const data = docSnap.data() as any;
+                    if (
+                      data &&
+                      (data.id || docSnap.id) &&
+                      !data.isDeleted &&
+                      (!data.source || data.source === 'ay-byay')
+                    ) {
+                      list.push({ ...data, id: data.id || docSnap.id });
+                    }
+                  });
+                  setAyByayTxns(list);
+                  try {
+                    safeStorage.setItem('isp_cache_txns', JSON.stringify(list));
+                  } catch {}
+                  resolveInitialSync();
+                },
+                () => {
+                  resolveInitialSync();
                 }
-              },
-              () => {
-                if (!initialSyncDoneRef.current) {
-                  initialSyncDoneRef.current = true;
-                  initialSyncWaitersRef.current.forEach((resolve) => resolve());
-                  initialSyncWaitersRef.current = [];
-                }
-              }
-            );
-          } catch {}
+              );
+            } catch {}
+          }
 
           try {
             unsubSalaries = onSnapshot(

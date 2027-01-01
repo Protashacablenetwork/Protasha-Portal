@@ -27,6 +27,22 @@ import {
 } from './staffSync';
 import { saveStoredUser } from './userStorage';
 import { MAX_CLOUD_NOTIFICATIONS, pruneNotificationsLast30Days } from './notificationRetention';
+import {
+  isSheetSyncActive,
+  isInventorySheetSyncActive,
+  loadLocalAyByaySheetConfig,
+  putFallbackTransaction,
+  putFallbackInvItem,
+  putFallbackInvLog,
+  unmarkLocalDeletedId,
+  unmarkDeletedInvItemId,
+  unmarkDeletedInvLogId,
+  upsertAyByayTransactionToSheet,
+  upsertInventoryItemToSheet,
+  upsertInventoryLogToSheet
+} from './ayByaySheetSync';
+import { syncStaffToSheet } from './staffSheetSync';
+import { upsertAttendanceToSheet } from './attendanceSheetSync';
 
 export const RECYCLE_BIN_STORAGE_KEY = 'protyasha_recycle_bin';
 export const RECYCLE_BIN_TX_DELETED_AT_KEY = 'protyasha_deleted_tx_timestamps';
@@ -414,14 +430,39 @@ export async function restoreRecycleBinItem(
           }
         } catch {}
       }
-      await safeSetDoc(doc(staffDb, 'ay_byay_transactions', restored.id), restored);
+
+      const activeSheetCfg = loadLocalAyByaySheetConfig();
+      const sheetActive = isSheetSyncActive(activeSheetCfg);
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_transactions', restored.id), restored)
+          .then(() => ({ ok: true as const, err: null as unknown }))
+          .catch((err) => ({ ok: false as const, err })),
+        sheetActive
+          ? upsertAyByayTransactionToSheet(restored as any, activeSheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+
+      if (!cloudRes.ok && !sheetRes.ok) {
+        throw cloudRes.err || new Error('রিস্টোর ব্যর্থ হয়েছে');
+      }
+
+      unmarkLocalDeletedId(restored.id);
+      if (!cloudRes.ok && sheetRes.ok) {
+        putFallbackTransaction(restored as any);
+      }
+
       try {
         const raw = safeStorage.getItem('isp_cache_txns');
         const list: any[] = raw ? JSON.parse(raw) : [];
         const exists = list.some((t) => t.id === restored.id);
         const next = exists ? list.map((t) => (t.id === restored.id ? restored : t)) : [restored, ...list];
         safeStorage.setItem('isp_cache_txns', JSON.stringify(next));
-        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'restored', type: 'transactions', data: next } }));
+        safeStorage.setItem('protyasha_transactions', JSON.stringify(next));
+        window.dispatchEvent(
+          new CustomEvent('aybyay-data-changed', {
+            detail: { action: 'restored', type: 'transactions', data: next, restoredTx: restored }
+          })
+        );
       } catch {}
       break;
     }
@@ -447,6 +488,7 @@ export async function restoreRecycleBinItem(
         ? current.map((s) => (String(s.id) === String(sanitized.id) ? sanitized : s))
         : [sanitized, ...current];
       broadcastStaffAccounts(updatedList);
+      void syncStaffToSheet(sanitized).catch(() => {});
       callbacks?.onStaffAccountsUpdated?.(updatedList);
       break;
     }
@@ -514,6 +556,7 @@ export async function restoreRecycleBinItem(
         ? current.map((s) => (String(s.id) === String(sanitizedStaff.id) ? sanitizedStaff : s))
         : [sanitizedStaff, ...current];
       broadcastStaffAccounts(updatedList);
+      void syncStaffToSheet(sanitizedStaff).catch(() => {});
       callbacks?.onStaffAccountsUpdated?.(updatedList);
       break;
     }
@@ -546,6 +589,7 @@ export async function restoreRecycleBinItem(
         }
       );
       await safeSetDoc(doc(db, 'staff_attendance', rec.id), rec, undefined, { critical: true });
+      void upsertAttendanceToSheet(rec).catch(() => {});
       try {
         const raw = safeStorage.getItem('protyasha_staff_attendance');
         const list: StaffAttendanceRecord[] = raw ? JSON.parse(raw) : [];
@@ -717,34 +761,72 @@ export async function restoreRecycleBinItem(
 
     case 'inventory_item': {
       const inv = { ...payload, id: String(payload.id || item.originalId), updatedAt: nowIso };
-      await safeSetDoc(doc(staffDb, 'ay_byay_inventory', inv.id), inv);
+      const sheetCfg = loadLocalAyByaySheetConfig();
+      const invSheetOn = isInventorySheetSyncActive(sheetCfg);
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_inventory', inv.id), inv)
+          .then(() => ({ ok: true as const, err: null as unknown }))
+          .catch((err) => ({ ok: false as const, err })),
+        invSheetOn
+          ? upsertInventoryItemToSheet(inv as any, sheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+      if (!cloudRes.ok && !sheetRes.ok) {
+        throw cloudRes.err || new Error('মালামাল রিস্টোর ব্যর্থ হয়েছে');
+      }
+      unmarkDeletedInvItemId(inv.id);
+      if (!cloudRes.ok && sheetRes.ok) putFallbackInvItem(inv as any);
       try {
         const raw = safeStorage.getItem('isp_cache_inventory');
         const list: any[] = raw ? JSON.parse(raw) : [];
         const exists = list.some((i) => i.id === inv.id);
         const next = exists ? list.map((i) => (i.id === inv.id ? inv : i)) : [inv, ...list];
         safeStorage.setItem('isp_cache_inventory', JSON.stringify(next));
+        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'restored', type: 'inventory_item', item: inv } }));
       } catch {}
       break;
     }
 
     case 'inventory_log': {
       const log: Record<string, any> = { ...payload, id: String(payload.id || item.originalId) };
-      await safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', log.id), log);
+      const sheetCfg = loadLocalAyByaySheetConfig();
+      const invSheetOn = isInventorySheetSyncActive(sheetCfg);
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', log.id), log)
+          .then(() => ({ ok: true as const, err: null as unknown }))
+          .catch((err) => ({ ok: false as const, err })),
+        invSheetOn
+          ? upsertInventoryLogToSheet(log as any, sheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+      if (!cloudRes.ok && !sheetRes.ok) {
+        throw cloudRes.err || new Error('মুভমেন্ট লগ রিস্টোর ব্যর্থ হয়েছে');
+      }
+      unmarkDeletedInvLogId(log.id);
+      if (!cloudRes.ok && sheetRes.ok) putFallbackInvLog(log as any);
       try {
-        const invSnap = await getDoc(doc(staffDb, 'ay_byay_inventory', String(log.itemId)));
-        if (invSnap.exists()) {
-          const invItem = invSnap.data() as any;
+        let invItem: any = null;
+        try {
+          const invSnap = await getDoc(doc(staffDb, 'ay_byay_inventory', String(log.itemId)));
+          if (invSnap.exists()) invItem = invSnap.data();
+        } catch {}
+        if (!invItem) {
+          const rawInv = safeStorage.getItem('isp_cache_inventory');
+          const invList: any[] = rawInv ? JSON.parse(rawInv) : [];
+          invItem = invList.find((i) => i && String(i.id) === String(log.itemId)) || null;
+        }
+        if (invItem) {
           const delta = Number(log.quantity) || 0;
           const nextStock =
             log.type === 'in' || log.type === 'return'
               ? (Number(invItem.currentStock) || 0) + delta
               : Math.max(0, (Number(invItem.currentStock) || 0) - delta);
-          await safeSetDoc(doc(staffDb, 'ay_byay_inventory', String(log.itemId)), {
-            ...invItem,
-            currentStock: nextStock,
-            updatedAt: nowIso
-          });
+          const updatedInv = { ...invItem, currentStock: nextStock, updatedAt: nowIso };
+          await safeSetDoc(doc(staffDb, 'ay_byay_inventory', String(log.itemId)), updatedInv).catch(() => {});
+          if (invSheetOn) {
+            await upsertInventoryItemToSheet(updatedInv as any, sheetCfg).catch(() => {});
+          }
+          window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'restored', type: 'inventory_item', item: updatedInv } }));
         }
       } catch {}
       try {
@@ -753,6 +835,7 @@ export async function restoreRecycleBinItem(
         const exists = list.some((l) => l.id === log.id);
         const next = exists ? list.map((l) => (l.id === log.id ? log : l)) : [log, ...list];
         safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(next));
+        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'restored', type: 'inventory_log', log } }));
       } catch {}
       break;
     }

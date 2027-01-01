@@ -52,6 +52,11 @@ import {
   hasSubAdminPermission,
   isSubAdmin as checkIsSubAdmin
 } from '../utils/permissions';
+import {
+  fetchAyByayTransactionsFromSheet,
+  isTxSheetFirstReadActive,
+  loadCachedSheetTransactions
+} from '../utils/ayByaySheetSync';
 
 interface QuickHisabModalProps {
   isOpen: boolean;
@@ -554,28 +559,46 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
       return;
     }
 
+    let active = true;
     let unsubTxns: (() => void) | null = null;
     let unsubSals: (() => void) | null = null;
     let unsubSummary: (() => void) | null = null;
 
-    try {
-      const qTxns = collection(staffDb, 'ay_byay_transactions');
-      unsubTxns = onSnapshot(qTxns, (snapshot) => {
-        const cloudTx: any[] = [];
-        snapshot.forEach(docSnap => {
-          const t = docSnap.data();
-          if (t && (t.id || docSnap.id) && !t.isDeleted) {
-            cloudTx.push({ ...t, id: t.id || docSnap.id });
-          }
+    if (isTxSheetFirstReadActive()) {
+      const cached = loadCachedSheetTransactions().filter((t: any) => t && t.id && !t.isDeleted);
+      if (cached.length > 0) {
+        setAyByayTxns(cached);
+        try { safeStorage.setItem('isp_cache_txns', JSON.stringify(cached)); } catch {}
+      }
+      setCloudSyncFlags(prev => (prev.txns ? prev : { ...prev, txns: true }));
+      void fetchAyByayTransactionsFromSheet()
+        .then((res) => {
+          if (!active || !res.ok) return;
+          const sheetTx = res.transactions.filter((t: any) => t && t.id && !t.isDeleted);
+          setAyByayTxns(sheetTx);
+          try { safeStorage.setItem('isp_cache_txns', JSON.stringify(sheetTx)); } catch {}
+        })
+        .catch(() => {});
+    } else {
+      try {
+        const qTxns = collection(staffDb, 'ay_byay_transactions');
+        unsubTxns = onSnapshot(qTxns, (snapshot) => {
+          const cloudTx: any[] = [];
+          snapshot.forEach(docSnap => {
+            const t = docSnap.data();
+            if (t && (t.id || docSnap.id) && !t.isDeleted) {
+              cloudTx.push({ ...t, id: t.id || docSnap.id });
+            }
+          });
+          setAyByayTxns(cloudTx);
+          try { safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx)); } catch {}
+          setCloudSyncFlags(prev => (prev.txns ? prev : { ...prev, txns: true }));
+        }, (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'ay_byay_transactions');
         });
-        setAyByayTxns(cloudTx);
-        try { safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx)); } catch {}
-        setCloudSyncFlags(prev => (prev.txns ? prev : { ...prev, txns: true }));
-      }, (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'ay_byay_transactions');
-      });
-    } catch (e) {
-      console.warn('Realtime transactions subscription error:', e);
+      } catch (e) {
+        console.warn('Realtime transactions subscription error:', e);
+      }
     }
 
     try {
@@ -618,6 +641,7 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
     }
 
     return () => {
+      active = false;
       if (unsubTxns) unsubTxns();
       if (unsubSals) unsubSals();
       if (unsubSummary) unsubSummary();
@@ -741,13 +765,26 @@ export const QuickHisabModal: React.FC<QuickHisabModalProps> = ({
   const fetchSummary = async (monthKey: string = selectedMonth) => {
     setLoading(true);
     try {
-      const qTxns = collection(staffDb, 'ay_byay_transactions');
-      const snapTxns = await getDocs(qTxns);
       const cloudTx: any[] = [];
-      snapTxns.forEach(docSnap => {
-        const t = docSnap.data();
-        if (t && (t.id || docSnap.id) && !t.isDeleted) cloudTx.push({ ...t, id: t.id || docSnap.id });
-      });
+      if (isTxSheetFirstReadActive()) {
+        const sheetRes = await fetchAyByayTransactionsFromSheet();
+        if (sheetRes.ok) {
+          sheetRes.transactions.forEach((t: any) => {
+            if (t && t.id && !t.isDeleted) cloudTx.push(t);
+          });
+        } else {
+          loadCachedSheetTransactions().forEach((t: any) => {
+            if (t && t.id && !t.isDeleted) cloudTx.push(t);
+          });
+        }
+      } else {
+        const qTxns = collection(staffDb, 'ay_byay_transactions');
+        const snapTxns = await getDocs(qTxns);
+        snapTxns.forEach(docSnap => {
+          const t = docSnap.data();
+          if (t && (t.id || docSnap.id) && !t.isDeleted) cloudTx.push({ ...t, id: t.id || docSnap.id });
+        });
+      }
       if (cloudTx.length > 0) {
         setAyByayTxns(cloudTx);
         try { safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx)); } catch {}

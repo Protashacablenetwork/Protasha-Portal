@@ -1,21 +1,17 @@
 {
-  "version": "2.9.7",
-  "buildNumber": 297,
-  "releaseDate": "2026-12-19",
-  "titleBn": "গুগল শিট ব্যাকআপ, লাইভ সেহরি-ইফতার বার ও নোটিফিকেশন উন্নতি",
-  "titleEn": "Google Sheets Backup, Live Sehri-Iftar Bar & Notification Fixes",
+  "version": "2.9.13",
+  "buildNumber": 303,
+  "releaseDate": "2026-12-31",
+  "titleBn": "আয়-ব্যয় ডিলিট ও রিস্টোর — ফায়ারবেস ও গুগল শিট একসাথে সিঙ্ক",
+  "titleEn": "Ay-Byay Synchronized Delete & Restore (Firebase + Sheet)",
   "featuresBn": [
-    "ফায়ারবেসের সব ডেটা ১৭টি বাংলা ট্যাবসহ গুগল শিটে অটো-ব্যাকআপ এবং শুধু অ্যাডমিনের জন্য শিট লিংক নিয়ন্ত্রণ",
-    "সেহরি ও ইফতারের শেষ ১০ মিনিটে কাউন্টডাউন, ঠিক সময়ে অ্যালার্ট এবং অ্যান্ড্রয়েড নোটিফিকেশন বারে লাইভ বাকি সময়",
-    "অ্যাপ বন্ধ থাকলেও সার্ভার-সাইড ও সার্ভিস ওয়ার্কার পুশের মাধ্যমে জেলা অনুযায়ী সেহরি-ইফতার অ্যালার্ট",
-    "রাতের পুরোনো আবহাওয়া বার্তা সকালে নোটিফিকেশন বারে আসা বন্ধ করা হয়েছে",
-    "চেক ফর আপডেট চাপলে অপ্রয়োজনীয় নোটিফিকেশন বারে বার্তা যাওয়া বন্ধ করা হয়েছে"
+    "রিসাইকেল বিন থেকে আয়-ব্যয় এন্ট্রি রিস্টোর করলে এখন ফায়ারবেস ও গুগল শিট—দুই জায়গাতেই একসাথে রিস্টোর হবে",
+    "ড্রাইভ বা লোকাল JSON ব্যাকআপ রিস্টোর করলে আয়-ব্যয় লেনদেনগুলো স্বয়ংক্রিয়ভাবে গুগল শিটেও বাল্ক সিঙ্ক হবে",
+    "ডিলিট করা এন্ট্রি রিস্টোর করলে ডিলিটেড টম্বস্টোন স্বয়ংক্রিয়ভাবে সরে গিয়ে সব ডিভাইসে একসাথে দেখাবে"
   ],
   "featuresEn": [
-    "Full 1:1 Firestore backup mirror to Google Sheets across 17 formatted Bengali tabs with admin-only sheet link controls",
-    "Last-10-minute Sehri & Iftar countdown notifications, exact time alerts, and live Android Notification Bar remaining time",
-    "Closed-app background and server-side district-scoped Sehri & Iftar push alerts",
-    "Prevented stale night weather alerts from showing in the notification bar in the morning",
-    "Fixed manual Check for Update so it only shows in-app status instead of pushing to the device notification bar"
+    "Restoring Ay-Byay entries from Recycle Bin now restores to both Firebase Firestore and Google Sheets together",
+    "Drive and local JSON backup restores now automatically bulk-sync restored Ay-Byay entries to Google Sheets",
+    "Cash reserve auto-entries now mirror both upsert and delete operations to Google Sheets alongside Firestore"
   ]
 }

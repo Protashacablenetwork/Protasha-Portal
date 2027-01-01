@@ -76,6 +76,13 @@ import {
 } from '../utils/staffSync';
 import { isActualStaffAccount, normalizePersonName } from '../utils/ownerDueSync';
 import { getStoredUsers, saveStoredUser } from '../utils/userStorage';
+import { AttendanceSheetSyncModal } from './AttendanceSheetSyncModal';
+import {
+  AttendanceSheetSyncConfig,
+  isAttendanceSheetSyncActive,
+  loadLocalAttendanceSheetConfig,
+  subscribeAttendanceSheetConfig
+} from '../utils/attendanceSheetSync';
 
 interface StaffAttendanceModalProps {
   isOpen: boolean;
@@ -251,6 +258,17 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [showPinControlChars, setShowPinControlChars] = useState(false);
   const [isSavingPins, setIsSavingPins] = useState(false);
   const [pinControlFeedback, setPinControlFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Google Sheet Sync modal states
+  const [isSheetSyncOpen, setIsSheetSyncOpen] = useState(false);
+  const [attendanceSheetConfig, setAttendanceSheetConfig] = useState<AttendanceSheetSyncConfig>(() =>
+    loadLocalAttendanceSheetConfig()
+  );
+
+  useEffect(() => {
+    const unsub = subscribeAttendanceSheetConfig((cfg) => setAttendanceSheetConfig(cfg));
+    return () => unsub();
+  }, []);
 
   // Admin Login-System Staff Selector & Duplicate Resolver modal states
   const [isAccountManagerOpen, setIsAccountManagerOpen] = useState(false);
@@ -1879,9 +1897,25 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
           </div>
         </div>
 
-        {/* Header Controls: Admin Staff Selector + PIN Control OR Sub-Admin Badge OR Staff Self PIN Change / Staff Login */}
+        {/* Header Controls: Google Sheet + Admin Staff Selector + PIN Control OR Sub-Admin Badge OR Staff Self PIN Change / Staff Login */}
         {isAdmin ? (
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsSheetSyncOpen(true)}
+              className={`relative h-9 px-2.5 sm:px-3 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs active:scale-95 transition-all shrink-0 cursor-pointer ${
+                isAttendanceSheetSyncActive(attendanceSheetConfig)
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+              }`}
+              title={isBn ? 'স্টাফ হাজিরা গুগল শিট সিঙ্ক সেটিংস' : 'Staff Attendance Google Sheet Sync Settings'}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{isBn ? 'গুগল শিট' : 'Sheet'}</span>
+              {isAttendanceSheetSyncActive(attendanceSheetConfig) && (
+                <span className="w-2 h-2 rounded-full bg-lime-300 ring-2 ring-white/40" />
+              )}
+            </button>
             <button
               type="button"
               onClick={openAccountManagerModal}
@@ -3971,6 +4005,19 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
           </div>
         </div>
       )}
+
+      <AttendanceSheetSyncModal
+        isOpen={isSheetSyncOpen}
+        onClose={() => setIsSheetSyncOpen(false)}
+        config={attendanceSheetConfig}
+        attendanceRecords={attendanceRecords}
+        isAdmin={isAdmin}
+        actorName={user?.name || user?.gmail || 'admin'}
+        onPulledFromSheet={(records) => {
+          onAttendanceRecordsUpdated?.(records);
+          onLogAction?.('Attendance Sheet Sync', 'গুগল শিট থেকে হাজিরা আনা হয়েছে', `${records.length}টি রেকর্ড`);
+        }}
+      />
     </div>
   );
 };

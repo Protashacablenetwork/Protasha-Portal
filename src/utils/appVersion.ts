@@ -2,8 +2,8 @@ import { loadFirebase, loadFirestore } from './cloudBridge';
 import { NotificationItem } from '../types';
 import { safeStorage } from './safeStorage';
 
-export const CURRENT_APP_VERSION = '2.9.10';
-export const CURRENT_BUILD_NUMBER = 300;
+export const CURRENT_APP_VERSION = '2.9.17';
+export const CURRENT_BUILD_NUMBER = 307;
 export const LAST_ACK_VERSION_KEY = 'protyasha_last_ack_app_version';
 export const LAST_NOTIFIED_UPDATE_KEY = 'protyasha_last_notified_update_key';
 export const LAST_CHECKED_AT_KEY = 'protyasha_last_update_checked_at';
@@ -27,18 +27,18 @@ export interface AppVersionInfo {
 export const CURRENT_RELEASE_INFO: AppVersionInfo = {
   version: CURRENT_APP_VERSION,
   buildNumber: CURRENT_BUILD_NUMBER,
-  releaseDate: '2026-12-26',
-  titleBn: 'স্টাফ হাজিরা অপশন ও সার্ভার কনফিগ লোডিং সমাধান আপডেট',
-  titleEn: 'Staff Attendance & Static Config Loading Fix',
+  releaseDate: '2026-12-31',
+  titleBn: 'স্টাফ হাজিরা গুগল শিট সিঙ্ক — ফায়ারবেসের মতোই পূর্ণ ব্যাকআপ ও শিট-ফার্স্ট রিড',
+  titleEn: 'Staff Attendance Google Sheet Sync — Dual Sync & Sheet-First Mode',
   featuresBn: [
-    'সার্ভার থেকে firebase-applet-config.json ব্লক হওয়ার ত্রুটি (.htaccess/nginx) সমাধান করা হয়েছে',
-    'স্টাফদের নিজের আজকের হাজিরা ৫ মিনিটের মধ্যে Undo/মুছা ও ত্রুটি বার্তা দেখা ঠিক করা হয়েছে',
-    'সব মডাল ও পোর্টালে অটো-রিট্রাই এবং হাজিরা লোডিং স্পিনার যুক্ত করা হয়েছে'
+    'স্টাফ হাজিরার প্রতিটি এন্ট্রি, এডিট, ডিলিট ও রিস্টোর এখন ফায়ারবেসের পাশাপাশি গুগল শিটেও একই সাথে সেভ হবে',
+    'গুগল শিটে স্বয়ংক্রিয়ভাবে “হাজিরা রেকর্ড”, “মাসিক সারসংক্ষেপ” এবং প্রতিটি মাসের আলাদা ট্যাব তৈরি ও আপডেট হবে',
+    'শিট-ফার্স্ট রিড মোড চালু থাকলে হাজিরা সরাসরি গুগল শিট থেকে পড়া হবে এবং ফায়ারবেসের কোটা শেষ থাকলেও হাজিরা শিটে সংরক্ষিত থাকবে'
   ],
   featuresEn: [
-    'Fixed server 403 block on firebase-applet-config.json causing boot and Attendance load errors',
-    'Fixed staff own-attendance undo/delete within the 5-minute window and added clear error feedback',
-    'Enabled lazy-load auto-retry across all portals/modals and loading indicator for Attendance'
+    'Every staff attendance mark, bulk update, edit, delete, and restore now syncs to Google Sheets alongside Firebase',
+    'Apps Script automatically creates and updates a master log tab, a monthly summary tab, and separate per-month tabs',
+    'Sheet-First Read Mode preserves Firebase read quota and keeps saving attendance to Google Sheets even if Firebase quota is exhausted'
   ]
 };
 

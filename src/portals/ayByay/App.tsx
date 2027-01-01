@@ -65,9 +65,10 @@ import {
   getActorStamp,
   hasSubAdminPermission
 } from '../../utils/permissions';
-import { db, staffDb, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../../utils/firebase';
+import { db, staffDb, isCloudQuotaError, safeSetDoc, safeDeleteDoc, handleFirestoreError, OperationType } from '../../utils/firebase';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { safeStorage } from '../../utils/safeStorage';
+import { showToast } from '../../utils/uiFeedback';
 import {
   APPEARANCE_CHANGED_EVENT,
   initAppearanceSystem,
@@ -83,6 +84,55 @@ import {
   isCashReserveTxId,
   syncCashReserveToAyByay
 } from '../../utils/cashReserveSync';
+import { SheetSyncModal } from './components/SheetSyncModal';
+import {
+  fetchStaffFromSheet,
+  isStaffSheetFirstReadActive,
+  mergeStaffWithSheetPreserveAvatars,
+  subscribeStaffSheetConfig
+} from '../../utils/staffSheetSync';
+import {
+  AyByaySheetSyncConfig,
+  DEFAULT_AY_BYAY_SHEET_CONFIG,
+  isSheetSyncActive,
+  isInventorySheetSyncActive,
+  isTxSheetFirstReadActive,
+  isInventorySheetFirstReadActive,
+  subscribeAyByaySheetConfig,
+  fetchAyByayTransactionsFromSheet,
+  upsertAyByayTransactionToSheet,
+  deleteAyByayTransactionInSheet,
+  fetchInventoryFromSheet,
+  upsertInventoryItemToSheet,
+  deleteInventoryItemInSheet,
+  upsertInventoryLogToSheet,
+  deleteInventoryLogInSheet,
+  flushPendingSheetOps,
+  loadCachedSheetTransactions,
+  loadSheetDeletedIds,
+  loadFallbackTransactions,
+  putFallbackTransaction,
+  removeFallbackTransaction,
+  markLocalDeletedId,
+  unmarkLocalDeletedId,
+  mergeAyByayTransactions,
+  loadCachedSheetInvItems,
+  loadCachedSheetInvLogs,
+  loadDeletedInvItemIds,
+  loadDeletedInvLogIds,
+  loadFallbackInvItems,
+  loadFallbackInvLogs,
+  putFallbackInvItem,
+  removeFallbackInvItem,
+  putFallbackInvLog,
+  removeFallbackInvLog,
+  markDeletedInvItemId,
+  unmarkDeletedInvItemId,
+  markDeletedInvLogId,
+  unmarkDeletedInvLogId,
+  mergeInventoryItems,
+  mergeInventoryLogs
+} from '../../utils/ayByaySheetSync';
 
 interface AyByayPortalProps {
   onExit?: () => void;
@@ -264,41 +314,100 @@ export function AyByayPortal({
     };
   }, []);
 
-  // Real-time synchronization with Google Cloud Firestore for Staff Accounts
+  // Real-time synchronization for Staff Accounts (Sheet-First Read Mode skips Firestore reads to preserve quota)
   useEffect(() => {
-    try {
-      const q = collection(staffDb, 'staff');
-      const unsubscribe = onSnapshot(q, (snapshot) => {
-        const deleted = getDeletedStaffIds();
-        const cloudStaff: StaffAccount[] = [];
-        snapshot.forEach(docSnap => {
-          const data = docSnap.data() as StaffAccount;
-          const sid = String(data?.id || docSnap.id);
-          if (data && sid && data.name && !deleted.has(sid)) {
-            cloudStaff.push({
-              ...data,
-              id: sid,
-              phone: data.phone || '',
-              role: data.role || 'লাইন টেকনিশিয়ান',
-              isActive: data.isActive !== false,
-              transactions: Array.isArray(data.transactions) ? data.transactions : []
-            });
+    let active = true;
+    let unsubFirestore: (() => void) | null = null;
+    let pollTimer: number | null = null;
+
+    const applyStaffList = (list: StaffAccount[]) => {
+      if (!active) return;
+      const deleted = getDeletedStaffIds();
+      const filtered = list.filter((s) => s && s.id && s.name && !deleted.has(String(s.id)));
+      ayCloudStaffSyncedRef.current = true;
+      ayLatestCloudStaffRef.current = filtered;
+      setStaffAccounts(filtered);
+      try { safeStorage.setItem('protyasha_staff', JSON.stringify(filtered)); } catch {}
+    };
+
+    const handleLocalStaffChange = (e: Event) => {
+      const detail = (e as CustomEvent<StaffAccount[]>)?.detail;
+      if (Array.isArray(detail)) {
+        applyStaffList(detail);
+      }
+    };
+    window.addEventListener('staff-data-changed', handleLocalStaffChange);
+
+    const unsubCfg = subscribeStaffSheetConfig((cfg) => {
+      if (unsubFirestore) {
+        try { unsubFirestore(); } catch {}
+        unsubFirestore = null;
+      }
+      if (pollTimer) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+
+      if (isStaffSheetFirstReadActive(cfg)) {
+        // Load immediately from cache & pull from Google Sheet (0 Firestore reads!)
+        const pullStaff = async () => {
+          const res = await fetchStaffFromSheet(cfg);
+          if (res.ok && active) {
+            const merged = mergeStaffWithSheetPreserveAvatars(ayLatestCloudStaffRef.current, res.staffList);
+            applyStaffList(merged);
           }
+        };
+        void pullStaff();
+        pollTimer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void pullStaff();
+          }
+        }, 45000);
+        return;
+      }
+
+      try {
+        const q = collection(staffDb, 'staff');
+        unsubFirestore = onSnapshot(q, (snapshot) => {
+          const deleted = getDeletedStaffIds();
+          const cloudStaff: StaffAccount[] = [];
+          snapshot.forEach(docSnap => {
+            const data = docSnap.data() as StaffAccount;
+            const sid = String(data?.id || docSnap.id);
+            if (data && sid && data.name && !deleted.has(sid)) {
+              cloudStaff.push({
+                ...data,
+                id: sid,
+                phone: data.phone || '',
+                role: data.role || 'লাইন টেকনিশিয়ান',
+                isActive: data.isActive !== false,
+                transactions: Array.isArray(data.transactions) ? data.transactions : []
+              });
+            }
+          });
+          applyStaffList(cloudStaff);
+          if (ayUsersRef.current.length > 0) {
+            void reconcileSubAdminsOutOfStaffDirectory(ayUsersRef.current, cloudStaff);
+          }
+        }, (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'staff');
         });
-        ayCloudStaffSyncedRef.current = true;
-        ayLatestCloudStaffRef.current = cloudStaff;
-        setStaffAccounts(cloudStaff);
-        safeStorage.setItem('protyasha_staff', JSON.stringify(cloudStaff));
-        if (ayUsersRef.current.length > 0) {
-          void reconcileSubAdminsOutOfStaffDirectory(ayUsersRef.current, cloudStaff);
-        }
-      }, (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'staff');
-      });
-      return () => unsubscribe();
-    } catch (e) {
-      console.warn('AyByay staff listener error:', e);
-    }
+      } catch (e) {
+        console.warn('AyByay staff listener error:', e);
+      }
+    });
+
+    return () => {
+      active = false;
+      window.removeEventListener('staff-data-changed', handleLocalStaffChange);
+      unsubCfg();
+      if (unsubFirestore) {
+        try { unsubFirestore(); } catch {}
+      }
+      if (pollTimer) {
+        window.clearInterval(pollTimer);
+      }
+    };
   }, []);
 
   // Real-time synchronization with Google Cloud Firestore for Staff Salaries
@@ -326,10 +435,186 @@ export function AyByayPortal({
   }, []);
 
   const autoBillIncomeRef = useRef<Record<string, Transaction>>({});
+  const cloudTxRef = useRef<Transaction[]>([]);
+  const sheetTxRef = useRef<Transaction[]>(loadCachedSheetTransactions());
+  const sheetDeletedIdsRef = useRef<Set<string>>(loadSheetDeletedIds());
   const [hasLoadedCloudTxns, setHasLoadedCloudTxns] = useState(false);
 
-  // Real-time synchronization for Ay-Byay Transactions
+  // Google Sheets Apps Script Dual-Sync Config (synced across all admin/sub-admin devices)
+  const [sheetSyncConfig, setSheetSyncConfig] = useState<AyByaySheetSyncConfig>(DEFAULT_AY_BYAY_SHEET_CONFIG);
+  const sheetSyncConfigRef = useRef<AyByaySheetSyncConfig>(DEFAULT_AY_BYAY_SHEET_CONFIG);
+  const [isSheetSyncModalOpen, setIsSheetSyncModalOpen] = useState(false);
+
   useEffect(() => {
+    sheetSyncConfigRef.current = sheetSyncConfig;
+  }, [sheetSyncConfig]);
+
+  useEffect(() => {
+    return subscribeAyByaySheetConfig((cfg) => {
+      sheetSyncConfigRef.current = cfg;
+      setSheetSyncConfig(cfg);
+    });
+  }, []);
+
+  const rebuildMergedTransactions = useCallback(() => {
+    const sorted = mergeAyByayTransactions({
+      cloudTx: cloudTxRef.current,
+      sheetTx: sheetTxRef.current,
+      deletedIds: sheetDeletedIdsRef.current,
+      autoBillTx: autoBillIncomeRef.current,
+      fallbackTx: loadFallbackTransactions()
+    });
+    setTransactions(sorted);
+    try {
+      safeStorage.setItem('isp_cache_txns', JSON.stringify(sorted));
+      safeStorage.setItem('protyasha_transactions', JSON.stringify(sorted));
+    } catch {}
+    window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { type: 'transactions', data: sorted } }));
+    return sorted;
+  }, []);
+
+  const cloudInvItemsRef = useRef<InventoryItem[]>([]);
+  const sheetInvItemsRef = useRef<InventoryItem[]>(loadCachedSheetInvItems());
+  const deletedInvItemIdsRef = useRef<Set<string>>(loadDeletedInvItemIds());
+  const cloudInvLogsRef = useRef<InventoryLog[]>([]);
+  const sheetInvLogsRef = useRef<InventoryLog[]>(loadCachedSheetInvLogs());
+  const deletedInvLogIdsRef = useRef<Set<string>>(loadDeletedInvLogIds());
+
+  const rebuildMergedInventoryItems = useCallback(() => {
+    const merged = mergeInventoryItems({
+      cloudItems: cloudInvItemsRef.current,
+      sheetItems: sheetInvItemsRef.current,
+      deletedIds: deletedInvItemIdsRef.current,
+      fallbackItems: loadFallbackInvItems()
+    });
+    setInventoryItems(merged);
+    try { safeStorage.setItem('isp_cache_inventory', JSON.stringify(merged)); } catch {}
+    return merged;
+  }, []);
+
+  const rebuildMergedInventoryLogs = useCallback(() => {
+    const merged = mergeInventoryLogs({
+      cloudLogs: cloudInvLogsRef.current,
+      sheetLogs: sheetInvLogsRef.current,
+      deletedIds: deletedInvLogIdsRef.current,
+      fallbackLogs: loadFallbackInvLogs()
+    });
+    setInventoryLogs(merged);
+    try { safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(merged)); } catch {}
+    return merged;
+  }, []);
+
+  const pullFromSheetNow = useCallback(async (cfgOverride?: AyByaySheetSyncConfig): Promise<{ ok: boolean; count?: number; invCount?: number; logCount?: number; error?: string }> => {
+    const activeCfg = cfgOverride || sheetSyncConfigRef.current;
+    const txOn = isSheetSyncActive(activeCfg);
+    const invOn = isInventorySheetSyncActive(activeCfg);
+    if (!txOn && !invOn) {
+      return { ok: false, error: 'গুগল শিট সিঙ্ক চালু নেই' };
+    }
+    try {
+      await flushPendingSheetOps(activeCfg);
+      const [txRes, invRes] = await Promise.all([
+        txOn ? fetchAyByayTransactionsFromSheet(activeCfg) : Promise.resolve(null),
+        invOn ? fetchInventoryFromSheet(activeCfg) : Promise.resolve(null)
+      ]);
+      let anyOk = false;
+      let txCount: number | undefined;
+      let invCount: number | undefined;
+      let logCount: number | undefined;
+      let lastErr = '';
+
+      if (txRes) {
+        if (txRes.ok) {
+          anyOk = true;
+          txCount = txRes.transactions.length;
+          sheetTxRef.current = txRes.transactions;
+          sheetDeletedIdsRef.current = txRes.deletedIds;
+          const sheetIds = new Set(txRes.transactions.map((t) => t.id));
+          Object.keys(loadFallbackTransactions()).forEach((fid) => {
+            if (sheetIds.has(fid)) removeFallbackTransaction(fid);
+          });
+          rebuildMergedTransactions();
+        } else {
+          lastErr = txRes.error || 'লেনদেন সিঙ্ক ব্যর্থ';
+        }
+      }
+
+      if (invRes) {
+        if (invRes.ok) {
+          anyOk = true;
+          invCount = invRes.items.length;
+          logCount = invRes.logs.length;
+          sheetInvItemsRef.current = invRes.items;
+          sheetInvLogsRef.current = invRes.logs;
+          deletedInvItemIdsRef.current = invRes.deletedItemIds;
+          deletedInvLogIdsRef.current = invRes.deletedLogIds;
+          const itemIds = new Set(invRes.items.map((i) => i.id));
+          Object.keys(loadFallbackInvItems()).forEach((fid) => {
+            if (itemIds.has(fid)) removeFallbackInvItem(fid);
+          });
+          const logIds = new Set(invRes.logs.map((l) => l.id));
+          Object.keys(loadFallbackInvLogs()).forEach((fid) => {
+            if (logIds.has(fid)) removeFallbackInvLog(fid);
+          });
+          rebuildMergedInventoryItems();
+          rebuildMergedInventoryLogs();
+        } else if (!lastErr) {
+          lastErr = invRes.error || 'মালামাল স্টক সিঙ্ক ব্যর্থ';
+        }
+      }
+
+      if (anyOk) return { ok: true, count: txCount, invCount, logCount };
+      return { ok: false, error: lastErr || 'শিট থেকে ডেটা আনা যায়নি' };
+    } catch {
+      return { ok: false, error: 'সংযোগে ত্রুটি হয়েছে' };
+    }
+  }, [rebuildMergedTransactions, rebuildMergedInventoryItems, rebuildMergedInventoryLogs]);
+
+  // Periodically pull & merge Google Sheet entries (transactions + inventory) and flush pending writes
+  useEffect(() => {
+    if (!isSheetSyncActive(sheetSyncConfig) && !isInventorySheetSyncActive(sheetSyncConfig)) return;
+    void pullFromSheetNow(sheetSyncConfig);
+
+    const handleResume = () => {
+      if (navigator.onLine) {
+        void pullFromSheetNow(sheetSyncConfigRef.current);
+      }
+    };
+    window.addEventListener('online', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('protyasha-realtime-sync-resume', handleResume);
+    const intervalId = setInterval(() => {
+      if (navigator.onLine && document.visibilityState === 'visible') {
+        void pullFromSheetNow(sheetSyncConfigRef.current);
+      }
+    }, 60000);
+
+    return () => {
+      window.removeEventListener('online', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('protyasha-realtime-sync-resume', handleResume);
+      clearInterval(intervalId);
+    };
+  }, [
+    sheetSyncConfig.enabled,
+    sheetSyncConfig.scriptUrl,
+    sheetSyncConfig.secretToken,
+    sheetSyncConfig.inventoryEnabled,
+    sheetSyncConfig.useSeparateInventorySheet,
+    sheetSyncConfig.inventoryScriptUrl,
+    sheetSyncConfig.inventorySecretToken,
+    pullFromSheetNow
+  ]);
+
+  // Real-time synchronization for Ay-Byay Transactions (skips Firestore reads when Sheet-First Read mode is active)
+  useEffect(() => {
+    const txSheetFirst = isTxSheetFirstReadActive(sheetSyncConfig);
+    if (txSheetFirst) {
+      cloudTxRef.current = [];
+      rebuildMergedTransactions();
+      setHasLoadedCloudTxns(true);
+      return;
+    }
     try {
       const q = collection(staffDb, 'ay_byay_transactions');
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -340,22 +625,16 @@ export function AyByayPortal({
             cloudTx.push({ ...data, id: data.id || docSnap.id });
           }
         });
-
-        // Merge latest live Bill Manager auto-income entries if not yet written to cloud
-        const mergedMap = new Map<string, Transaction>();
-        cloudTx.forEach(tx => mergedMap.set(tx.id, tx));
-        Object.values(autoBillIncomeRef.current).forEach(autoTx => {
-          const existing = mergedMap.get(autoTx.id);
-          if (!existing || Math.round(Number(existing.amount) || 0) !== Math.round(Number(autoTx.amount) || 0)) {
-            mergedMap.set(autoTx.id, autoTx);
+        cloudTxRef.current = cloudTx;
+        // Remove local fallback copies that have now arrived in Firestore
+        const cloudIds = new Set(cloudTx.map((t) => t.id));
+        Object.keys(loadFallbackTransactions()).forEach((fid) => {
+          if (cloudIds.has(fid)) {
+            removeFallbackTransaction(fid);
           }
         });
-
-        const sorted = Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setTransactions(sorted);
-        safeStorage.setItem('isp_cache_txns', JSON.stringify(sorted));
+        rebuildMergedTransactions();
         setHasLoadedCloudTxns(true);
-        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { type: 'transactions', data: sorted } }));
       }, (err) => {
         handleFirestoreError(err, OperationType.LIST, 'ay_byay_transactions');
       });
@@ -363,25 +642,58 @@ export function AyByayPortal({
     } catch (e) {
       console.warn('Transactions listener error:', e);
     }
-  }, []);
+  }, [
+    sheetSyncConfig.enabled,
+    sheetSyncConfig.scriptUrl,
+    sheetSyncConfig.readFromSheetOnly,
+    rebuildMergedTransactions
+  ]);
 
   // Listen for Recycle Bin restoration events from main Admin Panel
   useEffect(() => {
     const handleRestoredEvent = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       if (!detail || detail.action !== 'restored') return;
-      if (detail.type === 'transactions' && Array.isArray(detail.data)) {
-        setTransactions(detail.data);
+      if (detail.type === 'transactions') {
+        const restoredTx = detail.restoredTx as Transaction | undefined;
+        if (restoredTx && restoredTx.id) {
+          unmarkLocalDeletedId(restoredTx.id);
+          sheetDeletedIdsRef.current.delete(restoredTx.id);
+          cloudTxRef.current = [restoredTx, ...cloudTxRef.current.filter((t) => t.id !== restoredTx.id)];
+          sheetTxRef.current = [restoredTx, ...sheetTxRef.current.filter((t) => t.id !== restoredTx.id)];
+          rebuildMergedTransactions();
+        } else if (Array.isArray(detail.data)) {
+          setTransactions(detail.data);
+        }
       } else if (detail.type === 'salaries' && Array.isArray(detail.data)) {
         setSalaries(detail.data);
+      } else if (detail.type === 'inventory_item' && detail.item?.id) {
+        const inv = detail.item as InventoryItem;
+        unmarkDeletedInvItemId(inv.id);
+        deletedInvItemIdsRef.current.delete(inv.id);
+        cloudInvItemsRef.current = [inv, ...cloudInvItemsRef.current.filter((i) => i.id !== inv.id)];
+        sheetInvItemsRef.current = [inv, ...sheetInvItemsRef.current.filter((i) => i.id !== inv.id)];
+        rebuildMergedInventoryItems();
+      } else if (detail.type === 'inventory_log' && detail.log?.id) {
+        const lg = detail.log as InventoryLog;
+        unmarkDeletedInvLogId(lg.id);
+        deletedInvLogIdsRef.current.delete(lg.id);
+        cloudInvLogsRef.current = [lg, ...cloudInvLogsRef.current.filter((l) => l.id !== lg.id)];
+        sheetInvLogsRef.current = [lg, ...sheetInvLogsRef.current.filter((l) => l.id !== lg.id)];
+        rebuildMergedInventoryLogs();
       }
     };
     window.addEventListener('aybyay-data-changed', handleRestoredEvent);
     return () => window.removeEventListener('aybyay-data-changed', handleRestoredEvent);
-  }, []);
+  }, [rebuildMergedTransactions, rebuildMergedInventoryItems, rebuildMergedInventoryLogs]);
 
-  // Real-time synchronization for Inventory Items
+  // Real-time synchronization for Inventory Items (skips Firestore reads when Sheet-First Read mode is active)
   useEffect(() => {
+    if (isInventorySheetFirstReadActive(sheetSyncConfig)) {
+      cloudInvItemsRef.current = [];
+      rebuildMergedInventoryItems();
+      return;
+    }
     try {
       const q = collection(staffDb, 'ay_byay_inventory');
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -392,9 +704,12 @@ export function AyByayPortal({
             items.push({ ...data, id: data.id || docSnap.id });
           }
         });
-        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        setInventoryItems(items);
-        try { safeStorage.setItem('isp_cache_inventory', JSON.stringify(items)); } catch {}
+        cloudInvItemsRef.current = items;
+        const cloudIds = new Set(items.map((i) => i.id));
+        Object.keys(loadFallbackInvItems()).forEach((fid) => {
+          if (cloudIds.has(fid)) removeFallbackInvItem(fid);
+        });
+        rebuildMergedInventoryItems();
       }, (err) => {
         handleFirestoreError(err, OperationType.LIST, 'ay_byay_inventory');
       });
@@ -402,10 +717,23 @@ export function AyByayPortal({
     } catch (e) {
       console.warn('Inventory items listener error:', e);
     }
-  }, []);
+  }, [
+    sheetSyncConfig.enabled,
+    sheetSyncConfig.scriptUrl,
+    sheetSyncConfig.inventoryEnabled,
+    sheetSyncConfig.useSeparateInventorySheet,
+    sheetSyncConfig.inventoryScriptUrl,
+    sheetSyncConfig.readFromSheetOnly,
+    rebuildMergedInventoryItems
+  ]);
 
-  // Real-time synchronization for Inventory Movement Logs
+  // Real-time synchronization for Inventory Movement Logs (skips Firestore reads when Sheet-First Read mode is active)
   useEffect(() => {
+    if (isInventorySheetFirstReadActive(sheetSyncConfig)) {
+      cloudInvLogsRef.current = [];
+      rebuildMergedInventoryLogs();
+      return;
+    }
     try {
       const q = collection(staffDb, 'ay_byay_inventory_logs');
       const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -416,9 +744,12 @@ export function AyByayPortal({
             logs.push({ ...data, id: data.id || docSnap.id });
           }
         });
-        logs.sort((a, b) => (b.createdAt || b.date || '').localeCompare(a.createdAt || a.date || ''));
-        setInventoryLogs(logs);
-        try { safeStorage.setItem('isp_cache_inventory_logs', JSON.stringify(logs)); } catch {}
+        cloudInvLogsRef.current = logs;
+        const cloudIds = new Set(logs.map((l) => l.id));
+        Object.keys(loadFallbackInvLogs()).forEach((fid) => {
+          if (cloudIds.has(fid)) removeFallbackInvLog(fid);
+        });
+        rebuildMergedInventoryLogs();
       }, (err) => {
         handleFirestoreError(err, OperationType.LIST, 'ay_byay_inventory_logs');
       });
@@ -426,7 +757,15 @@ export function AyByayPortal({
     } catch (e) {
       console.warn('Inventory logs listener error:', e);
     }
-  }, []);
+  }, [
+    sheetSyncConfig.enabled,
+    sheetSyncConfig.scriptUrl,
+    sheetSyncConfig.inventoryEnabled,
+    sheetSyncConfig.useSeparateInventorySheet,
+    sheetSyncConfig.inventoryScriptUrl,
+    sheetSyncConfig.readFromSheetOnly,
+    rebuildMergedInventoryLogs
+  ]);
 
   // Real-time synchronization for Ay-Byay Config & Managed Months
   useEffect(() => {
@@ -543,18 +882,11 @@ export function AyByayPortal({
     };
   });
 
-  // User notification toast
-  const [syncToast, setSyncToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
-
-  // Auto hide notification after 3.5 seconds
-  useEffect(() => {
-    if (syncToast) {
-      const timer = setTimeout(() => {
-        setSyncToast(null);
-      }, 3500);
-      return () => clearTimeout(timer);
-    }
-  }, [syncToast]);
+  // Route portal notifications through the global z-[260] toast host so they stay visible above every modal
+  const setSyncToast = useCallback((toast: { message: string; type: 'success' | 'error' } | null) => {
+    if (!toast || !toast.message) return;
+    showToast(toast.message, toast.type === 'success' ? 'success' : 'error');
+  }, []);
 
   // Dark / Light Mode State (synced with global appTheme engine)
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
@@ -701,7 +1033,8 @@ export function AyByayPortal({
     isReportModalOpen,
     isNewMonthModalOpen,
     isMobileDrawerOpen,
-    isAdminLoginModalOpen
+    isAdminLoginModalOpen,
+    isSheetSyncModalOpen
   });
 
   useEffect(() => {
@@ -714,7 +1047,8 @@ export function AyByayPortal({
       isReportModalOpen,
       isNewMonthModalOpen,
       isMobileDrawerOpen,
-      isAdminLoginModalOpen
+      isAdminLoginModalOpen,
+      isSheetSyncModalOpen
     };
   }, [
     activeNav,
@@ -725,7 +1059,8 @@ export function AyByayPortal({
     isReportModalOpen, 
     isNewMonthModalOpen, 
     isMobileDrawerOpen,
-    isAdminLoginModalOpen
+    isAdminLoginModalOpen,
+    isSheetSyncModalOpen
   ]);
 
   // Push history step when navigation or modal changes so physical back button works
@@ -759,6 +1094,10 @@ export function AyByayPortal({
       const hState = e.state || window.history.state || {};
 
       // 1. Close open top modals (LIFO order, except drawer)
+      if (s.isSheetSyncModalOpen) {
+        setIsSheetSyncModalOpen(false);
+        return;
+      }
       if (s.isAdminLoginModalOpen) {
         setIsAdminLoginModalOpen(false);
         return;
@@ -876,6 +1215,10 @@ export function AyByayPortal({
       setIsMobileDrawerOpen(false);
       return;
     }
+    if (s.isSheetSyncModalOpen) {
+      setIsSheetSyncModalOpen(false);
+      return;
+    }
     if (s.isAdminLoginModalOpen) {
       setIsAdminLoginModalOpen(false);
       return;
@@ -965,8 +1308,34 @@ export function AyByayPortal({
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso
       };
-      await safeSetDoc(doc(staffDb, 'ay_byay_inventory', id), payload);
-      setSyncToast({ message: 'মালামাল সফলভাবে সংরক্ষিত হয়েছে', type: 'success' });
+      const activeCfg = sheetSyncConfigRef.current;
+      const invSheetOn = isInventorySheetSyncActive(activeCfg);
+
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_inventory', id), payload)
+          .then(() => ({ ok: true as const }))
+          .catch(() => ({ ok: false as const })),
+        invSheetOn
+          ? upsertInventoryItemToSheet(payload, activeCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+      if (!cloudRes.ok && !sheetRes.ok) {
+        setSyncToast({ message: '❌ মালামাল সংরক্ষণ ব্যর্থ হয়েছে', type: 'error' });
+        return;
+      }
+      if (!cloudRes.ok && sheetRes.ok) putFallbackInvItem(payload);
+      else unmarkDeletedInvItemId(id);
+      if (cloudRes.ok) cloudInvItemsRef.current = [payload, ...cloudInvItemsRef.current.filter((i) => i.id !== id)];
+      if (sheetRes.ok) sheetInvItemsRef.current = [payload, ...sheetInvItemsRef.current.filter((i) => i.id !== id)];
+      rebuildMergedInventoryItems();
+      setSyncToast({
+        message: cloudRes.ok && sheetRes.ok
+          ? '✅ মালামাল ফায়ারবেস ও গুগল শিটে সংরক্ষিত হয়েছে'
+          : !cloudRes.ok && sheetRes.ok
+            ? '✅ ফায়ারবেস লিমিট শেষ, তবে গুগল শিটে মালামাল সংরক্ষিত হয়েছে'
+            : '✅ মালামাল সফলভাবে সংরক্ষিত হয়েছে',
+        type: 'success'
+      });
     } catch (err) {
       console.error('Inventory save failed', err);
       setSyncToast({ message: 'মালামাল সংরক্ষণ ব্যর্থ হয়েছে', type: 'error' });
@@ -1003,12 +1372,37 @@ export function AyByayPortal({
           recordedBy: existing.recordedBy,
           created: existing.createdAt ? Date.parse(existing.createdAt) : Date.now(),
           payload: existing as unknown as Record<string, any>
-        });
+        }).catch(() => {});
       }
-      await safeDeleteDoc(doc(staffDb, 'ay_byay_inventory', id));
-      setSyncToast({ message: 'মালামাল রিসাইকেল বিনে পাঠানো হয়েছে', type: 'success' });
+      const activeCfg = sheetSyncConfigRef.current;
+      const invSheetOn = isInventorySheetSyncActive(activeCfg);
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeDeleteDoc(doc(staffDb, 'ay_byay_inventory', id))
+          .then(() => ({ ok: true as const }))
+          .catch(() => ({ ok: false as const })),
+        invSheetOn
+          ? deleteInventoryItemInSheet(id, activeCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+      if (!cloudRes.ok && !sheetRes.ok) {
+        setSyncToast({ message: '❌ মালামাল ডিলিট করতে সমস্যা হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
+        return;
+      }
+      markDeletedInvItemId(id);
+      deletedInvItemIdsRef.current.add(id);
+      removeFallbackInvItem(id);
+      cloudInvItemsRef.current = cloudInvItemsRef.current.filter((i) => i.id !== id);
+      sheetInvItemsRef.current = sheetInvItemsRef.current.filter((i) => i.id !== id);
+      rebuildMergedInventoryItems();
+      setSyncToast({
+        message: cloudRes.ok && sheetRes.ok
+          ? '🗑️ মালামাল ফায়ারবেস ও গুগল শিট থেকে মুছে ফেলা হয়েছে'
+          : '🗑️ মালামাল রিসাইকেল বিনে পাঠানো হয়েছে',
+        type: 'success'
+      });
     } catch (err) {
       console.error('Inventory delete failed', err);
+      setSyncToast({ message: '❌ মালামাল ডিলিট করতে সমস্যা হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
     }
   };
 
@@ -1042,7 +1436,10 @@ export function AyByayPortal({
         recordedBy: log.recordedBy,
         created: log.createdAt ? Date.parse(log.createdAt) : Date.now(),
         payload: log as unknown as Record<string, any>
-      });
+      }).catch(() => {});
+
+      const activeCfg = sheetSyncConfigRef.current;
+      const invSheetOn = isInventorySheetSyncActive(activeCfg);
       
       // Revert stock (preserve original item createdAt and recordedBy)
       const item = inventoryItems.find(i => i.id === log.itemId);
@@ -1050,17 +1447,44 @@ export function AyByayPortal({
         const newStock = (log.type === 'in' || log.type === 'return') 
           ? Math.max(0, item.currentStock - log.quantity) 
           : item.currentStock + log.quantity;
-        await safeSetDoc(doc(staffDb, 'ay_byay_inventory', item.id), {
+        const revertedItem: InventoryItem = {
           ...item,
           currentStock: newStock,
           updatedAt: new Date().toISOString()
-        });
+        };
+        const [ic, is] = await Promise.all([
+          safeSetDoc(doc(staffDb, 'ay_byay_inventory', item.id), revertedItem).then(() => true).catch(() => false),
+          invSheetOn ? upsertInventoryItemToSheet(revertedItem, activeCfg).then((r) => r.ok).catch(() => false) : Promise.resolve(false)
+        ]);
+        if (!ic && is) putFallbackInvItem(revertedItem);
+        if (ic) cloudInvItemsRef.current = [revertedItem, ...cloudInvItemsRef.current.filter((i) => i.id !== item.id)];
+        if (is) sheetInvItemsRef.current = [revertedItem, ...sheetInvItemsRef.current.filter((i) => i.id !== item.id)];
+        rebuildMergedInventoryItems();
       }
 
-      await safeDeleteDoc(doc(staffDb, 'ay_byay_inventory_logs', id));
-      setSyncToast({ message: 'মুভমেন্ট লগ রিসাইকেল বিনে পাঠানো হয়েছে', type: 'success' });
+      const [cloudDel, sheetDel] = await Promise.all([
+        safeDeleteDoc(doc(staffDb, 'ay_byay_inventory_logs', id)).then(() => true).catch(() => false),
+        invSheetOn ? deleteInventoryLogInSheet(id, activeCfg).then((r) => r.ok).catch(() => false) : Promise.resolve(false)
+      ]);
+      if (!cloudDel && !sheetDel) {
+        setSyncToast({ message: '❌ মুভমেন্ট লগ ডিলিট করতে সমস্যা হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
+        return;
+      }
+      markDeletedInvLogId(id);
+      deletedInvLogIdsRef.current.add(id);
+      removeFallbackInvLog(id);
+      cloudInvLogsRef.current = cloudInvLogsRef.current.filter((l) => l.id !== id);
+      sheetInvLogsRef.current = sheetInvLogsRef.current.filter((l) => l.id !== id);
+      rebuildMergedInventoryLogs();
+      setSyncToast({
+        message: cloudDel && sheetDel
+          ? '🗑️ মুভমেন্ট লগ ফায়ারবেস ও গুগল শিট থেকে মুছে ফেলা হয়েছে'
+          : '🗑️ মুভমেন্ট লগ রিসাইকেল বিনে পাঠানো হয়েছে',
+        type: 'success'
+      });
     } catch (err) {
       console.error('Delete log failed', err);
+      setSyncToast({ message: '❌ মুভমেন্ট লগ ডিলিট করতে সমস্যা হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
     }
   };
 
@@ -1099,15 +1523,45 @@ export function AyByayPortal({
       const newStock = (logData.type === 'in' || logData.type === 'return')
         ? item.currentStock + logData.quantity
         : Math.max(0, item.currentStock - logData.quantity);
-      
-      await safeSetDoc(doc(staffDb, 'ay_byay_inventory', item.id), {
+
+      const updatedItem: InventoryItem = {
         ...item,
         currentStock: newStock,
         updatedAt: nowIso
-      });
-      await safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', logId), newLog);
+      };
 
-      setSyncToast({ message: 'স্টক রেকর্ড সফলভাবে সংরক্ষিত হয়েছে', type: 'success' });
+      const activeCfg = sheetSyncConfigRef.current;
+      const invSheetOn = isInventorySheetSyncActive(activeCfg);
+
+      const [cloudItemOk, cloudLogOk, sheetItemRes, sheetLogRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_inventory', item.id), updatedItem).then(() => true).catch(() => false),
+        safeSetDoc(doc(staffDb, 'ay_byay_inventory_logs', logId), newLog).then(() => true).catch(() => false),
+        invSheetOn ? upsertInventoryItemToSheet(updatedItem, activeCfg) : Promise.resolve({ ok: false, skipped: true as const }),
+        invSheetOn ? upsertInventoryLogToSheet(newLog, activeCfg) : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+
+      if (!cloudLogOk && !sheetLogRes.ok) {
+        setSyncToast({ message: '❌ স্টক মুভমেন্ট রেকর্ড করতে সমস্যা হয়েছে', type: 'error' });
+        return;
+      }
+
+      if (!cloudItemOk && sheetItemRes.ok) putFallbackInvItem(updatedItem);
+      if (!cloudLogOk && sheetLogRes.ok) putFallbackInvLog(newLog);
+      if (cloudItemOk) cloudInvItemsRef.current = [updatedItem, ...cloudInvItemsRef.current.filter((i) => i.id !== item.id)];
+      if (sheetItemRes.ok) sheetInvItemsRef.current = [updatedItem, ...sheetInvItemsRef.current.filter((i) => i.id !== item.id)];
+      if (cloudLogOk) cloudInvLogsRef.current = [newLog, ...cloudInvLogsRef.current.filter((l) => l.id !== logId)];
+      if (sheetLogRes.ok) sheetInvLogsRef.current = [newLog, ...sheetInvLogsRef.current.filter((l) => l.id !== logId)];
+      rebuildMergedInventoryItems();
+      rebuildMergedInventoryLogs();
+
+      setSyncToast({
+        message: cloudLogOk && sheetLogRes.ok
+          ? '✅ স্টক রেকর্ড ফায়ারবেস ও গুগল শিটে সংরক্ষিত হয়েছে'
+          : !cloudLogOk && sheetLogRes.ok
+            ? '✅ ফায়ারবেস লিমিট শেষ, তবে গুগল শিটে স্টক রেকর্ড সংরক্ষিত হয়েছে'
+            : '✅ স্টক রেকর্ড সফলভাবে সংরক্ষিত হয়েছে',
+        type: 'success'
+      });
     } catch (err) {
       console.error('Movement log error', err);
       setSyncToast({ message: 'স্টক মুভমেন্ট রেকর্ড করতে সমস্যা হয়েছে', type: 'error' });
@@ -1239,7 +1693,10 @@ export function AyByayPortal({
       });
 
       if (isAdmin) {
-        await safeSetDoc(doc(staffDb, 'ay_byay_transactions', txId), payload).catch(() => {});
+        void safeSetDoc(doc(staffDb, 'ay_byay_transactions', txId), payload).catch(() => {});
+        if (isSheetSyncActive(sheetSyncConfigRef.current)) {
+          void upsertAyByayTransactionToSheet(payload, sheetSyncConfigRef.current).catch(() => {});
+        }
       }
     };
 
@@ -1458,7 +1915,7 @@ export function AyByayPortal({
 
 
 
-  // Add new transaction
+  // Add new transaction (dual-save to Firebase Firestore + Google Sheet with same ID)
   const handleAddTransaction = async (data: {
     type: 'income' | 'expense';
     description: string;
@@ -1483,28 +1940,85 @@ export function AyByayPortal({
         source: 'ay-byay',
         createdAt: new Date().toISOString()
       };
-      await safeSetDoc(doc(staffDb, 'ay_byay_transactions', newId), payload);
-      try {
-        const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
-        const updated = [payload, ...(Array.isArray(currentList) ? currentList : [])];
-        safeStorage.setItem('isp_cache_txns', JSON.stringify(updated));
-        safeStorage.setItem('protyasha_transactions', JSON.stringify(updated));
-        
-        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'add', transaction: payload } }));
-      } catch {}
-      setSyncToast({ message: '✅ নতুন লেনদেনটি সফলভাবে অন্তর্ভুক্ত হয়েছে!', type: 'success' });
+
+      const activeSheetCfg = sheetSyncConfigRef.current;
+      const sheetActive = isSheetSyncActive(activeSheetCfg);
+
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_transactions', newId), payload)
+          .then(() => ({ ok: true as const, err: null as unknown }))
+          .catch((err) => ({ ok: false as const, err })),
+        sheetActive
+          ? upsertAyByayTransactionToSheet(payload, activeSheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+
+      if (!cloudRes.ok && !sheetRes.ok) {
+        console.error('Error adding transaction:', cloudRes.err);
+        const errCode = String((cloudRes.err as any)?.code || '').toLowerCase();
+        setSyncToast({
+          message: isCloudQuotaError(cloudRes.err)
+            ? '❌ ফায়ারবেস দৈনিক কোটা শেষ! গুগল শিট ডুয়াল-সিঙ্ক চালু করলে শিটে সেভ চালু থাকবে।'
+            : errCode === 'permission-denied'
+              ? '❌ সার্ভার পার্মিশন সমস্যার কারণে লেনদেন সংরক্ষণ ব্যর্থ হয়েছে!'
+              : '❌ লেনদেন সংরক্ষণ ব্যর্থ হয়েছে! ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।',
+          type: 'error'
+        });
+        return false;
+      }
+
+      // If Firebase failed (e.g. quota exhausted) but Sheet succeeded, store in local fallback so merged UI stays instant
+      if (!cloudRes.ok && sheetRes.ok) {
+        putFallbackTransaction(payload);
+      } else {
+        unmarkLocalDeletedId(newId);
+      }
+      if (sheetRes.ok) {
+        sheetTxRef.current = [payload, ...sheetTxRef.current.filter((t) => t.id !== newId)];
+      }
+      if (cloudRes.ok) {
+        cloudTxRef.current = [payload, ...cloudTxRef.current.filter((t) => t.id !== newId)];
+      }
+      rebuildMergedTransactions();
+
+      const amountBn = Number(data.amount).toLocaleString('bn-BD');
+      const kindBn = data.type === 'income' ? 'আয়' : 'ব্যয়';
+      if (cloudRes.ok && sheetRes.ok) {
+        setSyncToast({
+          message: `✅ নতুন ${kindBn} (৳${amountBn}) ফায়ারবেস ও গুগল শিটে সফলভাবে যুক্ত হয়েছে!`,
+          type: 'success'
+        });
+      } else if (!cloudRes.ok && sheetRes.ok) {
+        setSyncToast({
+          message: `✅ ফায়ারবেস লিমিট শেষ, তবে গুগল শিটে নতুন ${kindBn} (৳${amountBn}) সফলভাবে সেভ হয়েছে!`,
+          type: 'success'
+        });
+      } else if (cloudRes.ok && sheetActive && !sheetRes.ok) {
+        setSyncToast({
+          message: `✅ নতুন ${kindBn} (৳${amountBn}) ফায়ারবেসে সেভ হয়েছে (গুগল শিট পেন্ডিং সিঙ্কে রাখা হলো)।`,
+          type: 'success'
+        });
+      } else {
+        setSyncToast({
+          message: `✅ নতুন ${kindBn} (৳${amountBn}) সফলভাবে যুক্ত হয়েছে!`,
+          type: 'success'
+        });
+      }
       handleNavChange('dashboard');
       return true;
     } catch (err) {
       console.error('Error adding transaction:', err);
-      setSyncToast({ message: '❌ ব্যর্থ হয়েছে! আবার চেষ্টা করুন', type: 'error' });
+      setSyncToast({
+        message: '❌ লেনদেন সংরক্ষণ ব্যর্থ হয়েছে! ইন্টারনেট যাচাই করে আবার চেষ্টা করুন।',
+        type: 'error'
+      });
       return false;
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  // Update existing transaction
+  // Update existing transaction (dual-update same ID in Firebase + Google Sheet)
   const handleUpdateTransaction = async (id: string, updatedData: Partial<Transaction>) => {
     if (!canCreateAyByay) {
       handlePermissionDenied('লেনদেন এডিট করার অনুমতি আপনার অ্যাকাউন্টে সক্রিয় নেই');
@@ -1535,16 +2049,43 @@ export function AyByayPortal({
         source: existing.source,
         createdAt: existing.createdAt
       };
-      await safeSetDoc(doc(staffDb, 'ay_byay_transactions', id), updated);
-      try {
-        const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
-        const updatedList = Array.isArray(currentList) ? currentList.map((t: any) => t.id === id ? updated : t) : [];
-        safeStorage.setItem('isp_cache_txns', JSON.stringify(updatedList));
-        safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedList));
-        
-        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'update', transaction: updated } }));
-      } catch {}
-      setSyncToast({ message: '✅ লেনদেনের তথ্য সফলভাবে আপডেট হয়েছে!', type: 'success' });
+
+      const activeSheetCfg = sheetSyncConfigRef.current;
+      const sheetActive = isSheetSyncActive(activeSheetCfg);
+
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeSetDoc(doc(staffDb, 'ay_byay_transactions', id), updated)
+          .then(() => ({ ok: true as const }))
+          .catch(() => ({ ok: false as const })),
+        sheetActive
+          ? upsertAyByayTransactionToSheet(updated, activeSheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+
+      if (!cloudRes.ok && !sheetRes.ok) {
+        setSyncToast({ message: '❌ এডিটে ত্রুটি হয়েছে! ইন্টারনেট ও সীমা যাচাই করুন।', type: 'error' });
+        return false;
+      }
+
+      if (!cloudRes.ok && sheetRes.ok) {
+        putFallbackTransaction(updated);
+      }
+      if (sheetRes.ok) {
+        sheetTxRef.current = [updated, ...sheetTxRef.current.filter((t) => t.id !== id)];
+      }
+      if (cloudRes.ok) {
+        cloudTxRef.current = [updated, ...cloudTxRef.current.filter((t) => t.id !== id)];
+      }
+      rebuildMergedTransactions();
+
+      setSyncToast({
+        message: cloudRes.ok && sheetRes.ok
+          ? '✅ লেনদেনটি ফায়ারবেস ও গুগল শিটে আপডেট হয়েছে!'
+          : !cloudRes.ok && sheetRes.ok
+            ? '✅ ফায়ারবেস লিমিট শেষ, তবে গুগল শিটে আপডেট হয়েছে!'
+            : '✅ লেনদেনের তথ্য সফলভাবে আপডেট হয়েছে!',
+        type: 'success'
+      });
       return true;
     } catch (err) {
       console.error('Error updating transaction:', err);
@@ -1553,7 +2094,7 @@ export function AyByayPortal({
     }
   };
 
-  // Delete transaction
+  // Delete transaction (dual-delete across Firebase + Google Sheet with tombstone)
   const handleDeleteTransaction = async (id: string) => {
     if (!canCreateAyByay) {
       handlePermissionDenied('লেনদেন ডিলিট করার অনুমতি আপনার অ্যাকাউন্টে সক্রিয় নেই');
@@ -1572,7 +2113,7 @@ export function AyByayPortal({
         return false;
       }
 
-      // Archive to Recycle Bin before removing from Ay-Byay Firestore
+      // Archive to Recycle Bin before removing (best-effort so quota exhaustion doesn't block Sheet delete)
       await archiveToRecycleBin({
         entityType: 'ay_byay_tx',
         originalId: targetTx.id,
@@ -1583,9 +2124,8 @@ export function AyByayPortal({
         recordedBy: targetTx.recordedBy,
         created: targetTx.createdAt ? Date.parse(targetTx.createdAt) : Date.now(),
         payload: targetTx as unknown as Record<string, any>
-      });
+      }).catch(() => {});
 
-      // 1. Delete document directly from Firestore so it doesn't auto-return
       if ((id.startsWith('tx-bill-') || isCashReserveTxId(id)) && targetTx) {
         try {
           const dismissedRaw = safeStorage.getItem('ay_byay_dismissed_auto_tx');
@@ -1594,26 +2134,43 @@ export function AyByayPortal({
           safeStorage.setItem('ay_byay_dismissed_auto_tx', JSON.stringify(dismissedMap));
         } catch {}
       }
-      await safeDeleteDoc(doc(staffDb, 'ay_byay_transactions', id));
-      
-      try {
-        // 2. Update local state and safeStorage immediately
-        const currentList = JSON.parse(safeStorage.getItem('isp_cache_txns') || '[]');
-        const updatedList = Array.isArray(currentList) ? currentList.filter((t: any) => t.id !== id) : [];
-        setTransactions(updatedList);
-        safeStorage.setItem('isp_cache_txns', JSON.stringify(updatedList));
-        safeStorage.setItem('protyasha_transactions', JSON.stringify(updatedList));
-        
-        window.dispatchEvent(new CustomEvent('aybyay-data-changed', { detail: { action: 'delete', id } }));
-      } catch (err) {
-        console.warn('AyByay local sync error during delete:', err);
+
+      const activeSheetCfg = sheetSyncConfigRef.current;
+      const sheetActive = isSheetSyncActive(activeSheetCfg);
+
+      const [cloudRes, sheetRes] = await Promise.all([
+        safeDeleteDoc(doc(staffDb, 'ay_byay_transactions', id))
+          .then(() => ({ ok: true as const }))
+          .catch(() => ({ ok: false as const })),
+        sheetActive
+          ? deleteAyByayTransactionInSheet(id, activeSheetCfg)
+          : Promise.resolve({ ok: false, skipped: true as const })
+      ]);
+
+      if (!cloudRes.ok && !sheetRes.ok) {
+        setSyncToast({ message: '❌ ডিলিট করার সময় ত্রুটি ঘটেছে', type: 'error' });
+        return false;
       }
+
+      markLocalDeletedId(id);
+      sheetDeletedIdsRef.current.add(id);
+      removeFallbackTransaction(id);
+      cloudTxRef.current = cloudTxRef.current.filter((t) => t.id !== id);
+      sheetTxRef.current = sheetTxRef.current.filter((t) => t.id !== id);
+      rebuildMergedTransactions();
 
       if (selectedTransaction?.id === id) {
         setIsDetailModalOpen(false);
         setSelectedTransaction(null);
       }
-      setSyncToast({ message: '🗑️ লেনদেনটি রিসাইকেল বিনে পাঠানো হয়েছে!', type: 'success' });
+      setSyncToast({
+        message: cloudRes.ok && sheetRes.ok
+          ? '🗑️ লেনদেনটি ফায়ারবেস ও গুগল শিট থেকে মুছে ফেলা হয়েছে!'
+          : !cloudRes.ok && sheetRes.ok
+            ? '🗑️ লেনদেনটি গুগল শিট থেকে মুছে ফেলা হয়েছে!'
+            : '🗑️ লেনদেনটি রিসাইকেল বিনে পাঠানো হয়েছে!',
+        type: 'success'
+      });
       return true;
     } catch (err) {
       console.error('Error deleting transaction:', err);
@@ -1657,6 +2214,7 @@ export function AyByayPortal({
       return true;
     } catch (err) {
       console.error('Error adding staff:', err);
+      setSyncToast({ message: '❌ কর্মী যোগ করতে ব্যর্থ হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
       return false;
     }
   };
@@ -1717,6 +2275,7 @@ export function AyByayPortal({
       return true;
     } catch (err) {
       console.error('Error updating staff:', err);
+      setSyncToast({ message: '❌ কর্মীর তথ্য আপডেট করতে ব্যর্থ হয়েছে!', type: 'error' });
       return false;
     }
   };
@@ -1779,6 +2338,7 @@ export function AyByayPortal({
       return true;
     } catch (err) {
       console.error('Error deleting staff:', err);
+      setSyncToast({ message: '❌ কর্মী ডিলিট করতে ব্যর্থ হয়েছে!', type: 'error' });
       return false;
     }
   };
@@ -2002,15 +2562,12 @@ export function AyByayPortal({
           createdAt: record.createdAt,
           recordedBy: record.recordedBy
         };
-        await safeSetDoc(doc(staffDb, 'ay_byay_transactions', txnId), salaryExpenseTx);
-
-        // Update local transactions state & cache immediately
-        setTransactions(prev => {
-          const filtered = prev.filter(t => t.id !== txnId);
-          const updated = [salaryExpenseTx, ...filtered];
-          safeStorage.setItem('isp_cache_txns', JSON.stringify(updated));
-          return updated;
-        });
+        await safeSetDoc(doc(staffDb, 'ay_byay_transactions', txnId), salaryExpenseTx).catch(() => {});
+        if (isSheetSyncActive(sheetSyncConfigRef.current)) {
+          void upsertAyByayTransactionToSheet(salaryExpenseTx, sheetSyncConfigRef.current).catch(() => {});
+        }
+        cloudTxRef.current = [salaryExpenseTx, ...cloudTxRef.current.filter((t) => t.id !== txnId)];
+        rebuildMergedTransactions();
       }
 
       try {
@@ -2067,9 +2624,16 @@ export function AyByayPortal({
       });
       safeDeleteDoc(doc(staffDb, 'staff_salaries', id)).catch(() => {});
 
-      // 2. Remove linked expense transaction from Ay-Byay Firestore
+      // 2. Remove linked expense transaction from Ay-Byay Firestore & Google Sheet
       const linkedTxId = `tx-sal-${id}`;
-      await safeDeleteDoc(doc(staffDb, 'ay_byay_transactions', linkedTxId));
+      await safeDeleteDoc(doc(staffDb, 'ay_byay_transactions', linkedTxId)).catch(() => {});
+      if (isSheetSyncActive(sheetSyncConfigRef.current)) {
+        void deleteAyByayTransactionInSheet(linkedTxId, sheetSyncConfigRef.current).catch(() => {});
+      }
+      markLocalDeletedId(linkedTxId);
+      sheetDeletedIdsRef.current.add(linkedTxId);
+      cloudTxRef.current = cloudTxRef.current.filter((t) => t.id !== linkedTxId);
+      sheetTxRef.current = sheetTxRef.current.filter((t) => t.id !== linkedTxId);
 
       // 2b. Clean up auto-carried next-month pending record if created from this salary
       let removedCarryId: string | null = null;
@@ -2166,6 +2730,7 @@ export function AyByayPortal({
       return true;
     } catch (err) {
       console.error('Error saving config:', err);
+      setSyncToast({ message: '❌ সেটিংস সংরক্ষণ ব্যর্থ হয়েছে! আবার চেষ্টা করুন।', type: 'error' });
       return false;
     }
   };
@@ -2178,7 +2743,8 @@ export function AyByayPortal({
 
   // Force pull removed
   const handleForcePull = async () => {
-    fetchDataSilent();
+    await fetchDataSilent();
+    setSyncToast({ message: '✅ তথ্য সফলভাবে রিফ্রেশ হয়েছে', type: 'success' });
     return { success: true, message: 'রিফ্রেশ সম্পন্ন হয়েছে' };
   };
 
@@ -2216,9 +2782,10 @@ export function AyByayPortal({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      setSyncToast({ message: `✅ ${getMonthBengaliName(selectedMonth)} মাসের CSV রিপোর্ট ডাউনলোড হয়েছে`, type: 'success' });
     } catch (e) {
       console.error('CSV Export error:', e);
-      setSyncToast({ message: 'এক্সপোর্ট করতে সমস্যা হয়েছে', type: 'error' });
+      setSyncToast({ message: '❌ এক্সপোর্ট করতে সমস্যা হয়েছে', type: 'error' });
     }
   };
 
@@ -2227,27 +2794,7 @@ export function AyByayPortal({
       {/* Offline Status Indicator for PWA */}
       <OfflineIndicator />
 
-      {/* Top Toast Notification */}
-      {syncToast && (
-        <div 
-          onClick={() => setSyncToast(null)}
-          className="fixed top-5 right-5 z-50 animate-in slide-in-from-top-4 duration-300 cursor-pointer no-print"
-          title="ক্লিক করে হাইড করুন"
-        >
-          <div className={`px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold border ${
-            syncToast.type === 'success' 
-              ? 'bg-emerald-900 text-white border-emerald-700' 
-              : 'bg-rose-900 text-white border-rose-700'
-          }`}>
-            {syncToast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            )}
-            <span>{syncToast.message}</span>
-          </div>
-        </div>
-      )}
+      {/* Notifications are rendered centrally by GlobalFeedbackHost (z-[260]) */}
 
       {/* Top Header with Branding & Navigation Tabs */}
       <Header
@@ -2282,6 +2829,11 @@ export function AyByayPortal({
         }}
         onExit={onExit}
         onOpenDriveBackup={onOpenDriveBackup}
+        onOpenSheetSync={() => {
+          setIsSheetSyncModalOpen(true);
+          pushHistoryStep('sheet-sync');
+        }}
+        isSheetSyncActive={isSheetSyncActive(sheetSyncConfig)}
       />
 
       {/* Restricted Access Notice Modal */}
@@ -2307,14 +2859,40 @@ export function AyByayPortal({
                 <strong className="text-emerald-950 dark:text-emerald-300 font-bold">অনলাইন ক্লাউড ডেটাবেস সক্রিয়:</strong> আপনার আয়-ব্যয় ও মালামাল স্টকের সমস্ত ডেটা রিয়েল-টাইম নিরাপদ ও সংরক্ষণ করা হচ্ছে।
               </span>
             </div>
-            <button
-              onClick={() => fetchDataSilent()}
-              title="তথ্য রিফ্রেশ করুন"
-              className="shrink-0 px-3.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 transition shadow-2xs active:scale-95 disabled:opacity-50 cursor-pointer"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5" />
-              <span>ডেটা রিফ্রেশ</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => {
+                  setIsSheetSyncModalOpen(true);
+                  pushHistoryStep('sheet-sync');
+                }}
+                title="গুগল শিট ডুয়াল-সিঙ্ক সেটিংস"
+                className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 transition shadow-2xs active:scale-95 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>{isSheetSyncActive(sheetSyncConfig) ? 'শিট সিঙ্ক চালু' : 'গুগল শিট যুক্ত করুন'}</span>
+              </button>
+              <button
+                onClick={() => {
+                  if (isSheetSyncActive(sheetSyncConfig)) {
+                    void pullFromSheetNow().then((r) => {
+                      if (r.ok) {
+                        setSyncToast({ message: `✅ ফায়ারবেস ও গুগল শিট রিফ্রেশ হয়েছে (${r.count ?? 0} টি শিট রেকর্ড)`, type: 'success' });
+                      } else {
+                        setSyncToast({ message: `⚠️ শিট রিফ্রেশ হয়নি: ${r.error || 'সংযোগ যাচাই করুন'}`, type: 'error' });
+                      }
+                    });
+                  } else {
+                    void fetchDataSilent();
+                    setSyncToast({ message: '✅ ডেটা রিফ্রেশ হয়েছে', type: 'success' });
+                  }
+                }}
+                title="তথ্য রিফ্রেশ করুন"
+                className="px-3.5 py-1.5 bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 rounded-xl font-bold flex items-center gap-1.5 transition shadow-2xs active:scale-95 disabled:opacity-50 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                <span>ডেটা রিফ্রেশ</span>
+              </button>
+            </div>
           </div>
 
           {/* 5 Interactive Colorful KPI Cards (2 per line on mobile: grid-cols-2 lg:grid-cols-4) */}
@@ -2602,6 +3180,11 @@ export function AyByayPortal({
               setInventoryReportInitialTab(tab);
               handleNavChange('inventory_report');
             }}
+            onOpenSheetSync={() => {
+              setIsSheetSyncModalOpen(true);
+              pushHistoryStep('sheet-sync');
+            }}
+            isSheetSyncActive={isInventorySheetSyncActive(sheetSyncConfig)}
           />
         </div>
       )}
@@ -2724,6 +3307,11 @@ export function AyByayPortal({
           } catch {}
           setIsMobileDrawerOpen(false);
         }}
+        onOpenSheetSync={() => {
+          setIsSheetSyncModalOpen(true);
+          pushHistoryStep('sheet-sync');
+        }}
+        isSheetSyncActive={isSheetSyncActive(sheetSyncConfig)}
       />
 
       {/* MODAL 1: CARD DETAIL MODAL (Opens when clicking any Dashboard Card!) */}
@@ -2801,6 +3389,19 @@ export function AyByayPortal({
         currentSelectedMonth={selectedMonth}
         existingMonths={availableMonths}
         isAdminLoggedIn={isAdmin}
+      />
+
+      {/* MODAL 7: GOOGLE SHEETS APPS SCRIPT DUAL-SYNC MODAL */}
+      <SheetSyncModal
+        isOpen={isSheetSyncModalOpen}
+        onClose={() => setIsSheetSyncModalOpen(false)}
+        config={sheetSyncConfig}
+        transactions={transactions}
+        inventoryItems={inventoryItems}
+        inventoryLogs={inventoryLogs}
+        isAdmin={isAdmin}
+        actorName={actorStamp || currentUser?.name || 'admin'}
+        onPullNow={() => pullFromSheetNow()}
       />
     </main>
   );

@@ -43,6 +43,11 @@ import { toBengaliNumber } from '../utils/formatters';
 import { sounds } from '../utils/audio';
 import { DailyIncomeExpenseChart } from './DailyIncomeExpenseChart';
 import { isTransactionOwner, isSubAdmin as checkIsSubAdmin } from '../utils/permissions';
+import {
+  fetchAyByayTransactionsFromSheet,
+  isTxSheetFirstReadActive,
+  loadCachedSheetTransactions
+} from '../utils/ayByaySheetSync';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -187,28 +192,54 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     };
     window.addEventListener('aybyay-data-changed', handleAyByayChanged);
 
+    let active = true;
     let unsubscribe: (() => void) | null = null;
-    try {
-      unsubscribe = onSnapshot(
-        collection(staffDb, 'ay_byay_transactions'),
-        (snapshot) => {
-          const cloudTx: AyByayTransaction[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as any;
-            if (data && (data.id || docSnap.id) && !data.isDeleted && (!data.source || data.source === 'ay-byay')) {
-              cloudTx.push({ ...data, id: data.id || docSnap.id });
-            }
-          });
-          setAyByayTxns(cloudTx);
-          try {
-            safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx));
-          } catch {}
-        },
-        () => {}
+    if (isTxSheetFirstReadActive()) {
+      const cached = loadCachedSheetTransactions().filter(
+        (data: any) => data && data.id && !data.isDeleted && (!data.source || data.source === 'ay-byay')
       );
-    } catch {}
+      if (cached.length > 0) {
+        setAyByayTxns(cached);
+        try {
+          safeStorage.setItem('isp_cache_txns', JSON.stringify(cached));
+        } catch {}
+      }
+      void fetchAyByayTransactionsFromSheet()
+        .then((res) => {
+          if (!active || !res.ok) return;
+          const sheetTx = res.transactions.filter(
+            (data: any) => data && data.id && !data.isDeleted && (!data.source || data.source === 'ay-byay')
+          );
+          setAyByayTxns(sheetTx);
+          try {
+            safeStorage.setItem('isp_cache_txns', JSON.stringify(sheetTx));
+          } catch {}
+        })
+        .catch(() => {});
+    } else {
+      try {
+        unsubscribe = onSnapshot(
+          collection(staffDb, 'ay_byay_transactions'),
+          (snapshot) => {
+            const cloudTx: AyByayTransaction[] = [];
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data() as any;
+              if (data && (data.id || docSnap.id) && !data.isDeleted && (!data.source || data.source === 'ay-byay')) {
+                cloudTx.push({ ...data, id: data.id || docSnap.id });
+              }
+            });
+            setAyByayTxns(cloudTx);
+            try {
+              safeStorage.setItem('isp_cache_txns', JSON.stringify(cloudTx));
+            } catch {}
+          },
+          () => {}
+        );
+      } catch {}
+    }
 
     return () => {
+      active = false;
       window.removeEventListener('aybyay-data-changed', handleAyByayChanged);
       if (unsubscribe) {
         try {
